@@ -78,7 +78,7 @@ def _sha(path):
 def test_the_population_receipt_and_logs_of_a_happy_run(tmp_path, monkeypatch, capsys):
     _set_table(monkeypatch, _table(ids=("E4", "E3", "E2", "E1")))  # reversed: the output is sorted by event_id
     out = tmp_path / "out"
-    summary = prepare.run(sources(), out, RECEIPT)
+    summary = prepare.run(sources(), out, prereg=lambda: RECEIPT)
     captured = capsys.readouterr()
     assert captured.out == ""
     frame = pd.read_parquet(out / "population.parquet")
@@ -105,20 +105,20 @@ def test_the_population_receipt_and_logs_of_a_happy_run(tmp_path, monkeypatch, c
 def test_an_exact_rerun_succeeds_and_leaves_the_bytes_unchanged(tmp_path, monkeypatch):
     _set_table(monkeypatch, _table())
     out = tmp_path / "out"
-    prepare.run(sources(), out, RECEIPT)
+    prepare.run(sources(), out, prereg=lambda: RECEIPT)
     before = _files(out)
-    prepare.run(sources(), out, RECEIPT)
+    prepare.run(sources(), out, prereg=lambda: RECEIPT)
     assert _files(out) == before and not list(out.glob("*.tmp"))
 
 
 def test_a_changed_forecast_refuses_report_input_changed_and_leaves_both_files(tmp_path, monkeypatch):
     _set_table(monkeypatch, _table())
     out = tmp_path / "out"
-    prepare.run(sources(), out, RECEIPT)
+    prepare.run(sources(), out, prereg=lambda: RECEIPT)
     before = _files(out)
     _set_table(monkeypatch, _table(moved={"E2": 6.5}))
     with pytest.raises(Refusal) as caught:
-        prepare.run(sources(), out, RECEIPT)
+        prepare.run(sources(), out, prereg=lambda: RECEIPT)
     assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "report_input_changed"
     assert _files(out) == before and not list(out.glob("*.tmp"))
@@ -127,10 +127,10 @@ def test_a_changed_forecast_refuses_report_input_changed_and_leaves_both_files(t
 def test_a_receipt_only_change_refuses_population_changed_and_leaves_both_files(tmp_path, monkeypatch):
     _set_table(monkeypatch, _table())
     out = tmp_path / "out"
-    prepare.run(sources(), out, RECEIPT)
+    prepare.run(sources(), out, prereg=lambda: RECEIPT)
     before = _files(out)
     with pytest.raises(Refusal) as caught:
-        prepare.run(sources(), out, {**RECEIPT, "spec_hash": "OTHER"})
+        prepare.run(sources(), out, prereg=lambda: {**RECEIPT, "spec_hash": "OTHER"})
     assert caught.value.details["reason"] == "population_changed"
     assert _files(out) == before
 
@@ -140,7 +140,7 @@ def test_an_empty_population_refuses_and_writes_nothing(tmp_path, monkeypatch):
     src = sources(facts=lambda ids: FACTS.reindex(list(ids)).assign(pre_iv30=np.nan))  # every event loses a fact
     out = tmp_path / "out"
     with pytest.raises(Refusal) as caught:
-        prepare.run(src, out, RECEIPT)
+        prepare.run(src, out, prereg=lambda: RECEIPT)
     assert caught.value.details["reason"] == "empty_population"
     assert not out.exists()
 
@@ -149,7 +149,7 @@ def test_a_table_with_no_2025_forecast_refuses_outer_predictions_unbound(tmp_pat
     _set_table(monkeypatch, _table(ids=("E1", "E2")))
     out = tmp_path / "out"
     with pytest.raises(Refusal) as caught:
-        prepare.run(sources(), out, RECEIPT)
+        prepare.run(sources(), out, prereg=lambda: RECEIPT)
     assert caught.value.details["reason"] == "outer_predictions_unbound"
     assert not out.exists()
 
@@ -163,37 +163,49 @@ def test_a_late_failure_leaves_no_population_receipt_and_no_tmp(tmp_path, monkey
     with monkeypatch.context() as m:
         m.setattr(base, "_receipt", boom)
         with pytest.raises(RuntimeError):
-            prepare.run(sources(), out, RECEIPT)
+            prepare.run(sources(), out, prereg=lambda: RECEIPT)
     assert not (out / "receipts" / "population.json").exists()
     assert not list(out.rglob("*.tmp"))
     # design R2: the population file frozen before the failure stays, unbound (no receipt names it) and never reported
     assert (out / "population.parquet").exists()
-    prepare.run(sources(), out, RECEIPT)
+    prepare.run(sources(), out, prereg=lambda: RECEIPT)
     assert (out / "receipts" / "population.json").exists()
     body = json.loads((out / "receipts" / "population.json").read_text(encoding="utf-8"))
     assert body["population_sha256"] == _sha(out / "population.parquet")
 
 
-BAD_RECEIPTS = [
-    pytest.param(None, id="none"),
-    pytest.param({}, id="empty"),
-    pytest.param({k: v for k, v in RECEIPT.items() if k != "fill_model"}, id="no_fill_model"),
-    pytest.param({k: v for k, v in RECEIPT.items() if k != "spec_hash"}, id="no_spec_hash"),
-    pytest.param({**RECEIPT, "fill_model": None}, id="fill_model_none"),
-]
+def _no_load(*args, **kwargs):
+    raise AssertionError("the loaders must not run before the gates pass")
 
 
-@pytest.mark.parametrize("bad", BAD_RECEIPTS)
-def test_a_bad_guard_receipt_refuses_before_any_load_or_write(tmp_path, monkeypatch, bad):
-    def must_not_load(*args, **kwargs):
-        raise AssertionError("the loaders must not run on a bad receipt")
-    monkeypatch.setattr(prepare.driver, "_load", must_not_load)
-    monkeypatch.setattr(readers, "model_tables", must_not_load)
+def test_the_default_guard_refuses_planned_row_missing_before_any_load_or_write(tmp_path, monkeypatch):
+    monkeypatch.setattr(prepare.driver, "_load", _no_load)
     out = tmp_path / "out"
     with pytest.raises(OpsError) as caught:
-        prepare.run(sources(), out, bad)
+        prepare.run(sources(), out)
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert caught.value.problem.details["reason"] == "planned_row_missing"
+    assert not out.exists()
+
+
+def test_an_unbounded_run_refuses_not_bounded_before_any_load_or_write(tmp_path, monkeypatch):
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
+    monkeypatch.setattr(prepare.driver, "_load", _no_load)
+    out = tmp_path / "out"
+    with pytest.raises(OpsError) as caught:
+        prepare.run(sources(), out, prereg=lambda: RECEIPT)
+    assert caught.value.code == "RESOURCE_UNAVAILABLE"
+    assert caught.value.problem.details["reason"] == "not_bounded"
+    assert not out.exists()
+
+
+def test_a_none_source_refuses_sources_invalid_before_any_load_or_write(tmp_path, monkeypatch):
+    monkeypatch.setattr(prepare.driver, "_load", _no_load)
+    out = tmp_path / "out"
+    with pytest.raises(OpsError) as caught:
+        prepare.run(None, out, prereg=lambda: RECEIPT)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
-    assert caught.value.problem.details["reason"] == "stage_receipt_invalid"
+    assert caught.value.problem.details["reason"] == "sources_invalid"
     assert not out.exists()
 
 

@@ -35,15 +35,14 @@ def main(argv=None) -> int:
             print(json.dumps(receipt), file=sys.stderr)
             if os.environ.get("BOUNDED_RUN_NESTED") != "1":
                 raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
-            expected = shared["_read_json"](args.expected)
+            args.expected_identities = expected = shared["_read_json"](args.expected)
             if not (isinstance(expected, dict) and {"plan_id", "registration_id", "seal_id", "panel_id"} <= set(expected)):
                 raise fail("INVALID_EXPERIMENT_SPEC", "--expected must be a JSON object with plan_id, registration_id, seal_id, panel_id", details={"reason": "input_unreadable"})
-            args.expected_identities = expected
             from experiments import size_mw_prepare, size_pnl_driver  # after the gates
             sources = size_pnl_driver.check_sources(shared["_factory"](args.sources, args, "--sources", "sources_invalid"))
             if sources.expected != expected:
                 raise fail("EXPERIMENT_IDENTITY_CONFLICT", "--expected differs from the sources' expected identities", details={"reason": "expected_mismatch"})
-            summary = size_mw_prepare.run(sources, args.out_dir, receipt)
+            summary = size_mw_prepare.run(sources, args.out_dir, prereg=lambda: receipt)
     except (OpsError, Refusal, DataError, fair_value_inputs.FairValueRefusal) as exc:
         details = exc.problem.details if isinstance(exc, (OpsError, DataError)) else exc.details
         print(json.dumps({"refused": exc.code, "message": re.sub(r"(?<![\w.])/[^\s:'\"]+", "<path>", str(exc)), "reason": details.get("reason")}))
