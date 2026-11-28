@@ -32,7 +32,7 @@ M3, E-log and N-log are stored walk-forward predictions bound by EXP-188's roste
 
 For the month starting on `S`:
 
-- **Rows:** admitted events with `event_date` in `[S - 12 months, S)`, finite M0 forecast `f > 0`, and label `y = abs_move` with `available_as_of_date` strictly before `S` (data dates, never `computed_at`).
+- **Rows:** admitted events with `event_date` in `[S - 12 months, S)`, finite M0 forecast `f > 0`, and label `y = abs_move` with `available_as_of_date` strictly before `C` (section 3; data dates, never `computed_at`).
 - **Statistic:** `r = sum(y) / sum(f)`; unlike a mean of per-event ratios, small forecasts cannot dominate it. No clipping.
 - **Minimum** 500 rows; else **fallback** `r = 1.0`, flagged `bias_fallback` by month; not a refusal.
 - **Population:** M0's own coverage under the existing production and label readers (both also need crush), not the common set; reading starts 2022-01-01.
@@ -46,11 +46,13 @@ A constant `r` rescales widths much as a global `k` does (bounds and grid aside)
 
 **Common event set (user, Q1).** E is the intersection of the five arms' tables after EXP-188's rules (admission and holdout drops; crush forecast and facts present; labels too for pre-2025 events). Every arm, pool, cutoff and comparison uses E; only BC's ratio rows (2.1) differ. M0's forecast is missing for about 20% of 2023-26 events (supervisor figure); these leave for all arms, since the reference cannot score them.
 
+**Label cutoff C (closes #3091 here).** For the month starting on `S`, `C` is the earlier of `S` and the exchange session before that month's first admitted plan `entry_date` (the lead-1 decision date), whole plan, all arms. Pool and BC labels need `available_as_of_date` strictly before `C`. New `size_mw_*` code filters before `build_pool`; pinned modules are unchanged. Receipts record each `C`.
+
 `prepare` records per arm and year: admitted, own coverage, common, and events lost **only** by that arm. M0 here does not reproduce EXP-189 (different events).
 
 For arm `m` and grid factor `k`:
 
-- **Simulator:** `move = max(f_m + err_move, 0)`, `crush = pred_crush + err_crush`. Paired residuals come from `m`'s **own** `ResidualPool` (`err_move = y - f_m`) over E events dated from 2023-01-01 and before the month, labels available strictly before its start. Draws are keyed by `event_id`, a shared stream. `k` does not enter.
+- **Simulator:** `move = max(f_m + err_move, 0)`, `crush = pred_crush + err_crush`. Paired residuals come from `m`'s **own** `ResidualPool` (`err_move = y - f_m`) over E events dated from 2023-01-01 and before the month, labels available strictly before `C`. Draws are keyed by `event_id`, a shared stream. `k` does not enter.
 - **Width:** `width_moneyness = k * (f_m / 100) / divisor`; `WIDTH_MIN` and `WIDTH_MAX` apply after `k`; strikes resolve through the existing seam. A declined geometry or model A guard skip is a per-arm non-trade; the event stays in E.
 - **Gate:** `exp_pnl_sim` uses model A's entry debit (EXP-189 A1.3); the top-20% trailing cutoff uses that (arm, structure, width rule)'s history; spread and market-cap terms are unchanged.
 
@@ -67,8 +69,6 @@ A, B and D are tuned on **that model's** 2023H2-2024 trades and frozen before 20
 **Fills.** Model A as in EXP-189 Amendment 2: same constants and `constants_id`, F inputs and pins, entry guard, exit rules and A-debit funding. **Mid, harsh and the other beside-A views never decide.** `spread050` is a separate full run of all five arms, required only if a candidate passes; `primary` decides, and any pass/fail or recommendation difference is reported as sensitive to wide-leg cost (Q7).
 
 **Selecting model A.** `size_width_f_select.fill_model` reads only `amendments[]` and returns `None` for this spec's top-level `fill_model`, which would mean current marks. So the new guard itself refuses `fill_model_missing`, at every stage, if the top-level block is absent or its id is not `A`; the selector alone would accept `F`. Only then it passes `{"amendments": [{"fill_model": block}]}` to the selector and receipts the result. S1a tests this.
-
-Open issue #3091 (replay donors ignore label availability) is not addressed.
 
 ## 5. Pass bar and recommendation
 
@@ -99,11 +99,11 @@ Items 1-4 are EXP-189's rules, from `size_width_success.success_table` per model
 | R1 `prepare` | guard, incl. `fill_model_missing`; bounded run; `--expected`; sealed-run binding; arms resolved (`model_unresolved`) and bound (`model_inputs_missing`, naming an excluded, partial or failed arm, or one without 2025 forecasts); reader refusals; `empty_population`. One missing arm refuses the run. |
 | R1 `inner`, `outer` | guard; bounded run; `model_unknown`; fill and F input refusals before any quote read; `population_missing`; `population_changed`; `model_stage_partial`; `reference_missing` (M0 first); for `outer`, every model's inner (`inner_incomplete`), then its tunings (`tuning_receipt_missing`, `tuning_receipt_changed`); then `population_mismatch` |
 | R1 `report` | guard; `model_stage_missing`; one population, spec hash, fill model and variant (`population_changed`) |
-| R2 | quarter chunks; over limit `RESOURCE_LIMIT_EXCEEDED`; a late failure writes no summary, `REPORT.md` or `proposed_rule.json`. Frozen month files stay, unbound and never reported |
+| R2 | quarter chunks; over `bounded_run --max-rss-gb 8` `RESOURCE_LIMIT_EXCEEDED`; a late failure writes no summary, `REPORT.md` or `proposed_rule.json`. Frozen month files stay, unbound and never reported |
 | R3 | no new randomness; `event_id` draws; fixed row and arm order |
 | R4 | atomic, immutable receipts hash what was **loaded**: arm bindings, E ids, labels, facts, pool inputs, BC rows and ratios, quote tables, constants, spec, and sources (`size_mw_*` plus model A's list) |
 | R5 | `model_id` from `resolve_roster` (BC: hash of M0's id and rule 2.1); spec, constants id or variant mismatch refuses |
-| R6 | tuning reads 2023-24; all inners precede any outer; 2025 decisions are written before that month's labels are read; BC uses only labels available before `S` |
+| R6 | tuning reads 2023-24; all inners precede any outer; 2025 decisions are written before that month's labels are read; pools and BC use only labels available before `C` |
 
 Stderr shows stage start, end and elapsed, months done/total, rate, ETA, exclusions and RSS. New modules are `size_mw_*`, because a new `size_width_*` file would change EXP-189's model A source hash. No edit to `size_pnl_*`, `size_width_*`, SIZE search modules or the `experiments/size_panel.py` source closure.
 
@@ -150,11 +150,11 @@ Lines: estimated code / test lines / doc words. Code target about 150, limit abo
 
 | Slice | Path added; failure semantics | Lines | After |
 | --- | --- | --- | --- |
-| S1a | Guard with model A selection, `run.py`, `prepare`, inner and one-table report for M0 at P. R1: guard, bounded, expected, inputs, `empty_population`. R2: no late-failure report. R4: population, rows, sources. | ~150 / ~180 / 40 | design PR |
+| S1a | Guard with model A selection, `run.py`, `prepare`, inner and one-table report for M0 at P. R1: guard, bounded, expected, inputs, `empty_population`. R2: no late-failure report. R4: population, rows, sources. R6: pools use `C`; a test excludes a label dated `C`. | ~150 / ~180 / 40 | design PR |
 | S1b | Add outer. R1: `population_missing`, `population_changed`, `inner_incomplete`. R2: no summary. R6: month freeze. | ~110 / ~130 / 20 | S1a |
 | S2 | Other forecast arms, common E, coverage, per-model stages and resume, pools, T1. R1: `model_unresolved`, `model_inputs_missing`, `model_unknown`, `reference_missing`, `population_mismatch`, `model_stage_partial`. R4, R5: arm bindings. | ~150 / ~180 / 30 | S1b |
 | S3 | 10 widths, A, B, D, E, receipts. R1: tuning refusals. R2: no partial tuning summary. R4: all rows. R6: frozen before outer. | ~150 / ~160 / 30 | S2 |
-| S4 | BC ratio module and monthly wiring. R1: label refusals; short n falls back. R3, R4: deterministic, hashed rows. R6: availability before `S`. | ~149 / ~170 / 30 | S2 |
+| S4 | BC ratio module and monthly wiring. R1: label refusals; short n falls back. R3, R4: deterministic, hashed rows. R6: availability before `C`. | ~149 / ~170 / 30 | S2 |
 | S5 | Pure pass bar (tests 2025 at or below 0 failing) and order. R1: malformed input `ValueError`; missing values fail the candidate. R2, R4: no I/O. | ~100 / ~150 / 20 | parallel |
 | S6a | Pass table, recommendation, labels, `proposed_rule.json`. R1: report row. R2: write nothing on refusal. R4: bound receipts only. | ~130 / ~140 / 30 | S3-S5 |
 | S6b | Per-model tables and diagnostics. R1, R2, R4: as S6a; diagnostics `not_available`, never refuse. | ~140 / ~140 / 30 | S6a, `pn189dx` merged |

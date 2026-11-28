@@ -17,11 +17,12 @@ models:
   - {arm: "E-log", source: "sealed v14 pair cell"}
   - {arm: "N-log", source: "sealed v14 pair cell"}
 crush_forecast: "production pred_iv_crush_30"
-population: "events common to all five arms; each arm's own pool, 2023-01-01 on, labels available strictly before the month"
+population: "events common to all five arms; each arm's own pool, 2023-01-01 on, labels available strictly before the month's label cutoff"
+label_cutoff: "C = earlier of the month start and the exchange session before the month's first admitted plan entry_date (lead-1 decision date); closes issue 3091 for EXP-191"
 
 bias_correction:
   window_months: 12
-  statistic: "sum(abs_move) / sum(M0 forecast), over rows with M0 forecast > 0 and a label available strictly before the month start"
+  statistic: "sum(abs_move) / sum(M0 forecast), over rows with M0 forecast > 0 and a label available strictly before the month's label cutoff"
   rows: "M0's own coverage, read from 2022-01-01"
   apply: "r of the row's own month, to decided events and pool rows"
   min_n: 500
