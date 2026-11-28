@@ -448,6 +448,6 @@ The text of each amendment is its entry in `spec.yaml`; this section indexes the
 **No question is open.** The answers:
 
 1. **Residual pools: yes, all** of P0, W, LW, D, WD, LWD, E, EQ, and B0 for ST0 apply section 5's donor eligibility, in Stage B's own code; no EXP-188/189, `size_pnl_pool` or engine change. A pool then too small leaves the row undetermined, counted; a target without a decision date refuses. P0 and E therefore differ from the native replay and EXP-189's; the effect's size is not measured.
-2. **E and EQ: re-pinned to the merged EXP-189 Amendment 2 version**, replacing the Amendment 1 pin: commit `2143b3f54` (the latest to touch the pinned modules when A1c was written), spec hash `f237f2c4…`, modules `size_width_*`, `fair_value_apply`, `fair_value_constants` and `size_pnl_shortvol`. Arm E's grid and rules are unchanged.
+2. **E and EQ: re-pinned to the merged EXP-189 Amendment 2 version**, replacing the Amendment 1 pin: commit `2143b3f54` (the latest to touch the pinned modules when A1c was written), spec hash `f237f2c4…`, modules `size_width_*`, `fair_value_apply`, `fair_value_constants` and `size_pnl_shortvol`. Arm E's grid and other rules are unchanged; its pool gains answer 1's donor eligibility.
 3. **spread050: unchanged** from A1b; it is required only if the primary run gives a deciding pass, and otherwise optional (reported as not run if skipped).
 4. **Model A satisfies the gate's "F recalibrated from real fills";** no separate recalibration.
