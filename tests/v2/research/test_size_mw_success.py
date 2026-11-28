@@ -1,5 +1,6 @@
 """EXP-191 S5: the pure pass bar and recommendation order, on hand-built full-grid fixtures and hand-written oracles."""
 import copy
+import re
 from pathlib import Path
 
 import pytest
@@ -484,3 +485,188 @@ def test_only_e_log_d_passes_in_table():
 def test_last_candidate_alone_is_recommended():
     table = mw.pass_table(_results({("N-log", "E"): _passing()}), _breakevens(), {"N-log": _summary(False)})
     assert mw.recommend(table) == ("N-log", "E")
+
+
+# --- missing structure returns: a missing reference return counts as lost (EXP-189 rule) ---
+
+@pytest.mark.parametrize("n, passed", [(2, True), (3, False)])
+def test_missing_reference_structures_count_as_lost(n, passed):
+    results = _results({("M0", "A"): _passing()})
+    for i in range(n):
+        _miss_structure(results["M0"]["P"], i)
+    row = mw.pass_table(results, _breakevens(), {})[("M0", "A")]
+    assert row["lost_structures"] == n
+    assert row["passed"] is passed
+    assert row["fails"] == ([] if passed else ["guard"])
+
+
+@pytest.mark.parametrize("side", ["candidate", "reference"])
+@pytest.mark.parametrize("how", ["none", "absent"])
+def test_absent_structure_map_on_either_side_loses_all_seven(side, how):
+    results = _results({("M0", "A"): _passing()})
+    cell = results["M0"]["A"] if side == "candidate" else results["M0"]["P"]
+    if how == "none":
+        cell["2025"]["structures"] = None
+    else:
+        del cell["2025"]["structures"]
+    row = mw.pass_table(results, _breakevens(), {})[("M0", "A")]
+    assert row["lost_structures"] == 7
+    assert "guard" in row["fails"] and row["passed"] is False
+
+
+# --- explicit None along the input path: accepted, and the row fails closed ---
+
+def test_a_none_period_fails_closed_on_missing_2025():
+    results = _results({("M0", "A"): _passing()})
+    results["M0"]["A"]["2025"] = None
+    row = mw.pass_table(results, _breakevens(), {})[("M0", "A")]
+    assert row["passed"] is False
+    assert sorted(row["fails"]) == ["guard", "missing_2025", "not_positive_2025"]
+
+
+def test_a_none_account_fails_closed_on_missing_2025():
+    results = _results({("M0", "A"): _passing()})
+    results["M0"]["A"]["2025"]["account"] = None
+    row = mw.pass_table(results, _breakevens(), {})[("M0", "A")]
+    assert row["passed"] is False
+    assert sorted(row["fails"]) == ["missing_2025", "not_positive_2025"]
+    assert row["lost_structures"] == 0
+
+
+def test_one_none_structure_entry_counts_as_one_lost_structure():
+    results = _results({("M0", "A"): _passing()})
+    results["M0"]["A"]["2025"]["structures"]["TWIN-P"] = None
+    row = mw.pass_table(results, _breakevens(), {})[("M0", "A")]
+    assert row["lost_structures"] == 1
+    assert row["passed"] is True and row["fails"] == []
+
+
+@pytest.mark.parametrize("hole", [lambda b: b.__setitem__("BC", None), lambda b: b["BC"].__setitem__("A", None)],
+                         ids=["model_none", "cell_none"])
+def test_a_none_breakeven_is_not_available_for_that_arm_only(hole):
+    breakevens = _breakevens()
+    hole(breakevens)
+    table = mw.pass_table(_results({("BC", "A"): _passing(), ("M0", "A"): _passing()}), breakevens, {})
+    assert table[("BC", "A")]["fails"] == ["breakeven_not_available"]
+    assert table[("BC", "A")]["passed"] is False
+    assert table[("M0", "A")]["passed"] is True
+
+
+def test_a_none_e_summary_for_the_model_fails_the_e_candidate():
+    row = mw.pass_table(_results({("M0", "E"): _passing()}), _breakevens(), {"M0": None})[("M0", "E")]
+    assert row["fails"] == ["e_summary_missing"] and row["passed"] is False
+
+
+def test_a_none_structure_in_an_e_summary_fails_the_e_candidate():
+    summary = _summary(False)
+    summary["TWIN-P"] = None
+    row = mw.pass_table(_results({("M0", "E"): _passing()}), _breakevens(), {"M0": summary})[("M0", "E")]
+    assert row["fails"] == ["e_summary_missing"] and row["passed"] is False
+
+
+# --- ValueError messages name the offending path ---
+
+@pytest.mark.parametrize("args, fragment", [
+    ((None, _breakevens(), {}), "results must be a dict"),
+    (_edit(lambda r: r["M3"].pop("D")), "results['M3'] must have exactly the keys"),
+    (_edit(lambda r: r["BC"]["A"]["2025"]["account"].update(total_return=True)),
+     "results['BC']['A']['2025']['account']['total_return'] must be a real number"),
+    (_edit(lambda b: b["BC"]["A"].update({"2025": "0.2"}), "breakevens"), "breakevens['BC']['A']['2025'] must be a real number"),
+    (_edit(lambda e: e.update(M0={"TWIN-P": {"same_k": "False"}}), "e_summaries"),
+     "e_summaries['M0']['TWIN-P']['same_k'] must be a bool"),
+    (_edit(lambda e: e.update(M0=3), "e_summaries"), "e_summaries['M0'] must be a dict"),
+], ids=["results_none", "missing_width", "bool_total_return", "string_breakeven", "non_bool_same_k", "e_summary_int"])
+def test_malformed_input_message_names_the_path(args, fragment):
+    with pytest.raises(ValueError, match=re.escape(fragment)):
+        mw.pass_table(*args)
+
+
+def test_inputs_are_checked_results_first_then_breakevens_then_e_summaries():
+    with pytest.raises(ValueError, match=r"^results must be a dict"):
+        mw.pass_table(None, [], "x")
+    with pytest.raises(ValueError, match=r"^breakevens must be a dict"):
+        mw.pass_table(_results(), [], "x")
+
+
+@pytest.mark.parametrize("bad, fragment", [
+    ([], "table must be a dict"),
+    (None, "table must be a dict"),
+], ids=["list", "none"])
+def test_recommend_rejects_a_non_dict_table(bad, fragment):
+    with pytest.raises(ValueError, match=re.escape(fragment)):
+        mw.recommend(bad)
+
+
+def test_recommend_names_the_missing_candidate_key():
+    table = _table()
+    del table[("M0", "A")]
+    with pytest.raises(ValueError, match="exactly the candidate keys"):
+        mw.recommend(table)
+
+
+def test_recommend_names_the_row_without_a_bool_passed():
+    table = _table()
+    table[("N-log", "E")] = {"passed": 1}
+    with pytest.raises(ValueError, match=re.escape("row for ('N-log', 'E') must be a dict with a bool 'passed'")):
+        mw.recommend(table)
+
+
+# --- model-local accounts and structures: a mix-up across models fails these ---
+
+@pytest.mark.parametrize("failing", [("M0", "A"), ("BC", "A")])
+def test_the_structure_guard_is_applied_per_model(failing):
+    passing = ("BC", "A") if failing == ("M0", "A") else ("M0", "A")
+    bad = _passing()
+    for n in STRUCTS[:3]:
+        bad["2025"]["structures"][n]["total_return"] = 0.0
+    table = mw.pass_table(_results({failing: bad, passing: _passing()}), _breakevens(), {})
+    assert table[failing]["lost_structures"] == 3
+    assert table[failing]["fails"] == ["guard"] and table[failing]["passed"] is False
+    assert table[passing]["lost_structures"] == 0
+    assert table[passing]["fails"] == [] and table[passing]["passed"] is True
+
+
+@pytest.mark.parametrize("failing", [("M0", "A"), ("BC", "A")])
+def test_the_account_return_is_compared_per_model(failing):
+    passing = ("BC", "A") if failing == ("M0", "A") else ("M0", "A")
+    bad = _cell((0.20, -0.5, 0.05), 0.02)   # 2024 account -0.5 does not beat the reference's 0.10
+    table = mw.pass_table(_results({failing: bad, passing: _passing()}), _breakevens(), {})
+    assert table[failing]["beats"]["2024"] is False
+    assert table[failing]["fails"] == ["not_beat_2024"] and table[failing]["passed"] is False
+    assert table[passing]["beats"] == {"2023H2": True, "2024": True, "2025": True}
+    assert table[passing]["passed"] is True
+
+
+# --- purity: no shared state, no mutation, no output ---
+
+def test_two_identical_calls_return_equal_tables():
+    first = mw.pass_table(_results(_all_passing()), _breakevens(), _e_all())
+    second = mw.pass_table(_results(_all_passing()), _breakevens(), _e_all())
+    assert first == second
+
+
+def test_mutating_a_returned_row_changes_no_later_result():
+    results, breakevens, e_summaries = _results({("M0", "A"): _passing()}), _breakevens(), {}
+    before = copy.deepcopy((results, breakevens, e_summaries))
+    table = mw.pass_table(results, breakevens, e_summaries)
+    table[("M0", "A")]["fails"].append("junk")
+    table[("M0", "A")]["positive"]["2025"] = False
+    table[("M0", "A")]["beats"]["2024"] = False
+    assert (results, breakevens, e_summaries) == before
+    fresh = mw.pass_table(results, breakevens, e_summaries)
+    assert fresh[("M0", "A")]["fails"] == [] and fresh[("M0", "A")]["passed"] is True
+    assert fresh[("M0", "A")]["positive"]["2025"] is True and fresh[("M0", "A")]["beats"]["2024"] is True
+
+
+def test_recommend_does_not_mutate_the_table():
+    table = mw.pass_table(_results(_all_passing()), _breakevens(), _e_all())
+    before = copy.deepcopy(table)
+    assert mw.recommend(table) == ("M0", "A")
+    assert table == before
+
+
+def test_pass_table_and_recommend_write_nothing(capsys):
+    table = mw.pass_table(_results(_all_passing()), _breakevens(), _e_all())
+    mw.recommend(table)
+    captured = capsys.readouterr()
+    assert captured.out == "" and captured.err == ""

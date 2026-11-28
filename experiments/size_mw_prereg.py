@@ -5,20 +5,22 @@ from pathlib import Path
 
 import yaml
 
+from engine.v2.models.frozen_state_io import read_bounded_state
 from experiments import fair_value_inputs, lib, size_width_f_select
-from experiments.size_pnl_prereg import _chronology, _read_bounded, _refuse
+from experiments.size_pnl_prereg import _chronology, _refuse
 
 EXPERIMENT_ID = "EXP-191"
 SPEC_PATH = Path(__file__).resolve().parent / "EXP-191_model_x_width_short_vol" / "spec.yaml"
 
 
 def _planned_hashes(ledger_path):
-    """Spec hashes of the EXP-191 PLANNED rows in file order; a missing ledger gives []."""
-    if not Path(ledger_path).exists():
-        return []
+    """Spec hashes of the EXP-191 PLANNED rows in file order; a missing ledger gives []; a symlink is refused."""
     try:
-        reader = csv.DictReader(io.StringIO(_read_bounded(ledger_path, 16 << 20), newline=""))
+        text = read_bounded_state(Path(ledger_path), 16 << 20, no_follow=True).decode("utf-8")
+        reader = csv.DictReader(io.StringIO(text, newline=""))
         rows, header = list(reader), reader.fieldnames or []
+    except FileNotFoundError:
+        return []
     except (OSError, ValueError, csv.Error):
         raise _refuse("ledger_malformed", "ledger is unreadable, not a regular file, over 16 MiB or malformed") from None
     if any(column not in header for column in lib.LEDGER_COLUMNS):
@@ -30,7 +32,7 @@ def require_preregistration(spec_path=SPEC_PATH, ledger_path=None, run_log_path=
     """Return a receipt when the spec is registered and selects model A; otherwise raise an OpsError."""
     spec_path = Path(spec_path)
     try:
-        spec = yaml.safe_load(_read_bounded(spec_path, 1 << 20))
+        spec = yaml.safe_load(read_bounded_state(spec_path, 1 << 20, no_follow=True).decode("utf-8"))
         if not isinstance(spec, dict): raise ValueError("not a mapping")
     except (OSError, ValueError, yaml.YAMLError):
         raise _refuse("spec_unreadable", "spec is missing, unparseable or not a mapping") from None
