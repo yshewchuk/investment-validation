@@ -11,7 +11,7 @@ import pandas as pd
 import pytest
 
 from engine.v2.ops.errors import OpsError
-from experiments import size_mw_inner as inner, size_mw_prepare as prepare
+from experiments import size_mw_inner as inner, size_mw_prepare as prepare, size_pnl_driver as base
 from experiments import size_pnl_receipts as receipts
 from experiments import size_width_f_select as sel
 from experiments import size_width_f_store as fstore
@@ -146,6 +146,19 @@ def test_the_happy_run_writes_the_month_files_and_a_bound_summary(tmp_path, monk
     assert (mdir / "receipts" / "inner_summary.json").read_bytes() == before
 
 
+def test_the_inner_run_walks_the_ladder_once(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)  # _setup has patched the ladder by now
+    _prepare(src, out, receipt)
+    ladder, calls = base.ladder.ladder_chunks, []
+
+    def counted(*args, **kwargs):
+        calls.append(args)
+        return ladder(*args, **kwargs)
+    monkeypatch.setattr(base.ladder, "ladder_chunks", counted)
+    _inner(src, out, frames, pins, receipt)
+    assert len(calls) == 1  # the months are materialised once, not built twice
+
+
 # ---- refusals: each leaves no models/ directory and reads no quote ---------------------
 
 @pytest.mark.parametrize("model", ["BC", None])
@@ -210,8 +223,27 @@ def _no_sources(out, receipt, m0):  # noqa: ARG001
     return receipt
 
 
-@pytest.mark.parametrize("mutate", [_tamper_parquet, _tamper_json, _other_fill, _moved_forecast, _no_sources],
-                         ids=["parquet_bytes", "json_edited", "fill_model_differs", "forecast_changed", "sources_key_missing"])
+def _with_sources(out, sources):
+    """A self-consistent population.json whose "sources" is ``sources``; the rest is kept."""
+    path = out / "receipts" / "population.json"
+    body = {k: v for k, v in receipts.load_receipt(path).items() if k not in ("sources", "content_hash")}
+    path.unlink()  # write_receipt replays an existing receipt read-only, so the old file must go first
+    receipts.write_receipt(path, {**body, "sources": sources})
+
+
+def _empty_sources(out, receipt, m0):  # noqa: ARG001
+    _with_sources(out, {})
+    return receipt
+
+
+def _one_source_removed(out, receipt, m0):  # noqa: ARG001
+    sources = receipts.load_receipt(out / "receipts" / "population.json")["sources"]
+    _with_sources(out, {name: sha for name, sha in sources.items() if name != "size_pnl_driver.py"})
+    return receipt
+
+
+@pytest.mark.parametrize("mutate", [_tamper_parquet, _tamper_json, _other_fill, _moved_forecast, _no_sources, _empty_sources, _one_source_removed],
+                         ids=["parquet_bytes", "json_edited", "fill_model_differs", "forecast_changed", "sources_key_missing", "sources_empty", "source_entry_removed"])
 def test_a_changed_population_or_forecast_refuses_population_changed(tmp_path, monkeypatch, m0, stubbed, mutate):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)

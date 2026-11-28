@@ -14,10 +14,13 @@ from experiments import size_width_f_report_inputs as report_inputs
 HERE = Path(__file__).resolve().parent
 
 
+def required_sources() -> set: return {*size_width_a_fills.SOURCE_FILES, *(p.name for p in HERE.glob("size_mw_*.py")), "EXP-189_short_vol_width_tuning/run.py", "EXP-191_model_x_width_short_vol/run.py", "label_availability.py", "size_pnl_decisions.py", "size_pnl_driver.py", "size_pnl_inputs.py", "size_pnl_outer_inputs.py", "size_pnl_readers.py", "size_pnl_receipts.py"}
+
+
 def source_hashes() -> dict:
-    """sha256 by name of the source files a stage binds: the size_mw modules and the loaded modules of this folder, computed now."""
+    """sha256 by name of the source files a stage binds: the required sources and the loaded modules of this folder, computed now."""
     loaded_files = (Path(m.__file__).resolve() for m in list(sys.modules.values()) if getattr(m, "__file__", None))
-    names = {*size_width_a_fills.SOURCE_FILES, *(p.name for p in HERE.glob("size_mw_*.py")), *(p.name for p in loaded_files if p.parent == HERE), "EXP-189_short_vol_width_tuning/run.py", "EXP-191_model_x_width_short_vol/run.py"}
+    names = {*required_sources(), *(p.name for p in loaded_files if p.parent == HERE)}
     return {name: decisions._file_sha256(HERE / name) for name in sorted(names)}
 
 

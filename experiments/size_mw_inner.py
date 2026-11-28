@@ -46,7 +46,7 @@ def _population(out, receipt, max_rows):
     try:
         pop = receipts.load_receipt(out / "receipts" / "population.json")
         found = frozen_state_io.read_hashed(out / "population.parquet", decisions.MAX_DECISIONS_BYTES, "population.parquet is larger than MAX_DECISIONS_BYTES")
-        ok = found is not None and found[0] == "sha256:" + pop["population_sha256"] and pop["fill_model"] == receipt["fill_model"] and all((HERE / name).is_file() and decisions._file_sha256(HERE / name) == sha for name, sha in pop["sources"].items())
+        ok = found is not None and found[0] == "sha256:" + pop["population_sha256"] and pop["fill_model"] == receipt["fill_model"] and prepare.required_sources() <= set(pop["sources"]) and all((HERE / name).is_file() and decisions._file_sha256(HERE / name) == sha for name, sha in pop["sources"].items())
         if not ok: raise _refuse("population_changed", "population.json does not bind this population or its sources")
         meta = pq.read_metadata(found[1])
         if meta.schema.names != ["event_id", "event_date", "f_M0", "pred_crush"] or meta.num_rows > max_rows or sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups)) > decisions.MAX_DECISIONS_BYTES: raise _refuse("population_changed", "population.parquet must have the four prepared columns, at most the plan's rows, and at most MAX_DECISIONS_BYTES decoded")
@@ -88,10 +88,11 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     base._receipt(mdir / "receipts" / "inputs_inner.json", {**loaded["inputs"], **bound, **f.recorded, "inputs_hash": inputs_hash, "model": "M0"}, "inputs_receipt_changed")
     sweep = _AtP(ks=(1.0,), pricing=f.pricing, ladder=True)
     sweep.store = store.open_store(mdir, "inner", sweep.pricing)
-    def months(): return driver._months(src, loaded["plan"], table, loaded["facts_all"], loaded["exits"], base.INNER_EMIT_FROM)
-    sweep.store.print_entry_coverage(c for c, _e, _o in months())  # before any exit quote or outcome is priced
+    months = list(driver._months(src, loaded["plan"], table, loaded["facts_all"], loaded["exits"], base.INNER_EMIT_FROM))
+    print(f"[size_mw] inner materialised months={len(months)} rss={base._rss_mb():.0f}MB", file=sys.stderr)
+    sweep.store.print_entry_coverage(c for c, _e, _o in months)  # before any exit quote or outcome is priced
     total, record = driver._total(loaded["plan"]), {}
-    for done, (chunk, events, output) in enumerate(months(), start=1):
+    for done, (chunk, events, output) in enumerate(months, start=1):
         period = driver._period(events)
         cutoff, rows, printed = pool_inputs(table, loaded["labels"], src.plan_frame, period)
         pool = build_pool(rows, printed)
