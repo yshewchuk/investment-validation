@@ -17,7 +17,7 @@ from engine.v2.ops.errors import OpsError
 from experiments import lib, size_mw_prepare as prepare, size_mw_prereg as guard
 from experiments import size_pnl_driver as base, size_pnl_readers as readers
 from experiments.size_pnl_shortvol import Refusal
-from tests.v2.research.test_size_pnl_driver import EXPECTED, FACTS, sources
+from tests.v2.research.test_size_pnl_driver import EXPECTED, FACTS, PLAN_FRAME, sources
 
 ROOT = Path(__file__).resolve().parents[3]
 EXP = ROOT / "experiments"
@@ -151,6 +151,32 @@ def test_a_table_with_no_2025_forecast_refuses_outer_predictions_unbound(tmp_pat
     with pytest.raises(Refusal) as caught:
         prepare.run(sources(), out, prereg=lambda: RECEIPT)
     assert caught.value.details["reason"] == "outer_predictions_unbound"
+    assert not out.exists()
+
+
+def _reason(exc):
+    return (exc.problem.details if isinstance(exc, OpsError) else exc.details)["reason"]
+
+
+def test_a_planned_event_missing_from_the_plan_is_not_in_the_population(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table())  # the M0 table has E1..E4; the plan has no E1
+    src = sources(plan_frame=PLAN_FRAME[PLAN_FRAME["event_id"] != "E1"])
+    out = tmp_path / "out"
+    summary = prepare.run(src, out, prereg=lambda: RECEIPT)
+    frame = pd.read_parquet(out / "population.parquet")
+    assert frame["event_id"].tolist() == ["E2", "E3", "E4"]
+    assert summary["coverage"]["2023"] == {"admitted": 1, "common": 0}
+    body = json.loads((out / "receipts" / "population.json").read_text(encoding="utf-8"))
+    assert body["coverage"]["2023"] == {"admitted": 1, "common": 0} and body["events"] == 3
+
+
+def test_a_plan_without_a_2025_event_refuses_outer_predictions_unbound_and_writes_nothing(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table())  # the M0 table has E3 and E4 (2025); the plan has neither
+    src = sources(plan_frame=PLAN_FRAME[~PLAN_FRAME["event_id"].isin(["E3", "E4"])])
+    out = tmp_path / "out"
+    with pytest.raises((OpsError, Refusal)) as caught:
+        prepare.run(src, out, prereg=lambda: RECEIPT)
+    assert _reason(caught.value) == "outer_predictions_unbound"
     assert not out.exists()
 
 

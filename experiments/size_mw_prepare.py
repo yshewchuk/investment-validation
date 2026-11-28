@@ -22,12 +22,12 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
     started = time.monotonic()
     print(f"[size_mw] stage=prepare start rss={base._rss_mb():.0f}MB", file=sys.stderr)
     loaded = driver._load(src, "outer", None, receipt)
-    table = loaded["table"]
+    table = loaded["table"].loc[lambda t: t.index.astype(str).isin(set(src.plan_frame["event_id"].astype(str)))]
+    if not (pd.to_datetime(table["event_date"]) >= pd.Timestamp(base.OUTER[0])).any(): raise fail("EXPERIMENT_IDENTITY_CONFLICT", "the planned population is empty or has no 2025 event", details={"reason": "empty_population" if table.empty else "outer_predictions_unbound"})
     population = pd.DataFrame({"event_id": table.index.astype(str), "event_date": pd.to_datetime(table["event_date"]).to_numpy(),
                                "f_M0": table["pred_move"].to_numpy(dtype=float), "pred_crush": table["pred_crush"].to_numpy(dtype=float)})
     population = population.sort_values("event_id", kind="mergesort", ignore_index=True)
-    out = Path(out_dir)
-    out.mkdir(parents=True, exist_ok=True)
+    (out := Path(out_dir)).mkdir(parents=True, exist_ok=True)
     digest = report_inputs._publish(out, "population", population)
     admitted, common = pd.to_datetime(src.admitted["events"]["event_date"]).dt.year, pd.to_datetime(population["event_date"]).dt.year
     coverage = {str(y): {"admitted": int((admitted == y).sum()), "common": int((common == y).sum())} for y in (2023, 2024, 2025)}
