@@ -46,14 +46,14 @@ A constant `r` rescales widths much as a global `k` does (bounds and grid aside)
 ### 2.2 EXP-190 median, `Q_raw` (user; added post-hoc, 2026-11-28)
 
 - **Source:** the registered full run's `fit_2023.json`, `fit_2024.json`, `fit_2025.json` (`size_quantile_fit.v1`, status `ok`), in the directory the `--sources-config` key `exp190_fits_dir` names. The spec pins each file's `content_hash`: the hash recomputed from the loaded document without that field must equal both the field and the pin. Nothing is refitted.
-- **Forecast:** take the event's seven raw outputs under the receipt's chosen `configuration`, sort, floor at 0, read level 0.5 (EXP-190's `Q_raw` rule), by `event_id`. Reading the unsorted 0.5 column is wrong. Calibrated `Q` is not used.
+- **Forecast:** the receipt's `configuration` `[a, b]` names the `raw` key `axb`; take the event's row there (found by `event_id` in `event_ids`), sort its seven outputs, floor at 0, read the position of 0.5 in `levels` (EXP-190's `Q_raw` rule). Reading the unsorted 0.5 column is wrong. Calibrated `Q` is not used.
 - **Use:** `f` enters like any arm's: widths; own pool (window unchanged), `err_move = y - f` with the paired crush error; own T1. **Nothing is drawn from the quantiles.**
 - **Coverage:** `Q_raw` does not enter E's intersection. Each E event needs exactly one finite value across the three files; otherwise `prepare`, after finding E non-empty (an empty E refuses `empty_population` first), refuses `model_inputs_missing`, naming `Q_raw` and bad counts by year. E is never narrowed.
 - **Median caveat:** a median is likely below a mean forecast (not measured here), so `k = 1` widths may be narrower than a mean forecast would give: judge `P` accordingly. Tuned `k` can compensate; pool errors adjust simulated moves, not widths. The report prints this beside `Q_raw` rows.
 
 ## 3. Common population and forecast entry
 
-**Common event set (user, Q1).** E is the intersection of the five original arms' tables (`Q_raw`: 2.2) after EXP-188's rules (admission and holdout drops; crush forecast and facts present; labels too for pre-2025 events). Every arm, pool, cutoff and comparison uses E; only BC's ratio rows (2.1) differ. M0's forecast is missing for about 20% of 2023-26 events (supervisor figure); these leave for all arms, since the reference cannot score them.
+**Common event set (user, Q1).** E is the intersection of the five original arms' tables after EXP-188's rules (admission and holdout drops; crush forecast and facts present; labels too for pre-2025 events). **E holds only event dates from 2023-01-01 to 2025-12-31:** EXP-188's end-exclusive stage windows (`size_pnl_driver.INNER`, `OUTER`) end before 2026, and EXP-189 reuses them. `Q_raw` only has to cover E (2.2). Every arm, pool, cutoff and comparison uses E; only BC's ratio rows (2.1) differ. M0's forecast is missing for about 20% of 2023-26 events (supervisor's coverage figure, a wider window than E); such events leave for all arms, since the reference cannot score them.
 
 **Label cutoff C (closes #3091 here).** For the month starting on `S`, `C` is the earlier of `S` and the exchange session before that month's first admitted plan `entry_date` (the lead-1 decision date), whole plan, all arms. Pool and BC labels need `available_as_of_date` strictly before `C`. New `size_mw_*` code filters before `build_pool`; pinned modules are unchanged. Receipts record each `C`.
 
@@ -136,13 +136,13 @@ It **must include**, per model, the diagnostics being built into shared EXP-189 
 
 ## 8. Registration and ledger
 
-The spec is `status: planned`, `preregistered_at` unset. Order: merge run-path code; a spec PR sets `preregistered_at`; the supervisor appends one PLANNED row with that hash; smoke; full run. Every stage refuses `planned_row_missing`, `planned_row_ambiguous`, `spec_hash_mismatch` or, if unset, `preregistered_at_missing`. All stages require `--no-ledger`; no agent or code writes `experiments/LEDGER.csv`, and the supervisor records the outcome. A later spec change adds an `amendments` entry and a PLANNED row; no amendment carries `fill_model`.
+The spec is `status: planned`, `preregistered_at` unset. Order: merge run-path code; the user settles Q10; a spec PR sets `preregistered_at`; the supervisor appends one PLANNED row with that hash; smoke; full run. Every stage refuses `planned_row_missing`, `planned_row_ambiguous`, `spec_hash_mismatch` or, if unset, `preregistered_at_missing`. All stages require `--no-ledger`; no agent or code writes `experiments/LEDGER.csv`, and the supervisor records the outcome. A later spec change adds an `amendments` entry and a PLANNED row; no amendment carries `fill_model`.
 
 ## 9. Questions (user decisions, 2026-11-28)
 
 **Settled:** Q1-Q4 and Q6-Q8 are the rules in sections 2-5 (Q7, `spread050`, now covers six arms; Q8: 2025 above 0). Q5: diagnostics inputs are the `scored/`, `labels/` and model A raw rows; S1a first confirms them with `pn189dx`. Q9: add `Q_raw` q50 (2.2).
 
-**Open, Q10 (S5, S6a): `Q_raw`'s place in Q6's model order.** (a) Last, proposed and in the spec, not a user decision: it needs a new model class, outside EXP-188's roster, so likely the largest board change; it is recommended only if no other model passes. (b) Directly after `BC`: prefers it to the stored point models, but no stated rule supports that.
+**Open, Q10 (blocks S5, S6a and registration): `Q_raw`'s place in Q6's model order.** (a) Last, proposed and in the spec, not a user decision: it needs a new model class, outside EXP-188's roster, so likely the largest board change; it is recommended only if no other model passes. (b) Directly after `BC`: prefers it to the stored point models, but no stated rule supports that.
 
 ## 10. Slice plan
 

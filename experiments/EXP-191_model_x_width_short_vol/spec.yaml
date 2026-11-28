@@ -25,11 +25,11 @@ exp190_q_raw:  # design section 2.2; bound by content hash, no refit, calibrated
     "fit_2023.json": "sha256:bfcdddc694633ba5b72d3ca8dd439e2e3deb2fb3c6085e1db354576f80e83acd"
     "fit_2024.json": "sha256:6a015f96db7189692a2435c66860a6eb81c21acc6179739ed9670cb978207d26"
     "fit_2025.json": "sha256:0b580fd06e838a01a28ca2246059fda2cc8dc650eb92de3723163dc48fee098a"
-  forecast: "the event's seven raw outputs under the receipt's chosen configuration, sorted, floored at 0, level 0.5; by event_id; nothing drawn from the quantiles"
+  forecast: "receipt configuration [a, b] names raw key axb; the event's row there (by event_id in event_ids), seven outputs sorted, floored at 0, read at the position of 0.5 in levels; nothing drawn from the quantiles"
   coverage: "every common-set event has exactly one finite value across the three files, else prepare refuses model_inputs_missing naming Q_raw; the common set is never narrowed"
   median_caveat: "a median is likely below a mean forecast (not measured here): judge k = 1 with that in mind"
 crush_forecast: "production pred_iv_crush_30"
-population: "events common to the five original arms (Q_raw does not enter the intersection and must cover all of it); each arm's own pool, 2023-01-01 on, labels available strictly before the month's label cutoff"
+population: "events common to the five original arms, event dates 2023-01-01 to 2025-12-31 only (Q_raw does not enter the intersection and must cover all of it); each arm's own pool, 2023-01-01 on, labels available strictly before the month's label cutoff"
 label_cutoff: "C = earlier of the month start and the exchange session before the month's first admitted plan entry_date (lead-1 decision date); closes issue 3091 for EXP-191"
 
 bias_correction:
@@ -109,4 +109,4 @@ recommendation:
 
 diagnostics: "per model, from the shared EXP-189 report code; never block a run"
 ledger: "--no-ledger on every stage; the supervisor appends the PLANNED row; every stage refuses without that row"
-user_decisions_2026_11_28: "Design section 9: Q1-Q9 settled (values above; absolute bar also requires 2025 above 0; Q9 adds Q_raw). Q10, Q_raw's place in model_order, is open"
+user_decisions_2026_11_28: "Design section 9: Q1-Q9 settled (values above; absolute bar also requires 2025 above 0; Q9 adds Q_raw). Q10, Q_raw's place in model_order, is open and is settled before preregistered_at is set"
