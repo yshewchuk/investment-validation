@@ -1,6 +1,7 @@
 """EXP-189 report diagnostics D1 and D2 (synthetic receipts and rows only, no market data).
 
 Every expected value below is written out by hand from the literal rows; none is computed with size_width_diag."""
+import hashlib
 import math
 
 import numpy as np
@@ -160,6 +161,87 @@ def test_no_taken_parts_give_empty_tables_with_n_a(tmp_path):
     assert lines[-1] == "(no rows)"
 
 
+# Section headings as the report prints them (typed out here, not imported from size_width_diag).
+D1_HEAD = "### D1 beside T5: win rate by arm, period and structure"
+D2_HEAD = "### D2 beside T5: prediction rank check at fixed width"
+Q_HEAD = "### D2 beside T5: predicted quintiles"
+
+
+def _data_lines(text, head):
+    """The data lines of the table under ``head`` (its header and separator dropped)."""
+    after_head = text.split(head, 1)[1]
+    table_onward = after_head.split("\n\n", 1)[1]
+    table = table_onward.split("\n\n", 1)[0]
+    return table.splitlines()[2:]
+
+
+def test_fixture_tables_are_exactly_the_literal_rows(tmp_path):
+    _write_parts(tmp_path, INNER, OUTER)
+    text = _section(tmp_path)
+    assert _data_lines(text, D1_HEAD) == D1_LINES
+    assert _data_lines(text, D2_HEAD) == D2_LINES
+    assert _data_lines(text, Q_HEAD) == QUINTILE_LINES
+
+
+def _only_inner(out, rows):
+    """The taken rows as the inner part; the outer stage has no taken part (an exit_flags table, as in the no-taken test)."""
+    ri.write(out, "inner", "H", None, {"taken_0000": pd.DataFrame(rows)})
+    ri.write(out, "outer", "H", None, {"exit_flags": pd.DataFrame({"x": [1]})})
+
+
+def _two_four(i, exp, xv, **over):
+    """A 2024 BFLY-P row (event 2024-02-0i, exit 2024-02-20) with entry costs 1.0 and fill and mid exit both xv; ``over`` replaces fields."""
+    return {**_row(f"q{i}", f"2024-02-0{i}", "2024-02-20", "BFLY-P", exp, xv, xv, 0.0, 0.0), **over}
+
+
+def test_constant_predictions_give_n_a_and_no_quintiles(tmp_path):
+    _only_inner(tmp_path, [_two_four(i, 0.02, xv) for i, xv in enumerate((1.01, 1.02, 0.99, 1.03, 0.98), 1)])
+    lines = _section(tmp_path).splitlines()
+    for pair in ("mid vs mid", "mid vs F", "F vs F"):
+        assert f"| production | {pair} | 5 | n/a | n/a | n/a | n/a | n/a |" in lines
+    assert lines[-1] == "(no rows)"
+
+
+FIVE_DISTINCT = [_two_four(i, 0.01 * i, xv) for i, xv in enumerate((1.02, 0.98, 1.01, 1.05, 0.96), 1)]
+
+
+def test_five_distinct_predictions_give_five_quintile_rows_per_pair(tmp_path):
+    _only_inner(tmp_path, FIVE_DISTINCT)
+    lines = _section(tmp_path).splitlines()
+    for pair in ("mid vs mid", "mid vs F", "F vs F"):
+        for line in ("| production | {} | 1 | 1 | 1.00 | 2.00 |", "| production | {} | 2 | 1 | 2.00 | -2.00 |",
+                     "| production | {} | 3 | 1 | 3.00 | 1.00 |", "| production | {} | 4 | 1 | 4.00 | 5.00 |",
+                     "| production | {} | 5 | 1 | 5.00 | -4.00 |"):
+            assert line.format(pair) in lines
+
+
+def test_four_distinct_predictions_give_no_quintile_rows(tmp_path):
+    _only_inner(tmp_path, FIVE_DISTINCT[:4])
+    assert _section(tmp_path).splitlines()[-1] == "(no rows)"
+
+
+def test_a_row_without_a_mid_debit_is_left_out_of_the_mid_pairs(tmp_path):
+    _only_inner(tmp_path, [_two_four(1, 0.01, 1.02), _two_four(2, 0.02, 0.98), _two_four(3, 0.03, 1.01, entry_cost_mid=0.0)])
+    lines = _section(tmp_path).splitlines()
+    assert any(line.startswith("| production | mid vs mid | 2 | ") for line in lines)
+    assert any(line.startswith("| production | mid vs F | 2 | ") for line in lines)
+    assert any(line.startswith("| production | F vs F | 3 | ") for line in lines)
+
+
+def test_mid_predictions_rank_differently_from_fill_predictions(tmp_path):
+    # Hand derivation, 2024 BFLY-P rows, entry_cost_mid 1.0: pred_fill = exp; pred_mid = (exp + 1) * entry_cost / 1.0 - 1;
+    # real_fill = exit_value / entry_cost - 1.
+    # A: exp 0.10, cost 1.0, exit 1.30 -> pred_mid 0.10, real 0.30. B: exp 0.00, cost 1.5, exit 1.35 -> pred_mid 0.50, real -0.10.
+    # C: exp 0.20, cost 1.0, exit 1.05 -> pred_mid 0.20, real 0.05.
+    # Ranks (A, B, C): pred_fill (2, 1, 3); pred_mid (1, 3, 2); real_fill (3, 1, 2).
+    # F vs F: rank gaps (-1, 0, 1), sum of squares 2, rho = 1 - 6 x 2 / (3 x 8) = 0.5.
+    # mid vs F: rank gaps (-2, 2, 0), sum of squares 8, rho = 1 - 6 x 8 / 24 = -1.
+    _only_inner(tmp_path, [_two_four(1, 0.10, 1.30), _two_four(2, 0.00, 1.35, entry_cost=1.5), _two_four(3, 0.20, 1.05)])
+    lines = _section(tmp_path).splitlines()
+    assert "| production | mid vs F | 3 | -1.000 | -1.000 | n/a | -1.000 | n/a |" in lines
+    assert "| production | F vs F | 3 | 0.500 | 0.500 | n/a | 0.500 | n/a |" in lines
+
+
 def test_predicted_mid_is_the_exit_value_over_the_mid_debit():
     frame = pd.DataFrame([
         {"structure": "BFLY-P", "event_date": pd.Timestamp("2024-05-01"), "exp_pnl_sim": 0.25, "entry_cost": 1.0, "entry_cost_mid": 0.8,
@@ -215,12 +297,48 @@ def _nan_exp(out):
     redo_diag(out, {"inner": inner})
 
 
+def _other_stage(out):
+    path = out / "receipts" / "report_inputs_inner.json"
+    body = _body(path)
+    body["stage"] = "outer"
+    _rewrite(path, body)
+
+
+def _other_scope(out):
+    path = out / "receipts" / "report_inputs_inner.json"
+    body = _body(path)
+    body["scope"] = "OTHER"
+    _rewrite(path, body)
+
+
+def _symlinked_part(out):
+    part = _part(out, "inner")
+    target = out / "moved.parquet"
+    target.write_bytes(part.read_bytes())
+    part.unlink()
+    part.symlink_to(target)
+
+
+def _not_parquet_with_its_digest(out):
+    data = b"not a parquet table"
+    part = _part(out, "inner")
+    part.write_bytes(data)
+    path = out / "receipts" / "report_inputs_inner.json"
+    body = _body(path)
+    body["tables"][part.stem]["sha256"] = hashlib.sha256(data).hexdigest()
+    _rewrite(path, body)
+
+
 REFUSALS = [
     ("missing exp_pnl_sim", _missing_exp, "diag_columns_missing"),
     ("part bytes changed", _changed_bytes, "report_input_changed"),
     ("part missing", _missing_part, "report_input_changed"),
     ("receipt missing", _no_receipt, "tuning_receipt_missing"),
     ("receipt bound to another inputs_hash", _other_inputs_hash, "tuning_receipt_changed"),
+    ("receipt bound to another stage", _other_stage, "tuning_receipt_changed"),
+    ("receipt bound to another scope", _other_scope, "tuning_receipt_changed"),
+    ("part is a symlink", _symlinked_part, "report_input_changed"),
+    ("part not parquet but digest matches", _not_parquet_with_its_digest, "report_input_changed"),
     ("duplicate row", _duplicate_row, "diag_rows_invalid"),
     ("NaN exp_pnl_sim", _nan_exp, "diag_rows_invalid"),
 ]
@@ -296,8 +414,9 @@ def test_hand_built_exit_value_is_fill_independent():
 
 
 def test_hand_built_exit_value_under_the_f_copy(tmp_path):
-    # The same degenerate draw on the F pricing copy: the F fixtures' E0 is CND-PS at PRED 6 on the same strikes (80..120)
-    # and spot 100, so its legs and exit value are the ones derived in test_hand_built_exit_value_is_fill_independent.
+    # The same degenerate draw on the F pricing copy: the F fixtures' E0 is CND-PS at PRED 6 and spot 100. Its legs are the four
+    # strikes derived in test_hand_built_exit_value_is_fill_independent (94, 97, 103, 106); the sims grid here is 60 to 140, which
+    # covers them, so the exit value is the one derived there.
     # Only the entry debit is the F one (fair-value fills, the same at every alpha); the exit value stays 3.0.
     fq, chunk = _setup(tmp_path, _tight_frames(), DEFAULT_PLAN)
     events = F_EVENTS.iloc[[0]]
@@ -352,3 +471,24 @@ def test_d1_labels_take_their_own_arm_and_e_takes_only_e_rows(tmp_path):
     assert "| A | 2023H2 | BFLY-P | 3 | 100.00 | 66.67 |" not in lines  # what the arm 1.0 BFLY-P rows would give
     after_d1 = text.split(diag.D2_HEAD, 1)[1]  # the D2 and quintile tables
     assert [line for line in after_d1.splitlines() if line.startswith("| E |")] == []
+
+
+def test_report_gives_each_label_its_own_factors(tmp_path, monkeypatch):
+    # Hand-derived from the F run's tuning bodies: production is 1.0 everywhere; A is every structure at 0.75; B is every structure
+    # alone at 1.0; D is TWIN-P and TWIN-P5 at 1.25 and the rest at 1.0; E is "E" everywhere. C is not a diagnostic label.
+    seen = {}
+
+    def capture(out, inner, labels_factors):
+        seen.update(labels_factors)
+        return ""
+
+    monkeypatch.setattr(diag, "section", capture)
+    _f_run(tmp_path)
+    report.assemble(tmp_path)
+    assert seen == {
+        "production": {"BFLY-P": 1.0, "BFLY-P5": 1.0, "CND-PS": 1.0, "CTR5": 1.0, "RAMP7": 1.0, "TWIN-P": 1.0, "TWIN-P5": 1.0},
+        "A": {"BFLY-P": 0.75, "BFLY-P5": 0.75, "CND-PS": 0.75, "CTR5": 0.75, "RAMP7": 0.75, "TWIN-P": 0.75, "TWIN-P5": 0.75},
+        "B": {"BFLY-P": 1.0, "BFLY-P5": 1.0, "CND-PS": 1.0, "CTR5": 1.0, "RAMP7": 1.0, "TWIN-P": 1.0, "TWIN-P5": 1.0},
+        "D": {"BFLY-P": 1.0, "BFLY-P5": 1.0, "CND-PS": 1.0, "CTR5": 1.0, "RAMP7": 1.0, "TWIN-P": 1.25, "TWIN-P5": 1.25},
+        "E": {"BFLY-P": "E", "BFLY-P5": "E", "CND-PS": "E", "CTR5": "E", "RAMP7": "E", "TWIN-P": "E", "TWIN-P5": "E"},
+    }

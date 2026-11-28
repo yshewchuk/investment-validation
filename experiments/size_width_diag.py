@@ -116,7 +116,7 @@ def section(out, inner, labels_factors):
             d2.append([label, name, len(p), *[("n/a" if v is None else f"{v:.3f}") for v in (whole, within)], *yearly])
             if len(p) >= 5:
                 code = pd.qcut(p[x], 5, labels=False, duplicates="drop").to_numpy()
-                for c in np.unique(code):
+                for c in np.unique(code[~np.isnan(code)]):  # constant predictions give all-NaN codes: no quintile rows
                     cell = p[code == c]
                     quint.append([label, name, int(c) + 1, len(cell), f"{100 * cell[x].mean():.2f}", f"{100 * cell[y].mean():.2f}"])
     print(f"[width_diag] parts={parts} rows={len(taken)} elapsed={time.monotonic() - started:.1f}s rss={_rss_mib():.0f}MiB", file=sys.stderr)

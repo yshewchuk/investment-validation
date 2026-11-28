@@ -94,8 +94,8 @@ class Sweep:
         return pd.concat(self.fresh, ignore_index=True) if self.fresh else pd.DataFrame(columns=self.taken_cols + (RET_COLS if self.ladder else []) + ["arm"])
 
     def declined_rows(self):
-        """The declined (not taken) decisions of the last ``add_month``: event_id, event_date, structure, status, reason and arm (a str).
-        Empty with those six columns when none, in particular after a burn-in month (``output`` False)."""
+        """The declined (not taken) decisions of the last ``add_month``: event_id, event_date, structure, status, reason, exp_pnl_sim and arm (a str).
+        Empty with those seven columns when none, in particular after a burn-in month (``output`` False)."""
         return pd.concat(self.fresh_declined, ignore_index=True) if self.fresh_declined else pd.DataFrame(columns=_DECLINED)
 
     def _frames(self, chunk, events, sims, name):
