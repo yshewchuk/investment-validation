@@ -3,9 +3,11 @@
 Every expected value below is written out by hand from the literal rows; none is computed with size_width_diag."""
 import hashlib
 import math
+import shutil
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -381,6 +383,42 @@ def test_nested_required_columns_refuse_before_any_decode(tmp_path, monkeypatch)
         raise AssertionError("a part was decoded with nested required columns")
 
     monkeypatch.setattr(pq.ParquetFile, "read", no_decode)
+    _refused(tmp_path, "report_input_changed")
+
+
+def test_expanded_dictionary_size_refuses_report_input_too_large(tmp_path, monkeypatch):
+    # The arm column repeats one 10000-byte value: dictionary-encoded, so its encoded size is one value; expanded it is 56 values.
+    _f_run(tmp_path)
+    rows = _diag_rows("inner")
+    rows["arm"] = "a" * 10_000
+    redo_diag(tmp_path, {"inner": rows})  # correctly receipted
+    cap = 40_000
+    md = pq.ParquetFile(_part(tmp_path, "inner")).metadata
+    required = [md.row_group(i).column(j) for i in range(md.num_row_groups) for j in range(md.num_columns)
+                if md.row_group(i).column(j).path_in_schema in diag.REQUIRED]
+    arm = [c for c in required if c.path_in_schema == "arm"]
+    assert sum(c.total_uncompressed_size for c in required) < cap  # the encoded size is under the cap
+    assert any("DICTIONARY" in e for c in arm for e in c.encodings)  # the arm column is dictionary-encoded
+    assert md.num_rows * 10_000 > cap  # the expanded arm size is over it
+    monkeypatch.setattr(diag, "MAX_DECODED_BYTES", cap)
+    # Not proven here that nothing is expanded: pyarrow.Table cannot have to_pandas monkeypatched (a built-in type).
+    _refused(tmp_path, "report_input_too_large")
+
+
+def test_delta_byte_array_part_refuses_report_input_changed(tmp_path):
+    _f_run(tmp_path)
+    shutil.rmtree(tmp_path / "report_inputs")
+    for stage in ("inner", "outer"):
+        (tmp_path / "receipts" / f"report_inputs_{stage}.json").unlink()
+    rows = _diag_rows("inner")
+    part = tmp_path / "report_inputs" / "inner" / "taken_0000.parquet"
+    part.parent.mkdir(parents=True)
+    pq.write_table(pa.Table.from_pandas(rows, preserve_index=False), part, use_dictionary=False,
+                   column_encoding={"event_id": "DELTA_BYTE_ARRAY"})
+    data = part.read_bytes()  # correctly receipted: the digest, bytes and rows of the part as written
+    ri.write(tmp_path, "inner", "H", None, {"exit_flags": pd.DataFrame({"x": [1]})},
+             parts={"taken_0000": {"sha256": hashlib.sha256(data).hexdigest(), "rows": len(rows), "bytes": len(data)}})
+    ri.write(tmp_path, "outer", "H", None, {"taken_0000": _diag_rows("outer")})
     _refused(tmp_path, "report_input_changed")
 
 

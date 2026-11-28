@@ -9,6 +9,7 @@ import time
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from experiments import size_pnl_decisions as decisions
@@ -23,6 +24,7 @@ PERIODS, LABELS, FIXED = ("2025", "2023H2", "2024"), ("production", "A", "B", "D
 REQUIRED = ["event_id", "event_date", "exit_date", "structure", "arm", "exp_pnl_sim", "entry_cost", "entry_cost_mid", "exit_value",
             "exit_value_mid", "pnl_dollars", "pnl_dollars_mid"]
 MAX_DECODED_BYTES, MAX_ROWS = 256 * 1024 * 1024, 2_000_000  # budget over the decoded REQUIRED columns and rows of both stages
+ENCODINGS = {"PLAIN", "RLE", "PLAIN_DICTIONARY", "RLE_DICTIONARY", "BIT_PACKED"}  # encodings that do not expand while decoding
 PAIRS = (("mid vs mid", "pred_mid", "real_mid"), ("mid vs F", "pred_mid", "real_fill"), ("F vs F", "pred_fill", "real_fill"))
 D1_HEAD = "### D1 beside T5: win rate by arm, period and structure (pnl > 0; reported, never deciding; 2025 NOT blind for widths)"
 D2_HEAD = "### D2 beside T5: prediction rank check at fixed width, Spearman of predicted vs realised return (reported, never deciding; 2025 NOT blind for widths)"
@@ -31,6 +33,17 @@ Q_HEAD = "### D2 beside T5: predicted quintiles, mean predicted and mean realise
 
 def _num(series):
     return pd.to_numeric(series, errors="coerce").astype(float)
+
+
+def _is_text(t):
+    return any(f(t) for f in (pa.types.is_string, pa.types.is_large_string, pa.types.is_binary, pa.types.is_large_binary))
+
+
+def _expanded(column):
+    """Bytes a dictionary column expands to: each index's value size, summed over the chunks (a null index counts 0)."""
+    if not _is_text(column.type.value_type):
+        raise Refusal(CONFLICT, "a dictionary column of a report input has non-text values", {"reason": "report_input_changed"})
+    return sum(pc.sum(pc.take(pc.binary_length(c.dictionary), c.indices)).as_py() or 0 for c in column.chunks)
 
 
 def _stage(out, stage, inner, budget):
@@ -60,13 +73,26 @@ def _stage(out, stage, inner, budget):
         if nested:
             raise Refusal(CONFLICT, f"report input {stage}/{name} has nested required columns {nested}", {"reason": "report_input_changed"})
         md = pf.metadata  # decoded size of the REQUIRED columns (flat schema: path_in_schema is the column name), and the rows
+        if any(not set(md.row_group(i).column(j).encodings) <= ENCODINGS for i in range(md.num_row_groups) for j in range(md.num_columns)
+               if md.row_group(i).column(j).path_in_schema in REQUIRED):  # checked before any read: other encodings expand while decoding
+            raise Refusal(CONFLICT, f"report input {stage}/{name} has REQUIRED columns with other encodings", {"reason": "report_input_changed"})
         budget["bytes"] += sum(md.row_group(i).column(j).total_uncompressed_size for i in range(md.num_row_groups) for j in range(md.num_columns)
                                if md.row_group(i).column(j).path_in_schema in REQUIRED)
         budget["rows"] += md.num_rows
         if budget["bytes"] > MAX_DECODED_BYTES or budget["rows"] > MAX_ROWS:
             raise Refusal(CONFLICT, f"report inputs of {stage}/{name} exceed the decoded size or row budget", {"reason": "report_input_too_large"})
+        dict_cols = [c for c in REQUIRED if _is_text(pf.schema_arrow.field(c).type)]  # read kept dictionary-encoded, expanded only below
         try:
-            frame = pf.read(columns=REQUIRED).to_pandas()
+            table = pq.ParquetFile(io.BytesIO(data), read_dictionary=dict_cols).read(columns=REQUIRED)
+        except (pa.ArrowException, OSError, ValueError):
+            raise Refusal(CONFLICT, f"report input {stage}/{name} is not a readable table", {"reason": "report_input_changed"}) from None
+        budget["bytes"] += sum(_expanded(table.column(c)) for c in REQUIRED if pa.types.is_dictionary(table.schema.field(c).type))  # before any expansion
+        if budget["bytes"] > MAX_DECODED_BYTES:
+            raise Refusal(CONFLICT, f"report inputs of {stage}/{name} exceed the decoded size budget", {"reason": "report_input_too_large"})
+        try:  # dictionary columns become their value type, so the frame has the dtypes it had before
+            for i, field in enumerate(table.schema):
+                if pa.types.is_dictionary(field.type): table = table.set_column(i, field.name, table.column(i).cast(field.type.value_type))
+            frame = table.to_pandas()
         except (pa.ArrowException, OSError, ValueError):
             raise Refusal(CONFLICT, f"report input {stage}/{name} is not a readable table", {"reason": "report_input_changed"}) from None
         frames.append(frame)
