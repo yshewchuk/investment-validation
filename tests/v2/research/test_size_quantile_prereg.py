@@ -195,17 +195,29 @@ def test_non_dict_stage_b_refuses_even_with_a_matching_planned_row(tmp_path):
 
 
 def test_real_spec_with_a_planned_row_passes_stage_b_and_the_stamp_check(tmp_path):
-    # one PLANNED row per amendment plus one: the original spec (no amendments), the spec with only A1, then the real spec
+    # one PLANNED row per amendment plus one: the original spec, then A1, then A1b, then the real spec (with A1c)
     spec = yaml.safe_load(read_bounded_state(REAL_SPEC, 1 << 20).decode("utf-8"))
     original = lib.spec_hash({**spec, "amendments": []})
     with_a1 = lib.spec_hash({**spec, "amendments": spec["amendments"][:1]})
+    with_a1b = lib.spec_hash({**spec, "amendments": spec["amendments"][:2]})
     ledger = _write_ledger(tmp_path / "LEDGER.csv",
-                           [_planned_row(original), _planned_row(with_a1), _planned_row(_digest(REAL_SPEC))])
+                           [_planned_row(original), _planned_row(with_a1), _planned_row(with_a1b),
+                            _planned_row(_digest(REAL_SPEC))])
     receipt = _check(tmp_path, REAL_SPEC, ledger, _own_experiments(tmp_path))
     assert receipt["spec_hash_checked"] is True
     assert receipt["spec_hash"] == _digest(REAL_SPEC)
     assert receipt["preregistered_at"] == "2026-11-27 22:03:00+00:00"
     assert receipt["first_run_ts"] is None
+
+
+def test_real_spec_without_the_a1c_row_refuses_planned_row_ambiguous(tmp_path):
+    spec = yaml.safe_load(read_bounded_state(REAL_SPEC, 1 << 20).decode("utf-8"))
+    original = lib.spec_hash({**spec, "amendments": []})
+    with_a1 = lib.spec_hash({**spec, "amendments": spec["amendments"][:1]})
+    with_a1b = lib.spec_hash({**spec, "amendments": spec["amendments"][:2]})
+    ledger = _write_ledger(tmp_path / "LEDGER.csv",
+                           [_planned_row(original), _planned_row(with_a1), _planned_row(with_a1b)])
+    assert refusal(lambda: _check(tmp_path, REAL_SPEC, ledger, _own_experiments(tmp_path))) == "planned_row_ambiguous"
 
 
 @pytest.mark.parametrize("ledger_text", [None, ",".join(lib.LEDGER_COLUMNS) + "\n"])  # missing file, or header only
