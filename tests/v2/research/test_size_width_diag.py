@@ -6,6 +6,7 @@ import math
 
 import numpy as np
 import pandas as pd
+import pyarrow.parquet as pq
 import pytest
 
 from experiments import size_pnl_shortvol as sv
@@ -349,6 +350,24 @@ def test_diagnostic_refusals_write_nothing(tmp_path, mutate, reason):
     _f_run(tmp_path)
     mutate(tmp_path)
     _refused(tmp_path, reason)
+
+
+def test_decoded_byte_cap_refuses_before_any_decode(tmp_path, monkeypatch):
+    _f_run(tmp_path)
+    monkeypatch.setattr(diag, "MAX_DECODED_BYTES", 1)  # every part's REQUIRED columns exceed 1 byte
+
+    def no_decode(self, *args, **kwargs):
+        raise AssertionError("a part was decoded past the byte cap")
+
+    monkeypatch.setattr(pq.ParquetFile, "read", no_decode)
+    _refused(tmp_path, "report_input_too_large")
+
+
+def test_row_budget_is_aggregate_over_both_stages(tmp_path, monkeypatch):
+    _f_run(tmp_path)
+    # Inner stage: 2 events x 4 arms x 7 structures = 56 rows; outer: 1 x 4 x 7 = 28. Each alone is within 60; together they are 84.
+    monkeypatch.setattr(diag, "MAX_ROWS", 60)
+    _refused(tmp_path, "report_input_too_large")
 
 
 # ---- the report -----------------------------------------------------------------------------------------------------

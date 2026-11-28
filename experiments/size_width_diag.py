@@ -8,6 +8,8 @@ import time
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from experiments import size_pnl_decisions as decisions
 from experiments import size_pnl_receipts as receipts
@@ -20,6 +22,7 @@ CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
 PERIODS, LABELS, FIXED = ("2025", "2023H2", "2024"), ("production", "A", "B", "D", "E"), ("production", "A", "B", "D")
 REQUIRED = ["event_id", "event_date", "exit_date", "structure", "arm", "exp_pnl_sim", "entry_cost", "entry_cost_mid", "exit_value",
             "exit_value_mid", "pnl_dollars", "pnl_dollars_mid"]
+MAX_DECODED_BYTES, MAX_ROWS = 256 * 1024 * 1024, 2_000_000  # budget over the decoded REQUIRED columns and rows of both stages
 PAIRS = (("mid vs mid", "pred_mid", "real_mid"), ("mid vs F", "pred_mid", "real_fill"), ("F vs F", "pred_fill", "real_fill"))
 D1_HEAD = "### D1 beside T5: win rate by arm, period and structure (pnl > 0; reported, never deciding; 2025 NOT blind for widths)"
 D2_HEAD = "### D2 beside T5: prediction rank check at fixed width, Spearman of predicted vs realised return (reported, never deciding; 2025 NOT blind for widths)"
@@ -30,8 +33,9 @@ def _num(series):
     return pd.to_numeric(series, errors="coerce").astype(float)
 
 
-def _stage(out, stage, inner):
-    """The taken part frames of one stage: each named by its receipt, its bytes checked by SHA-256 before they are parsed."""
+def _stage(out, stage, inner, budget):
+    """The taken part frames of one stage: each named by its receipt, its bytes checked by SHA-256 before they are parsed. ``budget``
+    is the running decoded size and row count of both stages, checked before each part is decoded."""
     receipt = receipts.load_receipt(out / "receipts" / f"report_inputs_{stage}.json")
     if (receipt.get("stage"), receipt.get("inputs_hash"), receipt.get("scope")) != (stage, inner["inputs_hash"], inner["scope"]):
         raise Refusal(CONFLICT, f"report inputs receipt {stage} is bound to another stage, inputs or scope", {"reason": "tuning_receipt_changed"})
@@ -46,19 +50,30 @@ def _stage(out, stage, inner):
         if data is None or len(data) > cap or hashlib.sha256(data).hexdigest() != receipt["tables"][name]["sha256"]:
             raise Refusal(CONFLICT, f"report input {stage}/{name} is missing, not a regular file, oversized or changed", {"reason": "report_input_changed"})
         try:
-            frame = pd.read_parquet(io.BytesIO(data))
-        except (OSError, ValueError):
+            pf = pq.ParquetFile(io.BytesIO(data))
+        except (pa.ArrowException, OSError, ValueError):
             raise Refusal(CONFLICT, f"report input {stage}/{name} is not a readable table", {"reason": "report_input_changed"}) from None
-        missing = [c for c in REQUIRED if c not in frame.columns]
+        missing = [c for c in REQUIRED if c not in pf.schema_arrow.names]
         if missing:
             raise Refusal(CONFLICT, f"report input {stage}/{name} lacks required columns {missing}", {"reason": "diag_columns_missing", "columns": missing})
+        md = pf.metadata  # decoded size of the REQUIRED columns (flat schema: path_in_schema is the column name), and the rows
+        budget["bytes"] += sum(md.row_group(i).column(j).total_uncompressed_size for i in range(md.num_row_groups) for j in range(md.num_columns)
+                               if md.row_group(i).column(j).path_in_schema in REQUIRED)
+        budget["rows"] += md.num_rows
+        if budget["bytes"] > MAX_DECODED_BYTES or budget["rows"] > MAX_ROWS:
+            raise Refusal(CONFLICT, f"report inputs of {stage}/{name} exceed the decoded size or row budget", {"reason": "report_input_too_large"})
+        try:
+            frame = pf.read(columns=REQUIRED).to_pandas()
+        except (pa.ArrowException, OSError, ValueError):
+            raise Refusal(CONFLICT, f"report input {stage}/{name} is not a readable table", {"reason": "report_input_changed"}) from None
         frames.append(frame)
     return frames
 
 
 def _taken(out, inner):
     """(taken rows of both stages, part count); refuses a non-finite exp_pnl_sim or a repeated (arm, event_id, structure)."""
-    frames = [f for stage in ("inner", "outer") for f in _stage(out, stage, inner)]
+    budget = {"bytes": 0, "rows": 0}
+    frames = [f for stage in ("inner", "outer") for f in _stage(out, stage, inner, budget)]
     taken = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=REQUIRED)
     if not np.isfinite(_num(taken["exp_pnl_sim"])).all() or taken.duplicated(["arm", "event_id", "structure"]).any():
         raise Refusal(CONFLICT, "taken rows have a non-finite exp_pnl_sim or a repeated (arm, event_id, structure)", {"reason": "diag_rows_invalid"})
