@@ -38,7 +38,11 @@ def run(sources_config, stage_a_dir, out_dir, tickers=None, *, cap_bytes=CAP_BYT
             with stage("stage B pass receipt"): receipt = bind_pass_receipt(spec, stage_a_dir)
             body = {"schema_version": "stage_b_run_inputs.v1", "spec_hash": digest, "pins": receipt["pins"],
                     "sources": receipt["sources"], "label": receipt["label"], "tickers": tickers}
-            _publish(out, body, "stage_b_run_inputs.json", "run_inputs_changed")
+            try:
+                _publish(out, body, "stage_b_run_inputs.json", "run_inputs_changed")
+            except OSError:
+                raise fail("WORKSPACE_REFUSED", "run_inputs_publish_failed: stage_b_run_inputs.json could not be published",
+                           details={"reason": "run_inputs_publish_failed"}) from None
             decision("stage B run", "published stage_b_run_inputs.json; the first unbuilt stage is K2 (quantiles)")
             raise _refuse("stage_b_stage_not_built", "K1 writes no report; the driver ends at the first unbuilt stage")
     except MemoryError:

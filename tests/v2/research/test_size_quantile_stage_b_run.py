@@ -127,6 +127,14 @@ def _gate_open(monkeypatch):
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
 
 
+def _permission_denied(*args, **kwargs):
+    raise PermissionError("secret-detail")
+
+
+def _pad(path, size):
+    path.write_bytes(path.read_bytes() + b" " * (size - path.stat().st_size))
+
+
 def _tamper(name, rehash):
     def go(stage):
         path = stage / name
@@ -161,6 +169,21 @@ def _stored_hash_only(name):
     return go
 
 
+def _as_dangling_symlink(name):
+    def go(stage):
+        (stage / name).unlink()
+        (stage / name).symlink_to(stage / "nonexistent")
+    return go
+
+
+def _as_symlink_to_other_content(name):
+    def go(stage):
+        (stage / name).rename(stage / f"other_{name}")
+        _tamper(f"other_{name}", rehash=True)(stage)
+        (stage / name).symlink_to(stage / f"other_{name}")
+    return go
+
+
 DAMAGE = {
     "absent": lambda name: lambda stage: (stage / name).unlink(),
     "not_json": lambda name: lambda stage: (stage / name).write_text("not json", encoding="utf-8"),
@@ -169,6 +192,8 @@ DAMAGE = {
     "replaced_by_directory": _as_directory,
     "replaced_by_fifo": _as_fifo,
     "stored_content_hash_only": _stored_hash_only,
+    "replaced_by_dangling_symlink": _as_dangling_symlink,
+    "replaced_by_symlink_to_other_content": _as_symlink_to_other_content,
 }
 
 
@@ -224,6 +249,18 @@ def test_replay_keeps_the_bytes_and_a_changed_tickers_value_refuses(tmp_path, mo
     assert sorted(p.name for p in out.iterdir()) == ["stage_b_run_inputs.json"]
     assert _snapshot(fx["stage"]) == stage_before
     assert fx["paths"]["ledger_path"].read_bytes() == ledger_before
+
+
+def test_a_publish_failure_is_a_typed_refusal_with_no_artifact(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+    monkeypatch.setattr(os, "link", _permission_denied)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert err.code == "WORKSPACE_REFUSED"
+    assert err.problem.details["reason"] == "run_inputs_publish_failed"
+    assert "secret-detail" not in str(err)
+    assert list(out.iterdir()) == []
 
 
 # --------------------------------------------------------------------------
@@ -324,6 +361,40 @@ def test_a_spec_changed_after_its_check_is_refused(tmp_path, monkeypatch):
     assert not out.exists()
 
 
+def test_a_bad_ticker_count_is_checked_before_the_out_dir(tmp_path):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    err = _refusal(lambda: run_module.run(CFG, tmp_path / "stage_a", blocker / "child", 0, **_committed(tmp_path)))
+    assert _reason(err) == "tickers_invalid"
+
+
+@pytest.mark.parametrize("pair, expected", [
+    pytest.param((AMENDED, REPORT), AMENDED, id="amended_before_report"),
+    pytest.param((REPORT, RUN), REPORT, id="report_before_run"),
+])
+def test_the_first_damaged_file_in_receipt_order_is_named(tmp_path, monkeypatch, pair, expected):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+    for name in pair:
+        DAMAGE["not_json"](name)(fx["stage"])
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_a_not_passed"
+    assert f"stage_a_not_passed: {expected} " in str(err)
+    assert not out.exists()
+
+
+def test_spec_pins_are_checked_before_any_stored_file(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path, spec_edit=lambda s: s.update(amendments=[]))
+    shutil.rmtree(fx["stage"])
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "single A1b" in str(err)
+    assert not out.exists()
+
+
 # --------------------------------------------------------------------------
 # the receipt: every refusal is stage_a_not_passed and writes nothing
 # --------------------------------------------------------------------------
@@ -336,7 +407,9 @@ def test_a_damaged_stored_file_is_not_passed(tmp_path, monkeypatch, name, damage
     fx = _build(tmp_path)
     DAMAGE[damage](name)(fx["stage"])
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_a_not_passed"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_a_not_passed"
+    assert f"stage_a_not_passed: {name} " in str(err)
     assert not out.exists()
 
 
@@ -395,14 +468,30 @@ def test_a_pinned_but_wrong_document_is_not_passed(tmp_path, monkeypatch, edits,
 # --------------------------------------------------------------------------
 
 
-def test_an_oversize_stored_file_is_a_resource_limit_with_no_output(tmp_path, monkeypatch):
+def test_two_a1b_entries_are_not_passed(tmp_path, monkeypatch):
     _gate_open(monkeypatch)
-    monkeypatch.setattr(receipt_module, "MAX_REPORT_BYTES", 10)
-    fx = _build(tmp_path)
+    fx = _build(tmp_path, spec_edit=lambda s: s["amendments"].append(copy.deepcopy(s["amendments"][0])))
     out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "single A1b" in str(err)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("name", FILES)
+def test_a_stored_file_at_the_size_limit_passes_and_one_byte_more_is_a_resource_limit(tmp_path, monkeypatch, name):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+    limit = max((fx["stage"] / f).stat().st_size for f in FILES) + 100
+    monkeypatch.setattr(receipt_module, "MAX_REPORT_BYTES", limit)
+    _pad(fx["stage"] / name, limit)
+    assert _reason(_refusal(lambda: _drive(fx, tmp_path / "out"))) == "stage_b_stage_not_built"
+    _pad(fx["stage"] / name, limit + 1)
+    out = tmp_path / "out_over"
     err = _refusal(lambda: _drive(fx, out))
     assert err.code == "RESOURCE_LIMIT_EXCEEDED"
     assert _reason(err) == "input_too_large"
+    assert f"input_too_large: {name}" in str(err)
     assert not out.exists()
 
 
@@ -433,5 +522,32 @@ def test_main_refuses_at_the_pending_gate_with_the_real_spec(tmp_path, monkeypat
     assert run_module.main(argv) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "refused:" in captured.err and "stage_b_amendment_pending" in captured.err
+    assert "refused: EXPERIMENT_IDENTITY_CONFLICT: stage_b_amendment_pending" in captured.err
     assert not out.exists()
+
+
+@pytest.mark.parametrize("extra, tickers", [
+    pytest.param(["--tickers", "7"], 7, id="tickers_given"),
+    pytest.param([], None, id="tickers_omitted"),
+])
+def test_main_passes_the_arguments_positionally_to_run(monkeypatch, extra, tickers):
+    calls = []
+    monkeypatch.setattr(run_module, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
+    argv = ["--sources-config", "sources-a.yaml", "--stage-a-dir", "stage-dir-b", "--out-dir", "out-dir-c", *extra]
+    assert run_module.main(argv) == 0
+    assert calls == [(("sources-a.yaml", "stage-dir-b", "out-dir-c", tickers), {})]
+
+
+def test_main_refuses_a_publish_failure_with_the_reason_on_stderr(tmp_path, monkeypatch, capsys):
+    _gate_open(monkeypatch)
+    monkeypatch.setattr(run_module, "require_preregistration", lambda **kw: {"spec_hash": prereg.load_spec()[1]})
+    monkeypatch.setattr(run_module, "bind_pass_receipt",
+                        lambda spec, stage_a_dir: {"pins": {}, "sources": {}, "label": LABEL})
+    monkeypatch.setattr(os, "link", _permission_denied)
+    argv = ["--sources-config", CFG, "--stage-a-dir", str(tmp_path / "stage_a"), "--out-dir", str(tmp_path / "out"),
+            "--tickers", "50"]
+    assert run_module.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "refused: WORKSPACE_REFUSED: run_inputs_publish_failed" in captured.err
+    assert "secret-detail" not in captured.err
