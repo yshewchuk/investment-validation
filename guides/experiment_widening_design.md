@@ -71,14 +71,14 @@ It does not hold the chain (v15's comparison reference is `size_v1_4_causal_refi
 
 ## 4. Config changes and code changes
 
-**Config or data only:** v15 request and run files, `config15.json`, `expected.json`, crush snapshot, smoothed-vol pins, EXP-191's `Q_raw` fit hashes, and the gate-inputs table for the new 2025 admitted list (the through-2024 gate fold stays pinned).
+**Config or data only:** v15 request and run files, snapshot configs and pins, EXP-191's `Q_raw` fit hashes, and the gate-inputs table for the new 2025 admitted list (the through-2024 gate fold stays pinned).
 
 **Code:** 2023-2025 literals. These sites come from a text search that does not prove completeness, so each slice searches its files:
 
-- `size_pnl_driver` (window and warm-up constants), `_pool` (`COMMON_START`; `common_2023` label in `_report`), `_contrast` (`FULL_YEARS`), `_synthetic`, `_assemble` headings.
+- `size_pnl_driver`, `_pool`, `_contrast`, `_report`, `_synthetic`, `_assemble`.
 - `size_width_driver`, `_flex`, `_f_store`, `_band`, `_report`, `_success`, `_diag`; check `_sweep`, `_tuning`, `_fake`, `_errmodel`, `_f_views`, `_f_report_counts`.
-- `size_quantile_folds` (`SEALED_YEARS` parity demands exactly 2023-2025, so v15 would refuse), `_b3`, `_binding`, `_calibration`, `_arm_tables`, `_stage_a`, `_run`, `_y0`.
-- `size_mw_prepare`, `size_mw_success` (`REQUIRED_POSITIVE` becomes the latest period).
+- `size_quantile_folds` (parity demands exactly 2023-2025 sealed folds, so v15 would refuse), `_b3`, `_binding`, `_calibration`, `_arm_tables`, `_stage_a`, `_run`, `_y0`.
+- `size_mw_prepare`, `_success` (required-positive becomes the latest period).
 
 Production-gate modules (`size_pnl_gate_*`, `_gprod*`) keep 2025.
 
@@ -86,10 +86,12 @@ Production-gate modules (`size_pnl_gate_*`, `_gprod*`) keep 2025.
 
 ## 5. What widening changes per experiment
 
-- **EXP-188.** Same roster, pairs, marks, rules; pool from 2016. "Every full year" now spans up to eight years, far stricter (Q6). M1-M3 are chosen on all inner years, so inner results are in-sample for selection. G_PROD was fitted through 2024, so H2 and H3 still rest on 2025. Synthetic T11 stays 2023-24.
-- **EXP-189.** Same arms, grid, model A fills, tie and 300-trade rules; more tuning years. Condition (a) applies to each scored period; the 2-of-7 and breakeven conditions stay on 2025. Model A's fills postdate every period.
-- **EXP-190.** Wider data changes selected configurations and calibration history, so 2023H2-2025 numbers can move; the `Y0`=2023 report stays registered. "8 of 10" quarters becomes `ceil(0.8 n)`, "5 of 10" `ceil(0.5 n)`; interval rules unchanged. Stage B is not widened.
-- **EXP-191.** Unregistered, so design and spec change first: windows, periods, "each of 2023H2, 2024 and 2025" becomes each scored period ("2025 above 0" stays), fit hashes, bias-correction reads. M3, E-log and N-log come from the finished v15. Its own open Q10 (`Q_raw` order) is unchanged.
+Rosters, arms, grids, marks, fills and other rules are unchanged unless named here.
+
+- **EXP-188.** "Every full year" now spans up to eight years, far stricter (Q6). M1-M3 are chosen on all inner years, so inner results are in-sample for selection. G_PROD was fitted through 2024, so H2 and H3 still rest on 2025.
+- **EXP-189.** Condition (a) applies to each scored period; the 2-of-7 and breakeven conditions stay on 2025. Model A's fills postdate every period.
+- **EXP-190.** Wider data changes selected configurations and calibration history, so 2023H2-2025 numbers can move; the `Y0`=2023 report stays registered. "8 of 10" quarters becomes `ceil(0.8 n)`, "5 of 10" `ceil(0.5 n)`. Stage B is not widened.
+- **EXP-191.** Unregistered, so design and spec change first: periods, "each of 2023H2, 2024 and 2025" becomes each scored period ("2025 above 0" stays), fit hashes, bias-correction reads. M3, E-log and N-log come from the finished v15. Its own open Q10 (`Q_raw` order) is unchanged.
 
 ## 6. Registration and ledger
 
@@ -121,7 +123,7 @@ The largest risk is v15: about 5.3 days in one process, estimated (a supervisor 
 
 Each adds at most about 149 production lines, else is split. Tests use synthetic fixtures and **independent oracles** (hand-computed counts, dates, accounts, pass rows). Each windows slice runs a shifted window (say 2018-2020, outer 2021) through its path, so a leftover literal fails.
 
-Refusals are acceptance criteria for **planned** code. W0a and W0b are new manual CLIs (`python -m experiments.widen_coverage`, `experiments.tier4_oos_check`); the rest use existing runners.
+Refusals are acceptance criteria for **planned** code. W0a and W0b are new manual CLIs (`experiments.widen_coverage`, `experiments.tier4_oos_check`); the rest use existing runners.
 
 **Common failure semantics** for run-path slices. R1, in order: prereg guard, spec and `windows` (`INVALID_EXPERIMENT_SPEC`, `windows_invalid`), bounded run, config, identity binding, snapshot, tables, population. R2: a late failure publishes no summary or report; completed receipts stay. R3: no new randomness. R4: atomic receipts hash what was loaded, adding the windows block and v15 plan, panel and snapshot ids; changed input refuses. R5: model and arm id rules unchanged. R6: every year, a month's decisions are written before its labels are read; outer follows frozen tuning.
 
@@ -151,7 +153,7 @@ No slice gates the chain. W0a, W0b, W1 and W5 start in parallel. Draft P1-P4 ear
 | `coverage.json` | W0a | `widen_coverage.v1`: per-year section 2 counts, shares, snapshot and event-id hashes |
 | `tier4_oos.json` | W0b | `tier4_oos.v1`: per producer-year row checks, sampled folds, max difference, late-label counts, input hashes, status |
 
-Others keep existing schemas: the chain produces the crush snapshot (adding per-year counts), v15 plan, seal and panel, then `config15.json` and `expected.json`; the v15 run its selection and trial arrays; each run its receipts (input receipts add `windows`), decisions and reports; EXP-188's runbook the gate-inputs table; the EXP-190 new-id run the wide `fit_YYYY.json` that EXP-191 pins. A diagnostic without a defined statistic is stored as raw rows and never blocks.
+Others keep existing schemas: from the chain, the crush snapshot (adding per-year counts), v15 plan, seal, panel, `config15.json` and `expected.json`; from the v15 run, selection and trial arrays; from each run, receipts (adding `windows`), decisions and reports; from EXP-188's runbook, the gate-inputs table; from the new-id EXP-190 run, the `fit_YYYY.json` EXP-191 pins. A diagnostic without a defined statistic is stored as raw rows and never blocks.
 
 ## 9. Questions for the user
 
