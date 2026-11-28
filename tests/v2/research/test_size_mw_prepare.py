@@ -95,6 +95,8 @@ def test_the_population_receipt_and_logs_of_a_happy_run(tmp_path, monkeypatch, c
     assert body["sources"]["EXP-191_model_x_width_short_vol/run.py"] == _sha(RUN)
     assert body["sources"]["size_mw_prepare.py"] == _sha(EXP / "size_mw_prepare.py")
     assert body["sources"]["size_pnl_shortvol.py"] == _sha(EXP / "size_pnl_shortvol.py")
+    for name in ("size_pnl_driver.py", "size_pnl_readers.py", "size_width_driver.py", "label_availability.py", "size_pnl_inputs.py"):
+        assert body["sources"][name] == _sha(EXP / name)
     assert "[size_mw] stage=prepare start" in captured.err and "[size_mw] stage=prepare end" in captured.err
     assert "[size_mw] coverage 2025 admitted=2 common=2 excluded=0" in captured.err
 

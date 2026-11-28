@@ -28,9 +28,9 @@ def run(src, out_dir, receipt) -> dict:
     coverage = {str(y): {"admitted": int((admitted == y).sum()), "common": int((common == y).sum())} for y in (2023, 2024, 2025)}
     for year, row in coverage.items():
         print(f"[size_mw] coverage {year} admitted={row['admitted']} common={row['common']} excluded={row['admitted'] - row['common']}", file=sys.stderr)
-    sources = {name: decisions._file_sha256(HERE / name) for name in size_width_a_fills.SOURCE_FILES}
-    sources.update({p.name: decisions._file_sha256(p) for p in sorted(HERE.glob("size_mw_*.py"))})
-    sources["EXP-191_model_x_width_short_vol/run.py"] = decisions._file_sha256(HERE / "EXP-191_model_x_width_short_vol" / "run.py")
+    loaded_files = (Path(m.__file__).resolve() for m in list(sys.modules.values()) if getattr(m, "__file__", None))
+    names = {*size_width_a_fills.SOURCE_FILES, *(p.name for p in HERE.glob("size_mw_*.py")), *(p.name for p in loaded_files if p.parent == HERE), "EXP-191_model_x_width_short_vol/run.py"}
+    sources = {name: decisions._file_sha256(HERE / name) for name in sorted(names)}
     body = {"stage": "prepare", "inputs": loaded["inputs"], "fill_model": receipt["fill_model"], "coverage": coverage,
             "events": len(population), "population_sha256": digest, "sources": sources}
     base._receipt(out / "receipts" / "population.json", body, "population_changed")
