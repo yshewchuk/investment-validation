@@ -20,7 +20,7 @@ Pattern: `v2mid2/copy_root.py` and `runner.sh`, then `v2full12`/`v2full14r`, in 
 | --- | --- | --- |
 | C1 | Back up catalog, copy snapshot closure, verify manifest hashes against generation 106, freeze scope head | 6 min for 252,792 objects; now larger, unmeasured. v14's root: 88 GB; 471 GB free |
 | C2 | Computed-move bounds refresh | 3,703 s |
-| C3 | Eligible history | 1.3-5.0 h; 2.1 GB |
+| C3 | Eligible history | 5.0 h at full size (mid-size 1.3 h); 2.1 GB |
 | C4 | Qualified panel, training from 2010 | 9.5-10.8 h; about 3.3 GB |
 | C5 | Coverage count and tier-4 check (sections 2, 3); fixes `Y_P` | unmeasured; a tier-4 full build was 21 min, about 4 GB |
 | C6 | Rebuild `iv_crush_targets` on the new snapshot (required: labels join on event id, ticker, date, session) | 32 min; 2.0 GB |
@@ -110,6 +110,8 @@ The v15 estimate scales cumulative training rows per fold to the power 0.8, a su
 ## 8. Slices
 
 Each adds at most about 149 production lines; one that cannot is split. Tests use synthetic fixtures and **independent oracles** (hand-computed counts, dates, accounts, pass rows). Each windows slice runs a shifted window (such as 2018-2020, outer 2021) through its path, so a leftover literal fails.
+
+Everything here is **planned**: refusals are each slice's acceptance criteria, tested by condition and outcome. W0a and W0b are new manual CLIs (`python -m experiments.widen_coverage`, `experiments.tier4_oos_check`); other slices sit on the existing experiment runners. None is a nightly path.
 
 **Common failure semantics** for run-path slices. R1, in order: prereg guard, spec and `windows` (`INVALID_EXPERIMENT_SPEC`, `windows_invalid`), bounded run, config, identity binding, snapshot, tables, population. R2: a late failure publishes no summary or report; completed receipts stay. R3: no new randomness. R4: atomic receipts hash what was loaded, adding the windows block and v15 plan, panel and snapshot ids; changed input refuses. R5: model and arm id rules unchanged. R6: in every year a month's decisions are written before its labels are read; outer follows frozen tuning.
 
