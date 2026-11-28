@@ -16,8 +16,22 @@ models:
   - {arm: "M3", source: "sealed v14 MAE winner"}
   - {arm: "E-log", source: "sealed v14 pair cell"}
   - {arm: "N-log", source: "sealed v14 pair cell"}
+  - {arm: "Q_raw", source: "EXP-190 registered full run, Q_raw q50 (exp190_q_raw below)", label: "added post-hoc (2026-11-28)"}
+exp190_q_raw:  # design section 2.2; bound by content hash, no refit, calibrated Q not used
+  fits_dir_config_key: "exp190_fits_dir"  # --sources-config key supplied by the run
+  receipt_schema: "size_quantile_fit.v1"
+  receipt_status: "ok"
+  load: "year order; design section 2.2 Load: engine.v2.models.frozen_state_io.read_bounded_state, no_follow=True, limit size_quantile_walk.MAX_RECEIPT_BYTES (64 MiB); regular file only, symlinked file refused"
+  refusals: {key_or_file_absent: "model_inputs_missing", unreadable_oversize_not_regular_schema_status_or_self_hash: "fit_receipt_unreadable", self_consistent_but_not_the_pin: "fit_receipt_changed"}
+  fit_content_hashes:
+    "fit_2023.json": "sha256:bfcdddc694633ba5b72d3ca8dd439e2e3deb2fb3c6085e1db354576f80e83acd"
+    "fit_2024.json": "sha256:6a015f96db7189692a2435c66860a6eb81c21acc6179739ed9670cb978207d26"
+    "fit_2025.json": "sha256:0b580fd06e838a01a28ca2246059fda2cc8dc650eb92de3723163dc48fee098a"
+  forecast: "receipt configuration [a, b] names raw key axb; the event's row there (by event_id in event_ids), seven outputs sorted, floored at 0, read at the position of 0.5 in levels; nothing drawn from the quantiles"
+  coverage: "every common-set event has exactly one finite value across the three files, else prepare refuses model_inputs_missing naming Q_raw; the common set is never narrowed"
+  median_caveat: "a median is likely below a mean forecast (not measured here): judge k = 1 with that in mind"
 crush_forecast: "production pred_iv_crush_30"
-population: "events common to all five arms; each arm's own pool, 2023-01-01 on, labels available strictly before the month's label cutoff"
+population: "events common to the five original arms, event dates 2023-01-01 to 2025-12-31 only (Q_raw does not enter the intersection and must cover all of it); each arm's own pool, 2023-01-01 on, labels available strictly before the month's label cutoff"
 label_cutoff: "C = earlier of the month start and the exchange session before the month's first admitted plan entry_date (lead-1 decision date); closes issue 3091 for EXP-191"
 
 bias_correction:
@@ -77,10 +91,12 @@ fill_model:  # top level: the EXP-191 guard passes this block to the selector an
   sensitivity_variant: "spread050"
   rules: "as EXP-189 Amendment 2"
 reported_never_deciding: ["mid", "harsh", "unknown0", "unknown1", "midfloor"]
-spread050: "full run of all five arms, required only if a candidate passes"
+spread050: "full run of all six arms, required only if a candidate passes"
 
 pass_bar:
   reference: "(M0, P)"
+  candidates_excluding_reference: 29  # 24 before Q_raw
+  multiplicity_correction: "none"
   relative:
     beats_reference_in: ["2023H2", "2024", "2025"]
     max_breakeven_margin_2025: 0.05
@@ -89,10 +105,10 @@ pass_bar:
   # pass: return strictly above 0 in at least min_periods periods AND in every one of required_periods (so 2025 above 0)
   absolute: {return_strictly_above: 0, min_periods: 2, required_periods: ["2025"]}
 recommendation:
-  model_order: ["M0", "BC", "M3", "E-log", "N-log"]
+  model_order: ["M0", "BC", "M3", "E-log", "N-log", "Q_raw"]  # Q_raw's last place is a proposed default, OPEN (design section 9 Q10)
   width_order: ["P", "A", "D", "B", "E"]
   none_passing: "no change"
 
 diagnostics: "per model, from the shared EXP-189 report code; never block a run"
 ledger: "--no-ledger on every stage; the supervisor appends the PLANNED row; every stage refuses without that row"
-user_decisions_2026_11_28: "Design section 9 Q1-Q8 are settled: the values above, with the absolute bar also requiring 2025 above 0; no open question"
+user_decisions_2026_11_28: "Design section 9: Q1-Q9 settled (values above; absolute bar also requires 2025 above 0; Q6 orders the five original arms only; Q9 adds Q_raw). Q10, Q_raw's place in model_order, is open and is settled before preregistered_at is set"
