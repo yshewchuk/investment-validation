@@ -1,0 +1,437 @@
+"""EXP-190 Stage B driver (experiments.size_quantile_stage_b_run) and pass receipt, driven through run() and main() on
+synthetic stage-a dirs, specs and ledgers written here. Expected values are literals or hashes computed in this file
+from its own bodies with foundation.content_hash. The synthetic spec digest comes from prereg.load_spec (an input,
+not an expectation); no other expectation comes from the code under test."""
+import copy
+import json
+import os
+import shutil
+
+import pytest
+import yaml
+
+from engine.v2.foundation import content_hash
+from engine.v2.ops.errors import OpsError
+from experiments import lib
+from experiments import size_quantile_prereg as prereg
+from experiments import size_quantile_stage_b_receipt as receipt_module
+from experiments import size_quantile_stage_b_run as run_module
+
+CFG = "unused-sources-config"
+LABEL = "POST-HOC (test)"
+STAMP = "2026-11-25T12:00:00+00:00"
+ORIG = "a" * 64
+AMEND = "cafe" * 16
+AMENDED = "stage_a_report_amendment1_cafecafecafe.json"
+RUN, REPORT = "run_inputs.json", "stage_a_report.json"
+RUN_SCHEMA = "size_quantile_run_inputs.v2"
+REPORT_SCHEMA = "size_quantile_stage_a.v4"
+AMEND_SCHEMA = "size_quantile_stage_a_amendment.v1"
+RUN_BODY = {"schema_version": RUN_SCHEMA, "mode": "full", "spec_hash": ORIG, "years": ["2023", "2024", "2025"]}
+FILES = (RUN, REPORT, AMENDED)
+
+
+def _with(**kw):
+    return lambda body: {**body, **kw}
+
+
+def _inputs(**kw):
+    return lambda body: {**body, "inputs": {**body["inputs"], **kw}}
+
+
+def _write_doc(path, body):
+    path.write_text(json.dumps({**body, "content_hash": content_hash(body)}, sort_keys=True), encoding="utf-8")
+
+
+def _planned(digest):
+    return {"id": "EXP-190", "spec_hash": digest, "date": "2026-11-25", "stage": "planned",
+            "oos_mean_mid": "", "sharpe_trade": "", "promoted": "False"}
+
+
+def _build(tmp, edits=None, spec_edit=None, amend=AMEND):
+    """Synthetic stage-a dir, spec, ledger and experiments dir. ``edits`` maps run/orig/amended to a function of
+    its body, applied before hashing, so each pin is the hash of the body written and each later body carries it.
+    ``amend`` is the amendment spec pin; the amended file is named by its first twelve characters."""
+    edits = edits or {}
+
+    def fix(name, body):
+        return edits[name](copy.deepcopy(body)) if name in edits else body
+
+    stage_dir = tmp / "stage_a"
+    stage_dir.mkdir()
+    run = fix("run", RUN_BODY)
+    run_hash = content_hash(run)
+    orig = fix("orig", {"schema_version": REPORT_SCHEMA, "status": "not_passed", "reasons": ["Q:fit_failed"],
+                        "arm_verdicts": {"Q": "not_testable", "Q_raw": "not_testable"},
+                        "inputs": {"run_inputs_hash": run_hash, "spec_hash": ORIG}})
+    orig_hash = content_hash(orig)
+    amended = fix("amended", {"schema_version": AMEND_SCHEMA, "label": LABEL, "status": "passed",
+                              "arm_verdicts": {"Q": "pass", "Q_raw": "pass"},
+                              "inputs": {"report_content_hash": orig_hash, "run_inputs_hash": run_hash,
+                                         "original_spec_hash": ORIG, "amendment_spec_hash": amend}})
+    pins = {"amended_report_content_hash": content_hash(amended), "amendment_spec_hash": amend,
+            "original_report_content_hash": orig_hash, "run_inputs_content_hash": run_hash,
+            "original_spec_hash": ORIG}
+    spec = {"id": "EXP-190", "preregistered_at": STAMP, "stage_b": {"status": "settled"},
+            "amendments": [{"id": "A1b", "stage_b_opening": {"label": LABEL, "pass_receipt": pins}}]}
+    if spec_edit:
+        spec_edit(spec)
+    _write_doc(stage_dir / RUN, run)
+    _write_doc(stage_dir / REPORT, orig)
+    _write_doc(stage_dir / f"stage_a_report_amendment1_{amend[:12]}.json", amended)
+    spec_path = tmp / "spec.yaml"
+    spec_path.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
+    digest = prereg.load_spec(spec_path)[1]
+    ledger = tmp / "LEDGER.csv"
+    lib.ledger_append([_planned("b" * 64) for _ in spec["amendments"]] + [_planned(digest)], path=ledger)
+    exps = tmp / "exps"
+    (exps / "EXP-190_x").mkdir(parents=True)
+    paths = {"spec_path": spec_path, "ledger_path": ledger, "run_log_path": tmp / "run_log.jsonl",
+             "experiments_dir": exps}
+    return {"stage": stage_dir, "paths": paths, "digest": digest, "pins": pins}
+
+
+def _committed(tmp):
+    """Paths for the committed EXP-190 spec with a synthetic ledger: one PLANNED row per amendment plus the spec."""
+    spec, digest = prereg.load_spec()
+    exps = tmp / "exps"
+    (exps / "EXP-190_x").mkdir(parents=True)
+    ledger = tmp / "LEDGER.csv"
+    lib.ledger_append([_planned("b" * 64) for _ in spec["amendments"]] + [_planned(digest)], path=ledger)
+    return {"spec_path": prereg.SPEC_PATH, "ledger_path": ledger, "run_log_path": tmp / "run_log.jsonl",
+            "experiments_dir": exps}
+
+
+def _drive(fx, out, tickers=50):
+    return run_module.run(CFG, fx["stage"], out, tickers, **fx["paths"])
+
+
+def _refusal(call):
+    with pytest.raises(OpsError) as exc:
+        call()
+    return exc.value
+
+
+def _reason(err):
+    reason = err.problem.details["reason"]
+    if reason != "input_too_large":
+        assert err.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    return reason
+
+
+def _snapshot(folder):
+    return {p.name: p.read_bytes() for p in folder.iterdir()}
+
+
+def _gate_open(monkeypatch):
+    monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
+
+
+def _tamper(name, rehash):
+    def go(stage):
+        path = stage / name
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["tampered"] = True
+        if rehash:
+            doc["content_hash"] = content_hash({k: v for k, v in doc.items() if k != "content_hash"})
+        path.write_text(json.dumps(doc, sort_keys=True), encoding="utf-8")
+    return go
+
+
+def _as_directory(name):
+    def go(stage):
+        (stage / name).unlink()
+        (stage / name).mkdir()
+    return go
+
+
+def _as_fifo(name):
+    def go(stage):
+        (stage / name).unlink()
+        os.mkfifo(stage / name)
+    return go
+
+
+def _stored_hash_only(name):
+    def go(stage):
+        path = stage / name
+        doc = json.loads(path.read_text(encoding="utf-8"))
+        doc["content_hash"] = "0" * 64
+        path.write_text(json.dumps(doc, sort_keys=True), encoding="utf-8")
+    return go
+
+
+DAMAGE = {
+    "absent": lambda name: lambda stage: (stage / name).unlink(),
+    "not_json": lambda name: lambda stage: (stage / name).write_text("not json", encoding="utf-8"),
+    "edited_without_rehash": lambda name: _tamper(name, rehash=False),
+    "edited_and_rehashed": lambda name: _tamper(name, rehash=True),
+    "replaced_by_directory": _as_directory,
+    "replaced_by_fifo": _as_fifo,
+    "stored_content_hash_only": _stored_hash_only,
+}
+
+
+# --------------------------------------------------------------------------
+# happy path and the receipt's outputs
+# --------------------------------------------------------------------------
+
+
+def test_happy_path_publishes_only_the_run_inputs_then_refuses_not_built(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+    before = _snapshot(fx["stage"])
+    ledger_before = fx["paths"]["ledger_path"].read_bytes()
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    assert sorted(p.name for p in out.iterdir()) == ["stage_b_run_inputs.json"]
+    assert fx["paths"]["ledger_path"].read_bytes() == ledger_before
+    doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
+    body = {k: v for k, v in doc.items() if k != "content_hash"}
+    assert body == {
+        "schema_version": "stage_b_run_inputs.v1", "spec_hash": fx["digest"], "pins": fx["pins"],
+        "sources": {"Q": {"deciding": True}, "Q_raw": {"deciding": True}}, "label": LABEL, "tickers": 50,
+    }
+    assert doc["content_hash"] == content_hash(body)
+    assert _snapshot(fx["stage"]) == before
+
+
+@pytest.mark.parametrize("verdicts, sources", [
+    ({"Q": "pass", "Q_raw": "fail"}, {"Q": {"deciding": True}, "Q_raw": {"deciding": False}}),
+    ({"Q": "fail", "Q_raw": "pass"}, {"Q": {"deciding": False}, "Q_raw": {"deciding": True}}),
+], ids=["q_raw_fails", "q_fails"])
+def test_an_amended_fail_verdict_makes_that_source_not_deciding(tmp_path, monkeypatch, verdicts, sources):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path, edits={"amended": _with(arm_verdicts=verdicts)})
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
+    assert doc["sources"] == sources
+
+
+def test_replay_keeps_the_bytes_and_a_changed_tickers_value_refuses(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+    stage_before = _snapshot(fx["stage"])
+    ledger_before = fx["paths"]["ledger_path"].read_bytes()
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    first = (out / "stage_b_run_inputs.json").read_bytes()
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    assert (out / "stage_b_run_inputs.json").read_bytes() == first
+    assert _reason(_refusal(lambda: _drive(fx, out, tickers=51))) == "run_inputs_changed"
+    assert (out / "stage_b_run_inputs.json").read_bytes() == first
+    assert sorted(p.name for p in out.iterdir()) == ["stage_b_run_inputs.json"]
+    assert _snapshot(fx["stage"]) == stage_before
+    assert fx["paths"]["ledger_path"].read_bytes() == ledger_before
+
+
+# --------------------------------------------------------------------------
+# the pending gate comes first and is never opened by the spec
+# --------------------------------------------------------------------------
+
+
+def test_pending_gate_refuses_before_any_file_is_written(tmp_path):
+    fx = _build(tmp_path)
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_amendment_pending"
+    assert not out.exists()
+
+
+def test_invented_completion_fields_do_not_open_the_gate(tmp_path):
+    fx = _build(tmp_path, spec_edit=lambda s: s["stage_b"].update(f6_amendment={"complete": True}))
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_amendment_pending"
+    assert not out.exists()
+
+
+def test_pending_comes_before_the_receipt(tmp_path):
+    fx = _build(tmp_path)
+    shutil.rmtree(fx["stage"])
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_amendment_pending"
+    assert not out.exists()
+
+
+def test_committed_spec_with_a_synthetic_ledger_is_pending(tmp_path):
+    out = tmp_path / "out"
+    err = _refusal(lambda: run_module.run(CFG, tmp_path / "stage_a", out, 50, **_committed(tmp_path)))
+    assert _reason(err) == "stage_b_amendment_pending"
+    assert not out.exists()
+
+
+def test_committed_spec_with_the_gate_open_and_an_empty_stage_a_dir_is_not_passed(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    stage_dir = tmp_path / "stage_a"
+    stage_dir.mkdir()
+    err = _refusal(lambda: run_module.run(CFG, stage_dir, tmp_path / "out", 50, **_committed(tmp_path)))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "stage_a_report_amendment1_d67c35665cbe.json" in str(err)
+
+
+def test_committed_spec_opens_the_amendment_file_named_by_its_a1b_pin(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    stage_dir = tmp_path / "stage_a"
+    stage_dir.mkdir()
+    (stage_dir / "stage_a_report_amendment1_d67c35665cbe.json").write_text("{}", encoding="utf-8")
+    err = _refusal(lambda: run_module.run(CFG, stage_dir, tmp_path / "out", 50, **_committed(tmp_path)))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "stage_a_report_amendment1_d67c35665cbe.json" in str(err)
+
+
+# --------------------------------------------------------------------------
+# argument, order and guard refusals
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("tickers", [0, -1, True, "5", 1.5])
+def test_tickers_are_checked_first_even_with_a_missing_ledger(tmp_path, tickers):
+    paths = {**_committed(tmp_path), "ledger_path": tmp_path / "missing.csv"}
+    err = _refusal(lambda: run_module.run(CFG, tmp_path / "stage_a", tmp_path / "out", tickers, **paths))
+    assert _reason(err) == "tickers_invalid"
+
+
+def test_tickers_none_publishes_null(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+    out = tmp_path / "out"
+    err = _refusal(lambda: run_module.run(CFG, fx["stage"], out, None, **fx["paths"]))
+    assert _reason(err) == "stage_b_stage_not_built"
+    doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
+    assert doc["tickers"] is None
+
+
+@pytest.mark.parametrize("leaf", ["", "child"])
+def test_an_out_dir_under_a_file_is_refused_before_the_guard(tmp_path, leaf):
+    blocker = tmp_path / "blocker"
+    blocker.write_text("x", encoding="utf-8")
+    out = blocker / leaf if leaf else blocker
+    err = _refusal(lambda: run_module.run(CFG, tmp_path / "stage_a", out, 50, **_committed(tmp_path)))
+    assert _reason(err) == "out_dir_not_directory"
+
+
+def test_no_planned_row_is_refused_before_the_receipt_and_the_gate(tmp_path):
+    paths = {**_committed(tmp_path), "ledger_path": tmp_path / "missing.csv"}
+    err = _refusal(lambda: run_module.run(CFG, tmp_path / "no_stage_a", tmp_path / "out", None, **paths))
+    assert _reason(err) == "planned_row_missing"
+
+
+def test_a_spec_changed_after_its_check_is_refused(tmp_path, monkeypatch):
+    fx = _build(tmp_path)
+    monkeypatch.setattr(run_module, "require_preregistration", lambda **kw: {"spec_hash": "0" * 64})
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "spec_changed"
+    assert not out.exists()
+
+
+# --------------------------------------------------------------------------
+# the receipt: every refusal is stage_a_not_passed and writes nothing
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("name", FILES)
+@pytest.mark.parametrize("damage", sorted(DAMAGE))
+def test_a_damaged_stored_file_is_not_passed(tmp_path, monkeypatch, name, damage):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+    DAMAGE[damage](name)(fx["stage"])
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_a_not_passed"
+    assert not out.exists()
+
+
+def test_an_uppercase_amendment_pin_is_not_passed(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    upper = "CAFE" * 16
+    fx = _build(tmp_path, amend=upper)
+    assert (fx["stage"] / "stage_a_report_amendment1_CAFECAFECAFE.json").is_file()
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_a_not_passed"
+    assert not out.exists()
+
+
+def test_deeply_nested_json_is_not_passed(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+    (fx["stage"] / AMENDED).write_text("[" * 100000 + "]" * 100000, encoding="utf-8")
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_a_not_passed"
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("edits, spec_edit", [
+    pytest.param({"amended": _with(schema_version=REPORT_SCHEMA)}, None, id="amended_wrong_schema"),
+    pytest.param({"run": _with(schema_version="size_quantile_run_inputs.v1")}, None, id="run_wrong_schema"),
+    pytest.param({"amended": _with(status="not_passed")}, None, id="amended_status_not_passed"),
+    pytest.param({"amended": _with(label="POST-HOC (other)")}, None, id="amended_label_differs"),
+    pytest.param({"amended": _inputs(report_content_hash="x")}, None, id="amended_input_report_hash"),
+    pytest.param({"amended": _inputs(run_inputs_hash="x")}, None, id="amended_input_run_hash"),
+    pytest.param({"amended": _inputs(original_spec_hash="x")}, None, id="amended_input_original_spec"),
+    pytest.param({"amended": _inputs(amendment_spec_hash="x")}, None, id="amended_input_amendment_spec"),
+    pytest.param({"amended": _with(arm_verdicts={"Q": "pass"})}, None, id="arm_verdicts_missing_q_raw"),
+    pytest.param({"amended": _with(arm_verdicts={"Q": "pass", "Q_raw": "pass", "B0": "pass"})}, None,
+                 id="arm_verdicts_extra_key"),
+    pytest.param({"orig": _with(schema_version=AMEND_SCHEMA)}, None, id="original_wrong_schema"),
+    pytest.param({"orig": _inputs(run_inputs_hash="x")}, None, id="original_run_inputs_hash"),
+    pytest.param({"orig": _inputs(spec_hash="x")}, None, id="original_spec_hash"),
+    pytest.param({"run": _with(mode="smoke")}, None, id="run_mode_smoke"),
+    pytest.param({"run": _with(spec_hash="b" * 64)}, None, id="run_spec_hash"),
+    pytest.param(None, lambda s: s.update(amendments=[]), id="no_a1b_entry"),
+    pytest.param(None, lambda s: s["amendments"][0]["stage_b_opening"]["pass_receipt"].pop("run_inputs_content_hash"),
+                 id="a1b_missing_a_pin"),
+    pytest.param(None, lambda s: s["amendments"][0]["stage_b_opening"]["pass_receipt"].update(
+        amendment_spec_hash="../x" * 11), id="a1b_amendment_pin_not_hex"),
+])
+def test_a_pinned_but_wrong_document_is_not_passed(tmp_path, monkeypatch, edits, spec_edit):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path, edits=edits, spec_edit=spec_edit)
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_a_not_passed"
+    assert not out.exists()
+
+
+# --------------------------------------------------------------------------
+# resource limits
+# --------------------------------------------------------------------------
+
+
+def test_an_oversize_stored_file_is_a_resource_limit_with_no_output(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    monkeypatch.setattr(receipt_module, "MAX_REPORT_BYTES", 10)
+    fx = _build(tmp_path)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert err.code == "RESOURCE_LIMIT_EXCEEDED"
+    assert _reason(err) == "input_too_large"
+    assert not out.exists()
+
+
+def test_memory_error_in_the_receipt_is_a_resource_limit_with_no_output(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+
+    def boom(spec, stage_a_dir):
+        raise MemoryError
+
+    monkeypatch.setattr(run_module, "bind_pass_receipt", boom)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert err.code == "RESOURCE_LIMIT_EXCEEDED"
+    assert not out.exists()
+
+
+# --------------------------------------------------------------------------
+# main(): the CLI refuses with the reason on stderr and nothing on stdout
+# --------------------------------------------------------------------------
+
+
+def test_main_refuses_at_the_pending_gate_with_the_real_spec(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(run_module, "require_preregistration", lambda **kw: {"spec_hash": prereg.load_spec()[1]})
+    out = tmp_path / "out"
+    argv = ["--sources-config", CFG, "--stage-a-dir", str(tmp_path / "stage_a"), "--out-dir", str(out),
+            "--tickers", "50", "--no-ledger"]
+    assert run_module.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "refused:" in captured.err and "stage_b_amendment_pending" in captured.err
+    assert not out.exists()

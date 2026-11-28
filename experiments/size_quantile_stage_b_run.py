@@ -1,0 +1,62 @@
+"""EXP-190 Stage B driver, slice K1: `python -m experiments.size_quantile_stage_b_run --sources-config CFG
+--stage-a-dir DIR --out-dir DIR [--tickers N] [--no-ledger]`. K1 (once F6 is complete) binds the pass receipt, publishes
+stage_b_run_inputs.json, then refuses stage_b_stage_not_built. K1 loads no ticker panel and does not read
+sources_config (K2 does). Only artifact: stage_b_run_inputs.json (stage_b_run_inputs.v1); no report exists yet.
+Shipped, runs passing the argument and pre-registration checks refuse stage_b_amendment_pending before Stage A I/O."""
+import argparse
+import os
+import sys
+from pathlib import Path
+
+from engine.v2.ops.errors import OpsError, fail
+from engine.v2.research.progress import decision, stage
+from experiments.memory_guard import rss_watchdog
+from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
+from experiments.size_quantile_stage_a import _publish, _refuse
+from experiments.size_quantile_stage_b_receipt import bind_pass_receipt
+
+CAP_BYTES = 8 * 2**30
+
+def require_f6_complete(spec):
+    """Design section 11 says A0 fixes the F6 completion key; no merged spec fixes it yet (issue #3179 S7, #3183),
+    so no key is read or invented: fail closed. The slice after A0 fixes the key and replaces this body."""
+    raise _refuse("stage_b_amendment_pending", "the F6 Stage B amendment has not fixed its completion key")
+
+def run(sources_config, stage_a_dir, out_dir, tickers=None, *, cap_bytes=CAP_BYTES, **paths):
+    try:
+        with rss_watchdog(cap_bytes), stage("stage B run"):
+            if tickers is not None and (type(tickers) is not int or tickers < 1):
+                raise _refuse("tickers_invalid", "tickers must be None or an int of at least 1")
+            out = Path(out_dir)
+            if not next(p for p in (out, *out.parents) if os.path.lexists(p)).is_dir():
+                raise _refuse("out_dir_not_directory", "nearest existing ancestor of out dir is not a directory")
+            guard = require_preregistration(**paths)
+            spec, digest = load_spec(paths.get("spec_path", SPEC_PATH))
+            if digest != guard["spec_hash"]:
+                raise _refuse("spec_changed", "the spec changed after its pre-registration check")
+            require_f6_complete(spec)
+            with stage("stage B pass receipt"): receipt = bind_pass_receipt(spec, stage_a_dir)
+            body = {"schema_version": "stage_b_run_inputs.v1", "spec_hash": digest, "pins": receipt["pins"],
+                    "sources": receipt["sources"], "label": receipt["label"], "tickers": tickers}
+            _publish(out, body, "stage_b_run_inputs.json", "run_inputs_changed")
+            decision("stage B run", "published stage_b_run_inputs.json; the first unbuilt stage is K2 (quantiles)")
+            raise _refuse("stage_b_stage_not_built", "K1 writes no report; the driver ends at the first unbuilt stage")
+    except MemoryError:
+        raise fail("RESOURCE_LIMIT_EXCEEDED", "stage B ran out of memory") from None
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(description="EXP-190 Stage B driver, slice K1 (pass receipt binder).")
+    for flag in ("--sources-config", "--stage-a-dir", "--out-dir"):
+        parser.add_argument(flag, required=True)
+    parser.add_argument("--tickers", type=int, default=None, help="requested ticker count; K1 loads no panel")
+    parser.add_argument("--no-ledger", action="store_true", help="accepted no-op: this runner writes no ledger")
+    args = parser.parse_args(argv)
+    try:
+        run(args.sources_config, args.stage_a_dir, args.out_dir, args.tickers)
+    except OpsError as exc:
+        print(f"refused: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+if __name__ == "__main__":
+    sys.exit(main())
