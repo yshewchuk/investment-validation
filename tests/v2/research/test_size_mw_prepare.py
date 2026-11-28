@@ -1,0 +1,257 @@
+"""EXP-191 prepare-stage tests on the EXP-188 synthetic sources, and the run.py gates.
+
+Expected values are hand-written or hashed from the files; nothing here calls the code under test to make an oracle.
+"""
+import hashlib
+import importlib.util
+import json
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from experiments import lib, size_mw_prepare as prepare, size_mw_prereg as guard
+from experiments import size_pnl_driver as base, size_pnl_readers as readers
+from experiments.size_pnl_shortvol import Refusal
+from tests.v2.research.test_size_pnl_driver import EXPECTED, FACTS, sources
+
+ROOT = Path(__file__).resolve().parents[3]
+EXP = ROOT / "experiments"
+RUN = EXP / "EXP-191_model_x_width_short_vol" / "run.py"
+FILL = {"id": "A", "constants_id": "22e1bc6823ee05ffd3b08130c39f9b48a9c22364e0e256d7482bb4ecb19d67fb",
+        "fvf_id": "735f3e6cb2fa65c303599152cfa6fead2d7950e9bcb367117d50ed25faffc0b7"}
+RECEIPT = {"spec_hash": "SPEC", "spec_hash_checked": True, "preregistered_at": "2026-11-28 00:00:00+00:00",
+           "first_run_ts": None, "fill_model": FILL}
+# event id -> (event_date, M0 pred_move, M0 pred_crush): the hand-written oracle of the population
+ROWS = {"E1": ("2023-06-10", 5.0, -12.0), "E2": ("2024-08-07", 6.0, -11.0),
+        "E3": ("2025-01-15", 7.0, -10.0), "E4": ("2025-02-12", 8.0, -9.0)}
+
+
+def _load_run():
+    spec = importlib.util.spec_from_file_location("exp191_run_under_test", RUN)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+RUN_MODULE = _load_run()
+
+
+@pytest.fixture(autouse=True)
+def isolated(monkeypatch, tmp_path):
+    """Bounded, no real ledger, and the outer bind is a pass-through: only the M0 table is under test."""
+    monkeypatch.setenv("BOUNDED_RUN_NESTED", "1")
+    monkeypatch.setattr(lib, "LEDGER_PATH", tmp_path / "absent" / "LEDGER.csv")
+    monkeypatch.setattr(base.outer_inputs, "bind_outer", lambda plan, read, bound, roster, admit, **kw: bound)
+
+
+def _table(ids=tuple(ROWS), moved=None):
+    """The M0 table over ``ids``, with pred_move replaced by ``moved`` where given."""
+    moved = moved or {}
+    return pd.DataFrame({"event_date": pd.to_datetime([ROWS[e][0] for e in ids]),
+                         "pred_move": [moved.get(e, ROWS[e][1]) for e in ids],
+                         "pred_crush": [ROWS[e][2] for e in ids]}, index=pd.Index(list(ids), name="event_id"))
+
+
+def _set_table(monkeypatch, table):
+    def tables(bound, roster, admitted, production, **kw):
+        key = next(m["model_id"] for m in roster["models"] if "M0" in m["roles"])
+        return {key: {"status": "ready", "table": table, "binding": {"model": "M0"}}}
+    monkeypatch.setattr(readers, "model_tables", tables)
+
+
+def _files(out):
+    return {"population.parquet": (out / "population.parquet").read_bytes(),
+            "receipts/population.json": (out / "receipts" / "population.json").read_bytes()}
+
+
+def _sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+# ---- prepare.run -------------------------------------------------------------------
+
+def test_the_population_receipt_and_logs_of_a_happy_run(tmp_path, monkeypatch, capsys):
+    _set_table(monkeypatch, _table(ids=("E4", "E3", "E2", "E1")))  # reversed: the output is sorted by event_id
+    out = tmp_path / "out"
+    summary = prepare.run(sources(), out, RECEIPT)
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    frame = pd.read_parquet(out / "population.parquet")
+    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "pred_crush"]
+    assert frame["event_id"].tolist() == ["E1", "E2", "E3", "E4"]
+    assert frame["event_date"].tolist() == list(pd.to_datetime(["2023-06-10", "2024-08-07", "2025-01-15", "2025-02-12"]))
+    assert frame["f_M0"].tolist() == [5.0, 6.0, 7.0, 8.0]
+    assert frame["pred_crush"].tolist() == [-12.0, -11.0, -10.0, -9.0]
+    coverage = {"2023": {"admitted": 1, "common": 1}, "2024": {"admitted": 1, "common": 1}, "2025": {"admitted": 2, "common": 2}}
+    assert summary == {"stage": "prepare", "events": 4, "coverage": coverage}
+    body = json.loads((out / "receipts" / "population.json").read_text(encoding="utf-8"))
+    assert body["stage"] == "prepare" and body["events"] == 4 and body["coverage"] == coverage
+    assert body["fill_model"] == FILL and body["inputs"]["spec_hash"] == "SPEC"
+    assert body["population_sha256"] == _sha(out / "population.parquet")
+    assert body["sources"]["EXP-191_model_x_width_short_vol/run.py"] == _sha(RUN)
+    assert body["sources"]["size_mw_prepare.py"] == _sha(EXP / "size_mw_prepare.py")
+    assert body["sources"]["size_pnl_shortvol.py"] == _sha(EXP / "size_pnl_shortvol.py")
+    assert "[size_mw] stage=prepare start" in captured.err and "[size_mw] stage=prepare end" in captured.err
+    assert "[size_mw] coverage 2025 admitted=2 common=2 excluded=0" in captured.err
+
+
+def test_an_exact_rerun_succeeds_and_leaves_the_bytes_unchanged(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table())
+    out = tmp_path / "out"
+    prepare.run(sources(), out, RECEIPT)
+    before = _files(out)
+    prepare.run(sources(), out, RECEIPT)
+    assert _files(out) == before and not list(out.glob("*.tmp"))
+
+
+def test_a_changed_forecast_refuses_report_input_changed_and_leaves_both_files(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table())
+    out = tmp_path / "out"
+    prepare.run(sources(), out, RECEIPT)
+    before = _files(out)
+    _set_table(monkeypatch, _table(moved={"E2": 6.5}))
+    with pytest.raises(Refusal) as caught:
+        prepare.run(sources(), out, RECEIPT)
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert caught.value.details["reason"] == "report_input_changed"
+    assert _files(out) == before and not list(out.glob("*.tmp"))
+
+
+def test_a_receipt_only_change_refuses_population_changed_and_leaves_both_files(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table())
+    out = tmp_path / "out"
+    prepare.run(sources(), out, RECEIPT)
+    before = _files(out)
+    with pytest.raises(Refusal) as caught:
+        prepare.run(sources(), out, {**RECEIPT, "spec_hash": "OTHER"})
+    assert caught.value.details["reason"] == "population_changed"
+    assert _files(out) == before
+
+
+def test_an_empty_population_refuses_and_writes_nothing(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table())
+    src = sources(facts=lambda ids: FACTS.reindex(list(ids)).assign(pre_iv30=np.nan))  # every event loses a fact
+    out = tmp_path / "out"
+    with pytest.raises(Refusal) as caught:
+        prepare.run(src, out, RECEIPT)
+    assert caught.value.details["reason"] == "empty_population"
+    assert not out.exists()
+
+
+def test_a_table_with_no_2025_forecast_refuses_outer_predictions_unbound(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table(ids=("E1", "E2")))
+    out = tmp_path / "out"
+    with pytest.raises(Refusal) as caught:
+        prepare.run(sources(), out, RECEIPT)
+    assert caught.value.details["reason"] == "outer_predictions_unbound"
+    assert not out.exists()
+
+
+def test_a_late_failure_leaves_no_population_receipt_and_no_tmp(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table())
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("late failure")
+    out = tmp_path / "out"
+    with monkeypatch.context() as m:
+        m.setattr(base, "_receipt", boom)
+        with pytest.raises(RuntimeError):
+            prepare.run(sources(), out, RECEIPT)
+    assert not (out / "receipts" / "population.json").exists()
+    assert not list(out.rglob("*.tmp"))
+    # design R2: the population file frozen before the failure stays, unbound (no receipt names it) and never reported
+    assert (out / "population.parquet").exists()
+    prepare.run(sources(), out, RECEIPT)
+    assert (out / "receipts" / "population.json").exists()
+    body = json.loads((out / "receipts" / "population.json").read_text(encoding="utf-8"))
+    assert body["population_sha256"] == _sha(out / "population.parquet")
+
+
+# ---- run.py gates -----------------------------------------------------------------
+
+@pytest.fixture
+def passed_guard(monkeypatch):
+    monkeypatch.setattr(guard, "require_preregistration", lambda *a, **k: dict(RECEIPT))
+
+
+@pytest.fixture
+def factory(monkeypatch):
+    """The importable module ``size_mw_test_sources``: its ``make(args)`` returns ``state["make"](args)``."""
+    state = {"make": lambda args: sources()}
+    module = types.ModuleType("size_mw_test_sources")
+    module.make = lambda args: state["make"](args)
+    monkeypatch.setitem(sys.modules, "size_mw_test_sources", module)
+    return state
+
+
+def _expected_file(tmp_path, body=EXPECTED):
+    path = tmp_path / "expected.json"
+    path.write_text(json.dumps(body), encoding="utf-8")
+    return path
+
+
+def _argv(tmp_path, expected, sources_spec="size_mw_test_sources:make", no_ledger=True):
+    argv = ["--stage", "prepare", "--out-dir", str(tmp_path / "out"), "--expected", str(expected), "--sources", sources_spec]
+    return argv + (["--no-ledger"] if no_ledger else [])
+
+
+def test_the_guard_refuses_first_even_unbounded_with_a_missing_expected_file(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
+    code = RUN_MODULE.main(_argv(tmp_path, tmp_path / "missing.json", sources_spec="no_such_module_exp191:make"))
+    assert code == 2
+    refusal = json.loads(capsys.readouterr().out)
+    assert refusal["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refusal["reason"] == "planned_row_missing"
+
+
+def test_not_bounded_refuses_before_the_sources_module_is_imported(tmp_path, monkeypatch, capsys, passed_guard):
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
+    code = RUN_MODULE.main(_argv(tmp_path, _expected_file(tmp_path), sources_spec="never_imported_exp191:make"))
+    assert code == 2 and json.loads(capsys.readouterr().out)["reason"] == "not_bounded"
+    assert "never_imported_exp191" not in sys.modules
+
+
+def test_an_expected_file_without_the_identities_refuses_input_unreadable(tmp_path, capsys, passed_guard, factory):
+    code = RUN_MODULE.main(_argv(tmp_path, _expected_file(tmp_path, {"plan_id": "PLAN"})))
+    refusal = json.loads(capsys.readouterr().out)
+    assert code == 2 and refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "input_unreadable"
+
+
+def test_sources_expected_identities_must_match_the_expected_file(tmp_path, capsys, passed_guard, factory):
+    factory["make"] = lambda args: sources(expected={**EXPECTED, "panel_id": "OTHER"})
+    code = RUN_MODULE.main(_argv(tmp_path, _expected_file(tmp_path)))
+    refusal = json.loads(capsys.readouterr().out)
+    assert code == 2 and refusal["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refusal["reason"] == "expected_mismatch"
+
+
+def test_a_factory_that_returns_no_sources_refuses_sources_invalid(tmp_path, capsys, passed_guard, factory):
+    factory["make"] = lambda args: None
+    code = RUN_MODULE.main(_argv(tmp_path, _expected_file(tmp_path)))
+    refusal = json.loads(capsys.readouterr().out)
+    assert code == 2 and refusal["reason"] == "sources_invalid"
+
+
+def test_the_full_prepare_through_main_prints_one_json_document(tmp_path, monkeypatch, capsys, passed_guard, factory):
+    _set_table(monkeypatch, _table())
+    code = RUN_MODULE.main(_argv(tmp_path, _expected_file(tmp_path)))
+    captured = capsys.readouterr()
+    assert code == 0
+    summary = json.loads(captured.out)  # raises unless stdout is exactly one JSON document
+    assert summary["stage"] == "prepare" and summary["events"] == 4
+    assert (tmp_path / "out" / "receipts" / "population.json").exists()
+    assert "[size_mw] stage=prepare start" in captured.err
+
+
+def test_the_no_ledger_flag_is_required(tmp_path):
+    with pytest.raises(SystemExit):
+        RUN_MODULE.main(_argv(tmp_path, _expected_file(tmp_path), no_ledger=False))
+
+
+def test_only_the_prepare_stage_is_accepted(tmp_path):
+    argv = _argv(tmp_path, _expected_file(tmp_path))
+    argv[1] = "inner"
+    with pytest.raises(SystemExit):
+        RUN_MODULE.main(argv)
