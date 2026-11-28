@@ -8,6 +8,7 @@ import pytest
 import yaml
 
 from engine.v2.foundation import content_hash
+from engine.v2.models.frozen_state_io import read_bounded_state
 from engine.v2.ops.errors import OpsError
 from experiments import lib
 from experiments import size_quantile_amendment as amendment
@@ -250,6 +251,16 @@ def test_replay_returns_the_same_document_and_tampering_refuses(tmp_path):
     assert path.read_bytes() == before + b" "
 
 
+def test_a_later_amendment_leaves_the_re_read_unchanged(tmp_path):
+    out, spec = _case(tmp_path)
+    first = amendment.run(out, spec_path=spec)
+    stored = {p.name: p.read_bytes() for p in out.glob("stage_a_report_amendment1_*.json")}
+    assert len(stored) == 1
+    _edit_spec(spec, lambda d: d["amendments"].append({"id": "A9"}))
+    assert amendment.run(out, spec_path=spec) == first
+    assert {p.name: p.read_bytes() for p in out.glob("stage_a_report_amendment1_*.json")} == stored
+
+
 def test_main_prints_one_json_object_and_returns_zero(tmp_path, monkeypatch, capsys):
     out, spec = _case(tmp_path)
     monkeypatch.setattr(amendment, "SPEC_PATH", spec)
@@ -290,19 +301,22 @@ def test_a1b_pins_the_pass_receipt_and_model_a():
     assert opening["label"] == a1["label"] == "POST-HOC (Amendment 1, scored-share floor)"
     assert receipt["amended_report_content_hash"] == (
         "sha256:26bab08c911a16fa7ab51f4e6fb482b2ee96870eea3fb60fc353034f77440d49")
-    assert receipt["original_report_content_hash"] == a1["applies_to"]["report_content_hash"]
-    assert receipt["run_inputs_content_hash"] == a1["applies_to"]["run_inputs_hash"]
-    assert receipt["original_spec_hash"] == a1["applies_to"]["spec_hash"]
+    assert receipt["original_report_content_hash"] == (
+        "sha256:30dabc2ad6bbb68c7193319073808600821ce75b089e93a7699dade1d123734d")
+    assert receipt["run_inputs_content_hash"] == (
+        "sha256:6c5850f44cb23e6f6723ade37e7185a2f591bc17a15a73d93115c41d5ee64ec4")
+    assert receipt["original_spec_hash"] == "5347a4f5c2599793a811c9adef8fc9cb8c836636473c56cd359cd6c27b18fd9f"
     assert receipt["amendment_spec_hash"] == "d67c35665cbe9a6579a55ff4d2d91b31247daf45bb2ac01c414b7aa20459ec41"
     assert "stage_b_amendment_pending" in entry["f6_fill"]["status"]
 
     root = prereg.SPEC_PATH.parents[2]
     model = entry["f6_fill"]["model"]
-    constants = (root / model["constants_file"]).read_bytes()
+    constants = read_bounded_state(root / model["constants_file"], 1 << 20)
     assert hashlib.sha256(constants).hexdigest() == model["constants_sha256"]
     assert json.loads(constants.decode("utf-8"))["constants_id"] == model["constants_id"]
 
-    exp189 = yaml.safe_load((root / "experiments/EXP-189_short_vol_width_tuning/spec.yaml").read_text(encoding="utf-8"))
+    exp189 = yaml.safe_load(read_bounded_state(root / "experiments/EXP-189_short_vol_width_tuning/spec.yaml",
+                                               1 << 20).decode("utf-8"))
     (a2,) = [a for a in exp189["amendments"] if a["id"] == "A2"]
     fill = a2["fill_model"]
     assert fill["fvf_id"] == model["fvf_id"]
@@ -312,6 +326,23 @@ def test_a1b_pins_the_pass_receipt_and_model_a():
     assert fill["primary_variant"] == model["variant"]
     assert fill["sensitivity_variant"] == model["sensitivity_variant"]
     assert entry["f6_fill"]["entry_guard"]["reasons_in_order"] == fill["entry_guard"]["reasons_in_order"]
+
+
+def test_a1b_states_the_decision_and_refusals():
+    spec, _ = prereg.load_spec()
+    entry = spec["amendments"][1]
+    assert entry["id"] == "A1b"
+    opening = entry["stage_b_opening"]
+    assert "opens Stage B" in opening["decision"]
+    assert "stays not_passed" in opening["decision"]
+    assert "both are deciding" in opening["sources"]
+    assert "stage_a_not_passed" in opening["pass_receipt"]["meaning"]
+    assert "deciding pass" in entry["f6_fill"]["spread050"]["required_when"]
+    assert "must refuse stage_b_amendment_pending" in entry["f6_fill"]["status"]
+    order = entry["failure_semantics"]["R1_order"]
+    positions = [order.find(s) for s in ("pre-registration guard", "stage_b_amendment_pending", "stage_a_not_passed")]
+    assert all(p >= 0 for p in positions)
+    assert positions == sorted(set(positions))
 
 
 def _period(arm, p):
