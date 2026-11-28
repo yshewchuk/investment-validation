@@ -85,7 +85,8 @@ pass_bar:
     max_breakeven_margin_2025: 0.05
     max_structures_lost_2025: 2
     e_not_same_k: true
-  absolute: {return_strictly_above: 0, min_periods: 2}
+  # pass: return strictly above 0 in at least min_periods periods AND in every one of required_periods (so 2025 above 0)
+  absolute: {return_strictly_above: 0, min_periods: 2, required_periods: ["2025"]}
 recommendation:
   model_order: ["M0", "BC", "M3", "E-log", "N-log"]
   width_order: ["P", "A", "D", "B", "E"]
@@ -93,4 +94,4 @@ recommendation:
 
 diagnostics: "per model, from the shared EXP-189 report code; never block a run"
 ledger: "--no-ledger on every stage; the supervisor appends the PLANNED row; every stage refuses without that row"
-open_questions: ["Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8"]  # design section 9; defaults above
+user_decisions_2026_11_28: "Design section 9 Q1-Q8 are settled: the values above, with the absolute bar also requiring 2025 above 0; no open question"

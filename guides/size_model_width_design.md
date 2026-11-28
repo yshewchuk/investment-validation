@@ -1,6 +1,6 @@
 # Model x width for the seven short-vol structures under model A (design, EXP-191)
 
-**Design and spec only.** EXP-189 is unchanged. This reuses EXP-189 (`size_width_tuning_design.md`, Amendments 1 and 2), EXP-188 (`size_decision_pnl_design.md`) and fill model A. Spec: `experiments/EXP-191_model_x_width_short_vol/spec.yaml`. "Mine" marks my judgement calls.
+**Design and spec only.** EXP-189 is unchanged. This reuses EXP-189 (`size_width_tuning_design.md`, Amendments 1 and 2), EXP-188 (`size_decision_pnl_design.md`) and fill model A. Spec: `experiments/EXP-191_model_x_width_short_vol/spec.yaml`.
 
 ## 1. Question, evidence, labels
 
@@ -28,7 +28,7 @@ Supervisor analysis, 2026-11-28 (separate aggregates, as supplied):
 
 M3, E-log and N-log are stored walk-forward predictions bound by EXP-188's roster and binders; nothing is refitted. Arms sharing one `model_id` run once, both named. M3 was chosen on 2023-24 inner MAE; the pair members were not score-chosen. Every arm uses production's `pred_iv_crush_30` as crush forecast.
 
-### 2.1 Bias-corrected production (values mine, Q4)
+### 2.1 Bias-corrected production (user, Q4)
 
 For the month starting on `S`:
 
@@ -44,7 +44,7 @@ A constant `r` rescales widths much as a global `k` does (bounds and grid aside)
 
 ## 3. Common population and forecast entry
 
-**Common event set (default, Q1).** E is the intersection of the five arms' tables after EXP-188's rules (admission and holdout drops; crush forecast and facts present; labels too for pre-2025 events). Every arm, pool, cutoff and comparison uses E; only BC's ratio rows (2.1) differ. M0's forecast is missing for about 20% of 2023-26 events (supervisor figure); these leave for all arms, since the reference cannot score them.
+**Common event set (user, Q1).** E is the intersection of the five arms' tables after EXP-188's rules (admission and holdout drops; crush forecast and facts present; labels too for pre-2025 events). Every arm, pool, cutoff and comparison uses E; only BC's ratio rows (2.1) differ. M0's forecast is missing for about 20% of 2023-26 events (supervisor figure); these leave for all arms, since the reference cannot score them.
 
 `prepare` records per arm and year: admitted, own coverage, common, and events lost **only** by that arm. M0 here does not reproduce EXP-189 (different events).
 
@@ -56,7 +56,7 @@ For arm `m` and grid factor `k`:
 
 **Invariant.** Which events get a simulation depends on pool size, facts, strike grid and finite inputs, shared on E. Each arm compares its monthly **simulated** event ids (taken before any width decline or guard skip) with M0's, and refuses `population_mismatch` at the first difference.
 
-**Error models.** The simulator's is the per-arm pool. EXP-189's T1 fit is repeated per arm on inner E rows, **description only**. By default: no arm C, which turns T1 into a fake forecast (Q2), and no oracle anchor, tolerance bands or fallback (Q3).
+**Error models.** The simulator's is the per-arm pool. EXP-189's T1 fit is repeated per arm on inner E rows, **description only**. No arm C, which turns T1 into a fake forecast (user, Q2), and no oracle anchor, tolerance bands or fallback (Q3).
 
 ## 4. Width arms, tuning, fills
 
@@ -78,13 +78,13 @@ Candidates are (model, width rule): 25; excluding reference R = (M0, P), 24. A c
 2. Its 2025 breakeven alpha (ladder repricing of its A-selected taken set) is at most R's + 0.05; not computable fails.
 3. In 2025 it loses to R in at most 2 of 7 per-structure accounts.
 4. For E, the model's E summary is not `same_k`.
-5. Its return is above 0 in at least 2 of the 3 periods; missing or non-finite is not positive.
+5. Its return is above 0 in at least 2 of the 3 periods **and in 2025**; missing or non-finite is not positive.
 
 Items 1-4 are EXP-189's rules, from `size_width_success.success_table` per model against R.
 
-**Order among passers (mine, Q6):** by model `M0, BC, M3, E-log, N-log` (smallest board change first; swaps in EXP-188's roster order, not by P&L), then width `P, A, D, B, E` (fewest fitted factors first). No passer: **no change**.
+**Order among passers (user, Q6):** by model `M0, BC, M3, E-log, N-log` (smallest board change first; swaps in EXP-188's roster order, not by P&L), then width `P, A, D, B, E` (fewest fitted factors first). No passer: **no change**.
 
-**Limits, printed in the report:** no multiplicity correction over 24 candidates; 2023H2 and 2024 are in-sample for A, B and D and alone can satisfy item 5 (Q8); 2025 selects the recommendation, biasing its return upward.
+**Limits, printed in the report:** no multiplicity correction over 24 candidates; 2023H2 and 2024 are in-sample for A, B and D; 2025 selects the recommendation, biasing its return upward.
 
 ## 6. Stages, cost, failures, artifacts
 
@@ -127,38 +127,38 @@ It **must include**, per model, the diagnostics being built into shared EXP-189 
 
 ## 8. Registration and ledger
 
-The spec is `status: planned`, `preregistered_at` unset. Order: settle section 9; merge run-path code; a spec PR sets `preregistered_at`; the supervisor appends one PLANNED row with that hash; smoke; full run. Every stage refuses `planned_row_missing`, `planned_row_ambiguous`, `spec_hash_mismatch` or, if unset, `preregistered_at_missing`. All stages require `--no-ledger`; no agent or code writes `experiments/LEDGER.csv`, and the supervisor records the outcome. A later spec change adds an `amendments` entry and a PLANNED row; no amendment carries `fill_model`.
+The spec is `status: planned`, `preregistered_at` unset. Order: merge run-path code; a spec PR sets `preregistered_at`; the supervisor appends one PLANNED row with that hash; smoke; full run. Every stage refuses `planned_row_missing`, `planned_row_ambiguous`, `spec_hash_mismatch` or, if unset, `preregistered_at_missing`. All stages require `--no-ledger`; no agent or code writes `experiments/LEDGER.csv`, and the supervisor records the outcome. A later spec change adds an `amendments` entry and a PLANNED row; no amendment carries `fill_model`.
 
-## 9. Open questions
+## 9. Settled questions (user decisions, 2026-11-28)
 
-A slice waits for its questions.
+No question is open.
 
-| Q | Blocks | Question, **default**, trade-off |
-| --- | --- | --- |
-| Q1 | S1a | Common set or own coverage? **Common.** Own coverage keeps more events, but accounts stop being comparable. |
-| Q2 | S3 | Arm C per model? **No** (not in the user's list). It is less noisy but costs 20 fake draws per model and adds a rule. |
-| Q3 | S3 | Anchor, bands, fallback? **No.** Fallback may recover coarse-ladder declines, with more sweeps and candidates. |
-| Q4 | S4 | BC: **12 months, ratio of sums, n >= 500, fallback 1.0, no clip.** Longer is steadier but slower; a median targets the typical event, not the level. |
-| Q5 | S1a | Diagnostics inputs: **the `scored/`, `labels/` and A raw rows;** confirm with `pn189dx`, or a missing column forces a rerun. |
-| Q6 | S5 | **Section 5's order.** Width-first would prefer a model swap at `k = 1` to tuned M0. |
-| Q7 | S7 | `spread050`: **all five, only after a pass.** A subset is cheaper but needs a new mode. |
-| Q8 | S5 | **Keep the bars as decided,** or also require 2025 above 0, blocking an in-sample-only absolute pass but changing a settled rule. |
+| Q | User decision |
+| --- | --- |
+| Q1 | The common event set. |
+| Q2 | No arm C. |
+| Q3 | No anchor, tolerance bands or fallback. |
+| Q4 | BC: 12 months, ratio of sums, n >= 500, fallback 1.0, no clip. |
+| Q5 | Diagnostics inputs are the `scored/`, `labels/` and model A raw rows; S1a first confirms them with `pn189dx`. |
+| Q6 | Section 5's order. |
+| Q7 | `spread050` runs all five arms, only after a pass. |
+| Q8 | The absolute bar **also requires 2025 above 0**. |
 
 ## 10. Slice plan
 
-Lines: estimated code / test lines / doc words. Code target about 150, limit about 300. S1a is the walking skeleton. Tests use synthetic fixtures and independent oracles (hand-computed ratios, accounts, pass rows). Run-path slices follow section 6's order, publish no partial summary and receipt what they load. **Every slice's stderr logging** covers the section 6 items its path produces; S5, pure, logs nothing.
+Lines: estimated code / test lines / doc words. Code target about 150, limit about 300. S1a is the walking skeleton. Tests use synthetic fixtures and independent oracles (hand-computed ratios, accounts, pass rows). Run-path slices follow section 6's order, publish no partial summary and receipt what they load. **Every slice's stderr logging** must cover the section 6 items its path produces; S5, pure, logs nothing.
 
 | Slice | Path added; failure semantics | Lines | After |
 | --- | --- | --- | --- |
-| S1a | Guard with model A selection, `run.py`, `prepare`, inner and one-table report for M0 at P. R1: guard, bounded, expected, inputs, `empty_population`. R2: no late-failure report. R4: population, rows, sources. | ~150 / ~180 / 40 | Q1, Q5 |
+| S1a | Guard with model A selection, `run.py`, `prepare`, inner and one-table report for M0 at P. R1: guard, bounded, expected, inputs, `empty_population`. R2: no late-failure report. R4: population, rows, sources. | ~150 / ~180 / 40 | design PR |
 | S1b | Add outer. R1: `population_missing`, `population_changed`, `inner_incomplete`. R2: no summary. R6: month freeze. | ~110 / ~130 / 20 | S1a |
 | S2 | Other forecast arms, common E, coverage, per-model stages and resume, pools, T1. R1: `model_unresolved`, `model_inputs_missing`, `model_unknown`, `reference_missing`, `population_mismatch`, `model_stage_partial`. R4, R5: arm bindings. | ~150 / ~180 / 30 | S1b |
-| S3 | 10 widths, A, B, D, E, receipts. R1: tuning refusals. R2: no partial tuning summary. R4: all rows. R6: frozen before outer. | ~150 / ~160 / 30 | S2, Q2, Q3 |
-| S4 | BC ratio module and monthly wiring. R1: label refusals; short n falls back. R3, R4: deterministic, hashed rows. R6: availability before `S`. | ~149 / ~170 / 30 | S2, Q4 |
-| S5 | Pure pass bar and order. R1: malformed input `ValueError`; missing values fail the candidate. R2, R4: no I/O. | ~100 / ~150 / 20 | Q6, Q8; parallel |
+| S3 | 10 widths, A, B, D, E, receipts. R1: tuning refusals. R2: no partial tuning summary. R4: all rows. R6: frozen before outer. | ~150 / ~160 / 30 | S2 |
+| S4 | BC ratio module and monthly wiring. R1: label refusals; short n falls back. R3, R4: deterministic, hashed rows. R6: availability before `S`. | ~149 / ~170 / 30 | S2 |
+| S5 | Pure pass bar (tests 2025 at or below 0 failing) and order. R1: malformed input `ValueError`; missing values fail the candidate. R2, R4: no I/O. | ~100 / ~150 / 20 | parallel |
 | S6a | Pass table, recommendation, labels, `proposed_rule.json`. R1: report row. R2: write nothing on refusal. R4: bound receipts only. | ~130 / ~140 / 30 | S3-S5 |
 | S6b | Per-model tables and diagnostics. R1, R2, R4: as S6a; diagnostics `not_available`, never refuse. | ~140 / ~140 / 30 | S6a, `pn189dx` merged |
-| S7 | Runbook: smoke, run, `spread050`, resume, logs to check. No code; `preregistered_at` is a separate spec PR. | 0 / 0 / ~600 | S3, S4, Q7 |
+| S7 | Runbook: smoke, run, `spread050`, resume, logs to check. No code; `preregistered_at` is a separate spec PR. | 0 / 0 / ~600 | S3, S4 |
 
 Runs need S1a-S5, S7, registration; decisions need S6a.
 
