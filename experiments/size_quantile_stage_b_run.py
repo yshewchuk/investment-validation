@@ -1,7 +1,8 @@
 """EXP-190 Stage B driver, slice K1: `python -m experiments.size_quantile_stage_b_run --sources-config CFG
---stage-a-dir DIR --out-dir DIR [--tickers N] [--no-ledger]`. K1 binds the pass receipt, publishes
+--stage-a-dir DIR --out-dir DIR [--tickers N] [--no-ledger]`. K1 (once F6 is complete) binds the pass receipt, publishes
 stage_b_run_inputs.json, then refuses stage_b_stage_not_built. K1 loads no ticker panel and does not read
-sources_config (K2 does). Only artifact: stage_b_run_inputs.json (stage_b_run_inputs.v1); no report exists yet."""
+sources_config (K2 does). Only artifact: stage_b_run_inputs.json (stage_b_run_inputs.v1); no report exists yet.
+Shipped, runs passing the argument and pre-registration checks refuse stage_b_amendment_pending before Stage A I/O."""
 import argparse
 import os
 import sys
