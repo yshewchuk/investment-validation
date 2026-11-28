@@ -56,6 +56,9 @@ def _stage(out, stage, inner, budget):
         missing = [c for c in REQUIRED if c not in pf.schema_arrow.names]
         if missing:
             raise Refusal(CONFLICT, f"report input {stage}/{name} lacks required columns {missing}", {"reason": "diag_columns_missing", "columns": missing})
+        nested = [c for c in REQUIRED if pa.types.is_nested(pf.schema_arrow.field(c).type)]  # a nested leaf path would count zero bytes in the budget
+        if nested:
+            raise Refusal(CONFLICT, f"report input {stage}/{name} has nested required columns {nested}", {"reason": "report_input_changed"})
         md = pf.metadata  # decoded size of the REQUIRED columns (flat schema: path_in_schema is the column name), and the rows
         budget["bytes"] += sum(md.row_group(i).column(j).total_uncompressed_size for i in range(md.num_row_groups) for j in range(md.num_columns)
                                if md.row_group(i).column(j).path_in_schema in REQUIRED)

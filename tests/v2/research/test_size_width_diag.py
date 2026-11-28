@@ -370,6 +370,20 @@ def test_row_budget_is_aggregate_over_both_stages(tmp_path, monkeypatch):
     _refused(tmp_path, "report_input_too_large")
 
 
+def test_nested_required_columns_refuse_before_any_decode(tmp_path, monkeypatch):
+    _f_run(tmp_path)
+    rows = _diag_rows("inner")
+    rows["event_id"] = rows["event_id"].map(lambda e: [e])  # a list column: its leaf path is event_id.list.element
+    rows["arm"] = rows["arm"].map(lambda a: {"label": a})  # a struct column
+    redo_diag(tmp_path, {"inner": rows})  # correctly receipted
+
+    def no_decode(self, *args, **kwargs):
+        raise AssertionError("a part was decoded with nested required columns")
+
+    monkeypatch.setattr(pq.ParquetFile, "read", no_decode)
+    _refused(tmp_path, "report_input_changed")
+
+
 # ---- the report -----------------------------------------------------------------------------------------------------
 
 def test_an_f_run_report_carries_d1_and_d2(tmp_path):
