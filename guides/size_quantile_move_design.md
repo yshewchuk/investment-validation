@@ -130,6 +130,7 @@ Rules marked "mine" are judgement calls for the user's review.
 
 - **Sources.** `s` is Q (calibrated) or Q_raw (uncalibrated), each with its own tails; an arm suffixed `_s` uses only `s`. **Both run whenever Stage A passes** (user, 2026-11-27), each labelled with its own Stage A verdict. A passing source is **deciding**. The other is **informational only**: its results (candidates and their controls) are reported, labelled informational, and never count toward Stage B's success verdict or any adoption. EQ runs only for a source that itself passed (section 10). A source with no quantiles (Q after a calibration failure) has no results to report.
 - **Machinery.** EXP-188's production-exact rules as a library (its design section 18: strikes through `price_structure`, no zero-floor drop, entry and exit sessions, spread and market-cap terms, per-arm trailing cutoffs, exit rungs). No `size_pnl_*` or `size_width_*` file changes. The draw key is `event_id`, shared by all arms.
+- **Superseded by A1b (section 12):** wherever this section says F, `debit_F` or `proceeds_F` decides something, read model A, accounts included.
 - **Fill model F** (`guides/fair_value_fill_design.md`) is primary for **selection and scoring**: `debit_F` is the entry cost in `exp_pnl_sim`, in E's and EQ's `k` choice, in lots and in accounts; `debit_F` and `proceeds_F` give every deciding P&L and the selection-model target. The simulated exit inside `exp_pnl_sim` is unchanged (European, zero-rate, no concession). The spec pins the F design and its `fvf_id`, with carry and dividends (slice F7, merged).
 - **Mid and harsh** are reported on the same F-selected taken set, from existing code: mid is `FillModel(0.5)`, harsh is every leg at alpha 0, entry and exit. F's three sensitivities (unknown liquidity 0, unknown 1, mid-floored; F design section 5) are reported per trade and per family account. None decides or breaks a tie.
 - **Guard and statuses** (mine, as EXP-189 Amendment 1 A1.4 proposes in PR #2925): after geometry resolves (a quote that fails resolution is already undetermined, 6.2), a leg that is not `ok` or an F guard failure is a counted **non-trade** for that arm (`f_<status or guard reason>`). It has no score and stays out of cutoff history; the event stays. This is how F's "same skip" applies here: statuses and guard depend only on the resolved legs and entry-date inputs, so every arm, control and view resolving the same legs gets the same result; arms with other legs may differ. A passing guard has `debit_mid` and `debit_fair` above `MIN_MEANINGFUL_COST` and `debit_F >= debit_fair`, so a non-positive `debit_F` is an `f_not_a_debit` non-trade, never a training row.
@@ -201,7 +202,7 @@ By arm, structure, family and year: candidates, determined share, trades, declin
 
 ### 6.8 Accounts
 
-The EXP-188 / EXP-189 policy: **$200,000 cash-secured**; EXP-134's `margin.simulate` unchanged through the existing account module: cap 0.66 of current equity, `target_share` 0.25, expensive first, every short put secured at strike x 100; a straddle secured at its debit x 100. Entry cost `debit_F`, exit value `proceeds_F`. Accounts: each structure; centre-peaked five; twin pair; all seven (reported); straddle. Verdicts use the **family** account (centre-peaked, twin or straddle). Each period (2023H2, 2024, 2025) starts a fresh account. Mid and harsh accounts walk the same taken set at their own costs. SB9a must pass each view's own entry cost and exit value: the existing `simulate_account` mid mark swaps only exit values. The policy is passed explicitly (module defaults unused) and the pinned code's behaviour governs: equity is cash plus open positions at cost; contracts are the floor of `min(max(target_share x headroom / secured, 1), headroom / secured)`, so `target_share` is an aim; under 1 is unfunded, no substitute; the cap limits secured cash only.
+The EXP-188 / EXP-189 policy: **$200,000 cash-secured**; EXP-134's `margin.simulate` unchanged through the existing account module: cap 0.66 of current equity, `target_share` 0.25, expensive first, every short put secured at strike x 100; a straddle secured at its debit x 100. Entry cost `debit_F`, exit value `proceeds_F`. Accounts: each structure; centre-peaked five; twin pair; all seven (reported); straddle. Verdicts use the **family** account (centre-peaked, twin or straddle). Each period (2023H2, 2024, 2025) starts a fresh account. Mid and harsh accounts walk the same taken set at their own costs. Slice W2 must pass each view's own entry cost and exit value: the existing `simulate_account` mid mark swaps only exit values. The policy is passed explicitly (module defaults unused) and the pinned code's behaviour governs: equity is cash plus open positions at cost; contracts are the floor of `min(max(target_share x headroom / secured, 1), headroom / secured)`, so `target_share` is an aim; under 1 is unfunded, no substitute; the cap limits secured cash only.
 
 **Breakeven alpha** reprices the arm's F-selected taken set on the alpha ladder {0, 0.25, 0.5, 0.75, 1}, entry and exit, with `engine.evaluate.breakeven_alpha_from_sweep`. It needs at least two finite points. A None result reads 0.0 if every finite point is positive and 1.0 if every one is negative; fewer than two finite points, or any other None, is uncomputable (`not_testable`). It tests that set's fill robustness, not its F return. At a high alpha a repriced debit can be non-positive; that trade leaves that alpha's mean, counted.
 
@@ -235,8 +236,8 @@ Planned requirements; no Stage B code exists yet.
 
 | Case | Result |
 | --- | --- |
-| R1: no bound Stage A pass receipt, changed spec or no PLANNED row | refuse (`stage_a_not_passed`, `spec_hash_mismatch`, `planned_row_missing`) |
-| R1: the F6 amendment is not in (6.11) | refuse `stage_b_amendment_pending` before any Stage B read; no output (SB9b) |
+| R1: no bound Stage A pass receipt (A1b pins it, section 12), changed spec or no PLANNED row | refuse (`stage_a_not_passed`, `spec_hash_mismatch`, `planned_row_missing`) |
+| R1: the F6 amendment is not in (6.11) | refuse `stage_b_amendment_pending` before any Stage B read; no output (K1) |
 | R1 whole run: panel, folds, M0, quantile receipts, snapshot, F tables or pinned EXP-189 version do not bind; F's own R1 refusals | `EXPERIMENT_IDENTITY_CONFLICT` with `details.reason`; no partial report, nothing rebuilt or imputed |
 | R1 per row: quantiles in burn-in, thin pool or cutoff history, missing fact | undetermined (6.2), counted by reason; never "no" |
 | Thin `kappa` or TF history; `zero_median` in TF's `R`; `selection_burn_in` | that arm's row undetermined, counted |
@@ -254,7 +255,7 @@ Progress logging follows AGENTS.md.
 
 ### 6.11 Registration and Stage B limits
 
-Under section 9's single `spec.yaml`, slice SB0 adds this section's fixed rules (arms, `tau` set and rule, features and configuration, fill pins, accounts, success rule) **before** the supervisor registers the **new PLANNED row** with the full spec hash. SB0 has two parts: part 1 writes every settled rule and sets `stage_b.status: pending_decisions`, which the guard refuses; part 2 records the decisions below; `settled` is set only once merged code implements the rules (section 9). A spec change after registration needs an amendment and another row. No agent writes `experiments/LEDGER.csv`; non-recorded runs use `--no-ledger`. A 50-ticker smoke records time and peak RSS before the full run and tunes nothing.
+Under section 9's single `spec.yaml`, slice SB0 (done) added this section's fixed rules (arms, `tau` set and rule, features and configuration, fill pins, accounts, success rule) **before** the supervisor registers the **new PLANNED row** with the full spec hash. SB0 has two parts: part 1 writes every settled rule and sets `stage_b.status: pending_decisions`, which the guard refuses; part 2 records the decisions below; `settled` is set only once merged code implements the rules (section 9). A spec change after registration needs an amendment and another row. No agent writes `experiments/LEDGER.csv`; non-recorded runs use `--no-ledger`. A 50-ticker smoke records time and peak RSS before the full run and tunes nothing.
 
 - The simulated exit is more optimistic than F's (F design section 11); width searches (E, EQ, `tau`) may favour that gap.
 - Years before 2023 have no stored size or open interest, and unverified vol and rate coverage, so N1/N2's training mix changes by era.
@@ -266,7 +267,7 @@ Under section 9's single `spec.yaml`, slice SB0 adds this section's fixed rules 
 - **O1, 2025 `tau` objective:** compound the two period returns, with the disclosed limits (6.4).
 - **O2, buildability fallback:** no retry (6.3).
 - **O3, arms:** both enter; only a passing one decides (6.1, 6.9).
-- **F6 amendment gate.** In EXP-189 under F every arm and period lost money, arm E the most; the user believes F is too harsh (both as the user reported on 2026-11-27, not re-derived here). **Stage B must not run until the F6 Stage B amendment (F recalibrated from real fills) is in.** SB9b enforces `stage_b_amendment_pending`; no merged code does. That amendment is written after EXP-189's results, and after Stage A's if Stage A has run, and must say so. As any change after registration, it needs another PLANNED row.
+- **F6 amendment gate.** In EXP-189 under F every arm and period lost money, arm E the most; the user believes F is too harsh (both as the user reported on 2026-11-27, not re-derived here). **Stage B must not run until the F6 Stage B amendment (F recalibrated from real fills) is in.** Slice K1 enforces `stage_b_amendment_pending` (section 11); no merged code does yet. That amendment is written after EXP-189's results, and after Stage A's if Stage A has run, and must say so. As any change after registration, it needs another PLANNED row. A1b records its fill part; section 12 lists what is open.
 - **Open until that amendment:** whether Stage B's residual pools (P0, W, LW, D, WD, LWD, E, EQ and ST0's B0 distribution) apply section 5's donor eligibility.
 - Also settled: B0/B3 donors and the anchor disclosure (section 5); a late Y0 (section 9).
 
@@ -363,19 +364,88 @@ Estimates: non-test code lines / test lines / doc words. Part 1:
 
 **Q4c failure semantics and artifacts** (rule: section 5; a new owner). R1: after the pre-registration guard, bind the sealed panel and each target's decision date; a target without one refuses `EXPERIMENT_IDENTITY_CONFLICT` before any fit. A kept label without a valid availability date keeps the label reader's refusal. A pool left too small is a refused draw, counted. R2: stderr stage, progress, per-run count of donor rows removed. R3, R4: no new artifact; the report is still published whole or not at all, with a schema version bump, and its B0 label hash covers `available_as_of_date`. R5: arm ids unchanged. R6: data dates only. Tests compare against a hand-built donor set, including after-close and before-open targets and a donor available exactly on the decision date.
 
-Part 2 (`SB` ids; B0-B3 are section 5's baselines). **SB1-SB9b are written only after a Stage A pass.**
+Part 2 was first merged as SB0 (the settled rules, done) and a layered list SB1-SB9b to be built after a Stage A pass. Amendment A1b (section 12) opens Stage B, and the list below **replaces SB1-SB9b**.
 
-| Slice | Scope | Size | After |
-| --- | --- | --- | --- |
-| SB0 part 1 | Settled Stage B rules in `spec.yaml`, spec tests; status `pending_decisions`, so the guard refuses (no run, no output) | 0 / ~90 / ~1,000 | part 2's design PR, Q1 |
-| SB0 part 2 | Record the decisions (6.11); `settled` waits for merged code (section 9), after which the guard refuses `planned_row_missing` until the row exists | 0 / ~40 / ~600 | O1-O3 decided; before the PLANNED row |
-| SB1 | F adapter: bound loads, leg tables, entry guard, exits, mid and harsh views (imports EXP-189's seam where it fits) | ~150 / ~170 / 40 | A passes, F4, F5, F7 |
-| SB2 | Trade-everything pricing, causal exit reader, receipts | ~150 / ~170 / 40 | SB1 |
-| SB3 | `QuantilePool`, fast-path equivalence | ~110 / ~140 / 40 | A passes |
-| SB4 | Universe, cutoffs, row statuses, P0, D, TF | ~160 / ~170 / 40 | SB2, SB3 |
-| SB5 | W, LW, WD, LWD, `tau` sweep and walk-forward choice | ~160 / ~180 / 40 | SB4 |
-| SB6 | E and EQ on pinned EXP-189 modules | ~140 / ~160 / 30 | SB4, those modules merged |
-| SB7 | N1/N2 features, annual fits, selection | ~170 / ~190 / 40 | SB4 |
-| SB8 | ST, ST0, probability diagnostics, `G_PROD` | ~140 / ~150 / 30 | SB1-SB3 |
-| SB9a | Paired populations, accounts, breakeven, bootstraps, success table | ~170 / ~180 / 40 | SB5-SB8 |
-| SB9b | Stage B driver (incl. the `stage_b_amendment_pending` refusal, 6.10), report, 50-ticker smoke, runbook | ~150 / ~100 / 100 | SB9a, F6 amendment |
+### Part 2: end-to-end slices (re-cut 2026-11-28)
+
+**One slice cannot hold the walking skeleton** within about 149 production lines: it needs the pass receipt, rebuilt quantiles, fills, two arms and a report. So the real driver exists from **K1**, and each later K slice plugs one more stage into it and tests that stage through it. Until K5 the driver ends at the first unbuilt stage, refusing `stage_b_stage_not_built` with no report. The skeleton is complete at K5: **TF_s against P0 on TWIN-P**, both sources. TF is the simplest candidate (P0's trades filtered by a ratio of quantiles: no `QuantilePool`, no `tau`, no new pricing). It prints no verdict, since E and the success rule come later.
+
+**Rules for every slice** (a row states only what it adds):
+
+- **R1.** Whole-run input refusals are `EXPERIMENT_IDENTITY_CONFLICT`; the names here and in 6.10 (`stage_a_not_passed`, `planned_row_missing`, `stage_b_amendment_pending` and the rest) are its `details.reason`. Resource refusals, `input_too_large` included, are `RESOURCE_LIMIT_EXCEEDED`. Order: arguments; pre-registration guard; `stage_b_amendment_pending`; pass receipt (`stage_a_not_passed`); then each stage's inputs, bound before that stage reads data, in driver order. The pending refusal lifts only for an amendment entry that marks F6 complete and records the answers to section 12's questions (A0 fixes the key; K1 reads it). Per-row failures follow 6.10.
+- **R2.** One process under `bounded_run`, bounded reads, quarter chunks. Out of memory or over the section 7 limit: `RESOURCE_LIMIT_EXCEEDED`. The report is written last, only on success. A late failure leaves earlier stages' complete artifacts and no partial file or report. Stderr: stage start and end, done/total with ETA, refusals and counts, RSS.
+- **R3.** Fixed seeds and orders; results do not depend on which arm asked first.
+- **R4.** Each artifact is atomic and immutable, with `schema_version`, `content_hash` and the hashes of what was loaded. Identical bytes replay; different bytes refuse `<artifact>_changed`.
+- **R5.** Ids hash arm, source, family, configuration, spec, `fvf_id`, `constants_id` and variant. A changed bound input refuses.
+- **R6.** Data dates only. A month's decisions are written before its exits are scored.
+- **Tests** use hand-computed or independently stored expected values, never the code under test.
+
+Production modules are new `experiments/size_quantile_stage_b_*.py` files; no `size_pnl_*` or `size_width_*` file changes. **Every artifact lives under the run's `--out-dir`, and the slice naming it owns its schema** (`stage_b_` + name + `.v1`). A later slice that changes a schema bumps its version. Sizes are estimates of added production lines; a slice that runs over is split before its first push.
+
+**Test and doc estimates** (added test lines / added doc words; each table's `Lines` column below is production lines):
+
+| Slices | Tests / doc words |
+| --- | --- |
+| A0, K1-K5 | A0 40 / 400; K1 150 / 40; K2 170 / 40; K3 170 / 40; K4 180 / 40; K5 150 / 100 |
+| W1-W6 | W1 120 / 20; W2 170 / 40; W3 160 / 30; W4 170 / 40; W5 150 / 30; W6 180 / 40 |
+| W7-W12 | W7 90 / 20; W8 120 / 30; W9 170 / 40; W10 140 / 30; W11 170 / 40; W12 160 / 30 |
+| W13-W18 | W13 90 / 20; W14 120 / 30; W15 170 / 30; W16 170 / 30; W17 100 / 100; W18 80 / 30 |
+
+**Before the skeleton's real-data smoke**
+
+| Slice | Adds | R1 and other specifics | Stores | Lines | After |
+| --- | --- | --- | --- | --- | --- |
+| A0 | Spec only: answers to section 12's questions; marks F6 complete. Needs its own PLANNED row | no run; the guard refuses until the row exists | nothing | 0 | the user's answers |
+| K1 | Driver CLI (`--sources-config`, `--stage-a-dir`, `--out-dir`, `--tickers`, `--no-ledger`) and the pass receipt binder | binds the amended report, the original report and run inputs by A1b's hashes and original spec hashes; returns each source's deciding flag and the label | `run_inputs`: spec hash, the five pins, sources with deciding flags, label, tickers | ~120 | this PR |
+| K2 | Calibrated quantiles and tail pools for **all** admitted events (Stage A stored paired events only), rebuilt from stored fit receipts and bound labels; nothing refit | `quantile_receipt_unbound`, `quantile_inputs_unbound` (hashes named by the pinned report), `quantile_rebuild_mismatch` if a rebuilt row differs from the pinned report's stored paired row. Oracle: those rows; tails: hand-built pools | `quantiles`: event id, source, year, status, seven levels, thin-tail flag; its receipt also binds the tail pools' hash | ~149; split receipt from rebuild if over | K1 |
+| K3 | Model A adapter over EXP-189's merged seam (`size_width_f_select.open_run`, `size_width_f_quotes.FQuotes(model=)`, `size_width_a_fills`): TWIN-P entry, guard, exit, worst-case marking | A1b's model A load order, then the manifest and snapshot checks, all before a quote read. Entry coverage prints before any exit is read | `fill_inputs`: A1b's receipt bindings | ~149 | K1, A0 |
+| K4 | P0 and TF_s decisions on TWIN-P: universe, M0, `ResidualPool` under question 1's rule, `exp_pnl_sim` on model A's debit, trailing cutoff, row statuses | per row 6.2 and 6.10; thin cutoff or `R` history and `zero_median` are counted undetermined | `decisions`: arm id, event id, structure, month, status, reason, score, cutoff, take, debit. `tf_ratio`: event id, source, `R`, median, P0's decision | ~149 | K2, K3, A0 |
+| K5 | Exits after decisions, minimal report with POST-HOC and source labels and model A's causality limit (per arm and year: candidates, trades, declines, mean return at A, mid, harsh), 50-ticker `--no-ledger` smoke, runbook | the exit reader releases only rows dated before the cutoff asked for; smoke records time and peak RSS, tunes nothing | `outcomes`: arm id, event id, exit status, exit date, proceeds, return per view. `report` | ~140 | K4; A0's row registered |
+
+**Widening.** Each slice adds its own module, one driver stage and its report section, with a test through the driver.
+
+| Slice | Adds | R1 and other specifics | Stores | Lines | After |
+| --- | --- | --- | --- | --- | --- |
+| W1 | All seven short-vol structures, family units, straddle universe | an unknown structure refuses `plan_invalid` before quotes | the K4 and K5 schemas, more rows | ~100 | K5 |
+| W2 | Paired populations and family and structure accounts at A, mid, harsh, each with its own costs (6.8) | drops counted by arm, reason, year; unfunded counted | `accounts`: set, view, arm id, period, date, event id, contracts, equity | ~149 | K5 |
+| W3 | Control E on the EXP-189 version from question 2 | `exp189_unbound` before any E score; no feasible `k` is a non-trade | `decisions` gains `k` | ~149 | K5, A0 |
+| W4 | `QuantilePool`, fast-path equivalence, arm D_s | fast path off by more than 1e-9 aborts the run; thin tail is undetermined | `decisions` | ~149 | K5 |
+| W5 | W_s and LW_s at fixed p50, `kappa` | thin `kappa` history is undetermined | `kappa`: month, source, value, count | ~140 | K5 |
+| W6 | `tau` sweep and walk-forward choice (6.4) | only exits before the scored year; none eligible gives p50; all six compared on shared rows | `tau`: family, source, tau, period, objective, trades, chosen | ~149 | W1, W2, W5 |
+| W7 | WD_s, LWD_s | reuse W's `tau` | `decisions` | ~80 | W4, W6 |
+| W8 | EQ_s | deciding sources only; no retry | `decisions` with `k` | ~100 | W3, W4 |
+| W9 | Trade-everything pricing for every geometry, causal exit reader (6.5) | exits sit apart from entries | `trade_entry`, `trade_exit`: geometry, candidate, status, costs; exit date, proceeds | ~149 | W1; also covers W3, W5, W6 geometries as they land |
+| W10 | N1/N2 feature table, out-of-sample quantiles only | a missing input leaves that feature NaN; both models share rows | `features`: candidate, year, both feature blocks, target | ~120 | W9 |
+| W11 | Annual fits and N1_s, N2_s selection | `selection_burn_in`; `fit_failed`, no retry, verdict `not_testable` | `selection`: family, source, year, status, row ids; predictions in `decisions` | ~149 | W10 |
+| W12 | ST_s, ST0, probability rows | missing implied move is undetermined; ST0 uses B0 from earlier predictions under question 1's rule | `st_probability`: event id, source or B0, `P`, implied move, move, decision. Fifths, Brier and base rate are computed at report time | ~140 | K5 |
+| W13 | `G_PROD` re-score or `not_available` | absent artifacts never block | report field | ~80 | W12 |
+| W14 | Fill diagnostics as raw leg and taken rows, in EXP-189 Amendment 2's columns; statistics at report time, none blocks | a missing column refuses `required_column` | `fill_legs`, `fill_taken` | ~120 | W1 |
+| W15 | Breakeven alpha and bootstraps (6.8, 6.7) | uncomputable alpha is `not_testable`; no bootstrap is gated | report fields; seed and resamples recorded | ~149 | W2 |
+| W16 | Success table and multiplicity over deciding sources (6.9) | `not_testable` for uncomputable comparisons; every verdict labelled POST-HOC | `verdicts`: candidate, family, source, rule results, status | ~140 | W3, W6-W8, W11, W12, W15 |
+| W17 | Remaining 6.7 outputs, selection-period disclosure (with model A's fit-date causality limit), full-run runbook | report schema bump; whole report or none | `report` | ~100 | W13, W14, W16 |
+| W18 | `--fill-variant spread050`, variant bindings, disagreement label | its own out-dir; another variant's receipts refuse | the same artifacts under variant `spread050` | ~60 | K5; a run only when A1b requires it |
+
+**Parallel work.** K2 and K3 are independent modules (only their one driver line meets). After K5, W1, W2, W3, W4, W5, W12 and W18 can start together: K5 needs A0, so section 12's questions are all answered by then.
+
+**Fill-model prerequisites** (checked on `main`, 2026-11-28, line numbers at `2143b3f54`; slices are `guides/fair_value_fill_design.md` section 12):
+
+- **F4 complete:** `experiments/fair_value_constants.py:16` (concession), `experiments/fair_value_fills.py:103` (`leg_fills`), `:182` (`structure_entry`), `:200` (`structure_exit`); repaired quote `experiments/fair_value_legs.py:71`.
+- **F7 complete:** `experiments/fair_value_carry.py:14` (`carry_rate`), `:25` (`dividend`), `:68` (`value`); `experiments/fair_value_legs.py:150` (`leg_values`, fallback flags to `:206`); bound columns and units `experiments/fair_value_inputs.py:33`, `:145`.
+- **F5 incomplete:** `experiments/fair_value_run.py:27` has `fvf_id` and `:100` a pricing-only smoke that stores nothing (`experiments/README.md:126`). [#2944](https://github.com/yshewchuk/investment-validation/issues/2944) lists the gaps as its slices: **F5b** (structure smoke, entry-row coverage), **F5c** (stored leg tables, replay receipts), **F5d** (remaining section 8 diagnostics; its payoff-bound share is undefined for a general structure).
+
+**Those gaps do not block a K or W slice.** Stage B uses EXP-189's merged seam, which binds inputs (`experiments/size_width_f_quotes.py:41`, `experiments/size_width_f_select.py:43`), applies model A (`experiments/size_width_a_fills.py:45`, `:63`) and counts leg coverage (`experiments/size_width_f_quotes.py:135`). Stage B's own needs are K3 (bindings, coverage first), W9 (receipts) and W14 (raw rows; the undefined share is not computed). F5b-F5d stay F-design work under #2944. This reading replaces SB1's "after F5" and is the owner's judgement.
+
+## 12. Amendments and open questions
+
+The text of each amendment is its entry in `spec.yaml`; this section indexes them. No earlier entry or original field is edited.
+
+- **A1** (post-hoc, user, 2026-11-28): the scored-share floor is measured on events production can forecast. The registered Stage A result stays `not_testable` (`not_passed`); the amended verdict is `passed`.
+- **A1b** (post-hoc, user, 2026-11-28): the amended pass **opens Stage B**; its results carry "POST-HOC (Amendment 1, scored-share floor)". It pins the amended report by content hash (`26bab08c…`, with the original report, run inputs and both spec hashes), still valid under A1's spec hash. Both sources pass, so both are deciding.
+- **A1b's F6 fill part:** model A replaces F wherever F decides, following the user's choice for EXP-189 Amendment 2 and EXP-191; spread050 is its sensitivity. Section 6's F wording reads accordingly. Applying Amendment 2's rules to Stage B is the owner's judgement.
+
+**F6 is not complete, so a Stage B run must still refuse `stage_b_amendment_pending`** (K1 builds the refusal; no merged code runs Stage B). A0 records these answers:
+
+1. **Do Stage B's residual pools apply section 5's donor eligibility** (P0, W, LW, D, WD, LWD, E, EQ, and B0 for ST0)? **(a), recommended:** yes, all. A replayed decision then draws only outcomes known by its decision date, as Stage A's B0 does; P0 and E then differ from the native replay and EXP-189's. **(b):** no, keep the native event-date-only cut. It matches those replays but lets a pool hold outcomes not yet known. The size of the effect is not measured. Blocks K4, W3, W12.
+2. **Which EXP-189 version do E and EQ use?** The spec pins commit `4b14a5ed` (Amendment 1, fill F). **(a), recommended:** re-pin to the merged Amendment 2 version (its commit, spec hash and modules, fixed in A0), whose model A code Stage B uses. **(b):** keep the pin for arm E's rules and take only the fill from A1b; the pinned modules do not include the model A seam, so E would join two versions. Blocks W3, W8.
+3. **When must spread050 run?** A1b says: only if the primary run gives a deciding pass, following EXP-189 and EXP-191. **Recommended:** keep. **Alternative:** always run it, at the cost of a second full run. Blocks W18's run, not the skeleton.
+4. **Does model A satisfy the gate's "F recalibrated from real fills"?** **Recommended:** yes: it is the constant set fitted on real fills and chosen for EXP-189 and EXP-191, and it replaced the F6a/F6b recalibration. **Alternative:** a separate recalibration of F, a new design and fit before any Stage B run. Blocks K3 onward.

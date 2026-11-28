@@ -30,6 +30,19 @@ def _entry(spec):
     raise _refuse("amendment_missing", "spec has no single A1 entry with its floor and pins")
 
 
+def _amending_hash(spec, digest):
+    pins = [a for a in spec["amendments"] if a.get("id") == "A1b"]
+    if not pins:
+        return digest
+    try:
+        (pin,) = [a["stage_b_opening"]["pass_receipt"]["amendment_spec_hash"] for a in pins]
+    except MALFORMED:
+        pin = None
+    if not isinstance(pin, str):
+        raise _refuse("amendment_missing", "the A1b entry does not pin a str amendment_spec_hash")
+    return pin
+
+
 def _load(path, schema, pinned, unbound):
     try:
         doc = json.loads(_read_bounded(path, MAX_REPORT_BYTES))
@@ -80,6 +93,7 @@ def run(out_dir, *, spec_path=SPEC_PATH) -> dict:
         with stage("quantile amendment"):
             spec, digest = load_spec(spec_path)
             entry = _entry(spec)
+            digest = _amending_hash(spec, digest)
             pins, out = entry["applies_to"], Path(out_dir)
             run_inputs = _load(out / "run_inputs.json", "size_quantile_run_inputs.v2", pins["run_inputs_hash"],
                                "amended_run_inputs_unbound")

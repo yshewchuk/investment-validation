@@ -270,3 +270,65 @@ amendments:
       R5: "the report records both content hashes, the original spec hash and the amending spec hash"
       R6: "no data read; stored statistics only"
     planned_rows: "Two EXP-190 PLANNED rows: the original, then this entry's spec hash, appended by the supervisor after merge. The re-read computes no new score and does not check the guard; its report says so"
+  - id: "A1b"
+    title: "Amendment A1b (2026-11-28): the A1-amended Stage A pass opens Stage B, and the fill part of the F6 amendment (model A). This entry is the amendment's design text, with guides/size_quantile_move_design.md section 12."
+    post_hoc: true
+    post_hoc_note: "POST-HOC: written after EXP-189's results and after EXP-190 Stage A's original and amended results were seen. No Stage B result exists. Model A was fitted on the user's own fills. A1, the original fields and their PLANNED rows, receipts and reports are not edited or deleted. Both parts are one entry because the guard counts one PLANNED row per entry."
+    stage_b_opening:
+      decision: "user, 2026-11-28: the A1-amended Stage A pass opens Stage B, and EXP-190 is finished as designed. Stage B results carry the label below. The registered Stage A stays not_passed."
+      label: "POST-HOC (Amendment 1, scored-share floor)"
+      supersedes: "A1.unchanged's statement that whether an amended pass opens Stage B is not decided"
+      pass_receipt:
+        meaning: "wherever stage_b, design section 6 or stage_a.verdict asks for a bound Stage A pass, it is the amended report pinned here, bound by content hash together with the two stored files it re-read. It stays valid evidence under A1's spec hash; a later spec change does not require the re-read to run again. Anything else (absent, unreadable, a different content hash, a status other than passed) refuses stage_a_not_passed"
+        regeneration: "once this entry exists, the re-read stamps this pass_receipt's amendment_spec_hash as its amending spec hash and in its file name (what A1 calls the spec hash), instead of the current spec's hash, so no later spec edit changes either: with the same code and stored inputs a re-run replays the pinned bytes. An edit to A1's own rules would change the report's content, which then fails this entry's content hash"
+        amended_report_content_hash: "sha256:26bab08c911a16fa7ab51f4e6fb482b2ee96870eea3fb60fc353034f77440d49"
+        amendment_spec_hash: "d67c35665cbe9a6579a55ff4d2d91b31247daf45bb2ac01c414b7aa20459ec41"
+        original_report_content_hash: "sha256:30dabc2ad6bbb68c7193319073808600821ce75b089e93a7699dade1d123734d"
+        run_inputs_content_hash: "sha256:6c5850f44cb23e6f6723ade37e7185a2f591bc17a15a73d93115c41d5ee64ec4"
+        original_spec_hash: "5347a4f5c2599793a811c9adef8fc9cb8c836636473c56cd359cd6c27b18fd9f"
+      sources: "both Q and Q_raw have an amended verdict of pass, so under stage_b.arm_roles both are deciding, EQ runs for both, and success.multiplicity gives 24 deciding verdicts"
+    f6_fill:
+      status: "the fill part of the F6 amendment. stage_b.f6_amendment.gate is NOT yet met: f6_amendment.open_until_then.residual_pools and the questions in design section 12 are open. Until a later amendment records those answers, any Stage B run must refuse stage_b_amendment_pending; no merged code runs Stage B or raises that refusal yet (design section 11, slice K1)"
+      decided_by:
+        user: "model A (mid-anchored, constants_id 22e1bc68..., spread050 as its sensitivity) for EXP-189 Amendment 2 and for EXP-191"
+        supervisor: "2026-11-28: write it for EXP-190 where it follows from those decisions. How EXP-189 Amendment 2's rules apply to Stage B, including when spread050 is required, is the owner's judgement within that direction, for the user's review"
+      changes: "The fill model only. Wherever stage_b or design section 6 says F, debit_F or proceeds_F decides something (selection, scores, E's and EQ's k, the tau objective, the selection-model target, cost feature and breakevens, trade-everything pricing, lots, accounts, the taken set that breakeven alpha reprices, success), read model A's value."
+      model:
+        id: "A"
+        rules_from: "EXP-189 Amendment 2, fill_model"
+        fvf_id: "735f3e6cb2fa65c303599152cfa6fead2d7950e9bcb367117d50ed25faffc0b7"
+        constants_file: "experiments/EXP-189_short_vol_width_tuning/model_a_constants.json"
+        constants_sha256: "494b21325983821ec1f018e2d04630109284532b7b9d617a5a2e803c9dd4d95a"
+        constants_id: "22e1bc6823ee05ffd3b08130c39f9b48a9c22364e0e256d7482bb4ecb19d67fb"
+        variant: "primary"
+        sensitivity_variant: "spread050"
+        f_inputs: "stage_b.fill_model's inputs and pins are unchanged (re-ingest, quote snapshot, rate rules, carry and dividend mode), and fvf_id is unchanged. Leg statuses are F's, so rate_unknown and no_fair_value still apply although a model A fill uses no fair value"
+      entry_exit_binding: "the entry and exit leg tables each carry constants_id and variant; both must equal the run's pinned values; entry and exit refuse legs_unbound or legs_constants_mismatch"
+      entry_guard:
+        reasons_in_order: ["f_unpriceable", "f_rate_unknown", "f_no_fair_value", "f_not_a_debit", "f_fill_over_mid", "f_spread_over_debit"]
+        note: "model A's fill_over_mid replaces F's fill_over_fair. stage_b.guard's clause that debit_F is at least debit_fair is F's and does not apply: a passing model A guard has debit_mid and debit_fair above 1e-6 and its debit at least debit_mid. The same-skip rule is unchanged"
+      exit: "stage_b.exit's rules with model A fills; a fallback leg takes the model A fill at its effective mid and keeps exit_fair_mid"
+      reported_never_deciding: ["mid", "harsh", "unknown0", "unknown1", "midfloor (equals the base under model A, since model A's spread concession fraction is never negative)"]
+      receipts:
+        binds: ["every stage_b.fill_model.receipt_bindings field", "fill_model_id A", "constants_id", "variant", "the constants file hash as loaded", "a hash of the model A source"]
+        model_a_source_files: ["every experiments/size_width_*.py", "experiments/fair_value_apply.py", "experiments/fair_value_constants.py", "experiments/size_pnl_shortvol.py"]
+        constants_file_hash: "a loaded file hash that differs from constants_sha256 is recorded, not refused (load_constants already refuses any change to the constants)"
+        arm_ids: "stage_b.failure_semantics.R5's arm ids also hash constants_id and the variant; receipts from another fill model or variant are never reused"
+      spread050:
+        how: "a SEPARATE full run of all Stage B stages, with its own entry guard, scores, tau choice, k choice, selection fits and verdicts, in its own fresh out-dir. It replaces only C_SPREAD (0.50) under the same constants_id"
+        required_when: "only if the primary run gives any deciding pass. When required, Stage B's result is not final until it has run; otherwise it is optional and, if not run, reported as not run"
+        verdict: "read on model A, with spread050 shown beside it"
+        disagreement: "any difference in any verdict; the result is then reported as sensitive to wide-leg cost"
+        comparison: "a Markdown table written by hand at report time, not a stored run artifact"
+      fit_disclosure:
+        source: "EXP-189 Amendment 2, fit_disclosure: 146 near-close unflagged fills of the user's own; losses are in-sample"
+        causality_limit: "the fills used to fit model A all postdate every Stage B period (2023H2, 2024, 2025), so the constants use information not available at any decision date"
+        date_range: "withheld as private, a stated exception to section 9 of guides/fair_value_fill_design.md"
+        report: "the Stage B report's selection_period_disclosure also states this causality limit"
+      exp189_pin: "stage_b.exp189 is not changed by this entry (design section 12, question 2)"
+    failure_semantics:
+      R1_order: "the pre-registration guard, then stage_b_amendment_pending, then the pass receipt (stage_a_not_passed); both before any Stage B read, with no output. Model A load refusals are EXPERIMENT_IDENTITY_CONFLICT with details.reason, except input_too_large (RESOURCE_LIMIT_EXCEEDED)"
+      R2_R6: "unchanged from stage_b.failure_semantics, with receipts and arm ids extended as above"
+    earlier_slice_names: "SB slice names in earlier fields are superseded by design section 11: SB9b's stage_b_amendment_pending refusal is slice K1; SB9a's requirement that mid and harsh accounts pass their own entry cost and exit value is slice W2"
+    implementation: "none in this entry; no merged code runs Stage B. Slices: design section 11"
+    planned_rows: "Three EXP-190 PLANNED rows: the original, A1's, then this entry's spec hash, appended by the supervisor after merge"
