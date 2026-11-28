@@ -415,3 +415,72 @@ def test_inputs_are_not_mutated():
     table = mw.pass_table(results, breakevens, e_summaries)
     mw.recommend(table)
     assert (results, breakevens, e_summaries) == before
+
+
+# --- polish: unknown keys, guard tie, per-model routing, last candidate ---
+
+def test_renamed_2025_key_with_trailing_space_fails_closed():
+    cell = _passing()
+    cell["2025 "] = cell.pop("2025")
+    row = mw.pass_table(_results({("M0", "A"): cell}), _breakevens(), {})[("M0", "A")]
+    assert row["positive"]["2025"] is False
+    assert row["passed"] is False
+    assert "missing_2025" in row["fails"]
+    assert "not_positive_2025" in row["fails"]
+
+
+def test_extra_unknown_period_key_is_ignored():
+    cell = _passing()
+    cell["2022"] = "junk"
+    row = mw.pass_table(_results({("M0", "A"): cell}), _breakevens(), {})[("M0", "A")]
+    assert row["passed"] is True
+    assert row["fails"] == []
+
+
+def test_structure_equal_to_reference_is_not_lost():
+    # all seven 2025 structures at 0.01, equal to the reference's 0.01: a tie is not a loss
+    cell = _passing()
+    for n in STRUCTS:
+        cell["2025"]["structures"][n]["total_return"] = 0.01
+    row = mw.pass_table(_results({("M0", "A"): cell}), _breakevens(), {})[("M0", "A")]
+    assert row["lost_structures"] == 0
+    assert row["passed"] is True
+
+
+def test_e_summary_routes_per_model():
+    over = {("M0", "E"): _passing(), ("BC", "E"): _passing()}
+    table = mw.pass_table(_results(over), _breakevens(), {"M0": _summary(True), "BC": _summary(False)})
+    assert table[("M0", "E")]["fails"] == ["same_k"]
+    assert table[("BC", "E")]["passed"] is True
+    table = mw.pass_table(_results(over), _breakevens(), {"M0": _summary(False), "BC": _summary(True)})
+    assert table[("M0", "E")]["passed"] is True
+    assert table[("BC", "E")]["fails"] == ["same_k"]
+
+
+def test_breakeven_routes_per_model():
+    be = _breakevens()
+    be["M3"]["A"] = {"2025": 0.31}
+    table = mw.pass_table(_results({("M3", "A"): _passing(), ("BC", "A"): _passing()}), be, {})
+    assert table[("M3", "A")]["fails"] == ["breakeven_margin"]
+    assert table[("BC", "A")]["passed"] is True
+
+
+def test_reference_breakeven_taken_only_from_m0_p():
+    # the reference breakeven is 0.25 from (M0, P); BC's own P breakeven of 0.90 must not be used
+    be = _breakevens()
+    be["M0"]["P"] = {"2025": 0.25}
+    be["BC"]["P"] = {"2025": 0.90}
+    be["BC"]["A"] = {"2025": 0.31}
+    table = mw.pass_table(_results({("BC", "A"): _passing()}), be, {})
+    assert table[("BC", "A")]["fails"] == ["breakeven_margin"]
+    assert table[("BC", "A")]["passed"] is False
+
+
+def test_only_e_log_d_passes_in_table():
+    table = mw.pass_table(_results({("E-log", "D"): _passing()}), _breakevens(), {})
+    assert [k for k, r in table.items() if r["passed"]] == [("E-log", "D")]
+
+
+def test_last_candidate_alone_is_recommended():
+    table = mw.pass_table(_results({("N-log", "E"): _passing()}), _breakevens(), {"N-log": _summary(False)})
+    assert mw.recommend(table) == ("N-log", "E")
