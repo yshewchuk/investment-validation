@@ -1,6 +1,7 @@
 """EXP-190 Amendment 1 re-read (experiments.size_quantile_amendment) on synthetic out-dirs built by hand. Every expected
 share and verdict here is a literal written in this file; none is computed by the code under test."""
 import copy
+import hashlib
 import json
 
 import pytest
@@ -8,6 +9,7 @@ import yaml
 
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
+from experiments import lib
 from experiments import size_quantile_amendment as amendment
 from experiments import size_quantile_prereg as prereg
 
@@ -265,9 +267,9 @@ def test_main_refusal_returns_one_with_the_reason_on_stderr(tmp_path, monkeypatc
     assert "refused: EXPERIMENT_IDENTITY_CONFLICT: amendment_missing" in capsys.readouterr().err
 
 
-def test_committed_spec_has_exactly_one_a1_amendment_pinned_to_the_bound_run():
+def test_committed_spec_keeps_a1_pinned_to_the_bound_run():
     spec, _ = prereg.load_spec()
-    assert len(spec["amendments"]) == 1
+    assert [a["id"] for a in spec["amendments"]] == ["A1", "A1b"]
     entry = spec["amendments"][0]
     assert entry["id"] == "A1"
     assert entry["scored_share_floor"]["min_scored_share"] == 0.80
@@ -275,6 +277,41 @@ def test_committed_spec_has_exactly_one_a1_amendment_pinned_to_the_bound_run():
     assert entry["applies_to"]["spec_hash"] == "5347a4f5c2599793a811c9adef8fc9cb8c836636473c56cd359cd6c27b18fd9f"
     assert entry["applies_to"]["run_inputs_hash"] == "sha256:6c5850f44cb23e6f6723ade37e7185a2f591bc17a15a73d93115c41d5ee64ec4"
     assert entry["applies_to"]["report_content_hash"] == "sha256:30dabc2ad6bbb68c7193319073808600821ce75b089e93a7699dade1d123734d"
+    assert lib.spec_hash({**spec, "amendments": spec["amendments"][:1]}) == (
+        "d67c35665cbe9a6579a55ff4d2d91b31247daf45bb2ac01c414b7aa20459ec41")
+
+
+def test_a1b_pins_the_pass_receipt_and_model_a():
+    spec, _ = prereg.load_spec()
+    a1 = spec["amendments"][0]
+    entry = spec["amendments"][1]
+    opening = entry["stage_b_opening"]
+    receipt = opening["pass_receipt"]
+    assert opening["label"] == a1["label"] == "POST-HOC (Amendment 1, scored-share floor)"
+    assert receipt["amended_report_content_hash"] == (
+        "sha256:26bab08c911a16fa7ab51f4e6fb482b2ee96870eea3fb60fc353034f77440d49")
+    assert receipt["original_report_content_hash"] == a1["applies_to"]["report_content_hash"]
+    assert receipt["run_inputs_content_hash"] == a1["applies_to"]["run_inputs_hash"]
+    assert receipt["original_spec_hash"] == a1["applies_to"]["spec_hash"]
+    assert receipt["amendment_spec_hash"] == "d67c35665cbe9a6579a55ff4d2d91b31247daf45bb2ac01c414b7aa20459ec41"
+    assert "stage_b_amendment_pending" in entry["f6_fill"]["status"]
+
+    root = prereg.SPEC_PATH.parents[2]
+    model = entry["f6_fill"]["model"]
+    constants = (root / model["constants_file"]).read_bytes()
+    assert hashlib.sha256(constants).hexdigest() == model["constants_sha256"]
+    assert json.loads(constants.decode("utf-8"))["constants_id"] == model["constants_id"]
+
+    exp189 = yaml.safe_load((root / "experiments/EXP-189_short_vol_width_tuning/spec.yaml").read_text(encoding="utf-8"))
+    (a2,) = [a for a in exp189["amendments"] if a["id"] == "A2"]
+    fill = a2["fill_model"]
+    assert fill["fvf_id"] == model["fvf_id"]
+    assert fill["constants_id"] == model["constants_id"]
+    assert fill["constants_file"] == model["constants_file"]
+    assert fill["constants_sha256"] == model["constants_sha256"]
+    assert fill["primary_variant"] == model["variant"]
+    assert fill["sensitivity_variant"] == model["sensitivity_variant"]
+    assert entry["f6_fill"]["entry_guard"]["reasons_in_order"] == fill["entry_guard"]["reasons_in_order"]
 
 
 def _period(arm, p):

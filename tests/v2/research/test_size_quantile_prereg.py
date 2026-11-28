@@ -195,10 +195,12 @@ def test_non_dict_stage_b_refuses_even_with_a_matching_planned_row(tmp_path):
 
 
 def test_real_spec_with_a_planned_row_passes_stage_b_and_the_stamp_check(tmp_path):
-    # one PLANNED row per amendment plus the spec: the original spec (no amendments), then the real spec with A1
+    # one PLANNED row per amendment plus one: the original spec (no amendments), the spec with only A1, then the real spec
     spec = yaml.safe_load(read_bounded_state(REAL_SPEC, 1 << 20).decode("utf-8"))
     original = lib.spec_hash({**spec, "amendments": []})
-    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(original), _planned_row(_digest(REAL_SPEC))])
+    with_a1 = lib.spec_hash({**spec, "amendments": spec["amendments"][:1]})
+    ledger = _write_ledger(tmp_path / "LEDGER.csv",
+                           [_planned_row(original), _planned_row(with_a1), _planned_row(_digest(REAL_SPEC))])
     receipt = _check(tmp_path, REAL_SPEC, ledger, _own_experiments(tmp_path))
     assert receipt["spec_hash_checked"] is True
     assert receipt["spec_hash"] == _digest(REAL_SPEC)
