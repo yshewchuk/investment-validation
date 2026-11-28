@@ -21,7 +21,7 @@ exp190_q_raw:  # design section 2.2; bound by content hash, no refit, calibrated
   fits_dir_config_key: "exp190_fits_dir"  # --sources-config key supplied by the run
   receipt_schema: "size_quantile_fit.v1"
   receipt_status: "ok"
-  load: "year order; design section 2.2 Load: size_pnl_prereg._read_bounded with size_quantile_walk.MAX_RECEIPT_BYTES (64 MiB), regular file only"
+  load: "year order; design section 2.2 Load: engine.v2.models.frozen_state_io.read_bounded_state, no_follow=True, limit size_quantile_walk.MAX_RECEIPT_BYTES (64 MiB); regular file only, symlinked file refused"
   refusals: {key_or_file_absent: "model_inputs_missing", unreadable_oversize_not_regular_schema_status_or_self_hash: "fit_receipt_unreadable", self_consistent_but_not_the_pin: "fit_receipt_changed"}
   fit_content_hashes:
     "fit_2023.json": "sha256:bfcdddc694633ba5b72d3ca8dd439e2e3deb2fb3c6085e1db354576f80e83acd"
