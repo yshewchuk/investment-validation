@@ -4,6 +4,7 @@ Every expected value below is written out by hand from the literal rows; none is
 import hashlib
 import math
 import shutil
+from decimal import Decimal
 
 import numpy as np
 import pandas as pd
@@ -383,6 +384,42 @@ def test_nested_required_columns_refuse_before_any_decode(tmp_path, monkeypatch)
         raise AssertionError("a part was decoded with nested required columns")
 
     monkeypatch.setattr(pq.ParquetFile, "read", no_decode)
+    _refused(tmp_path, "report_input_changed")
+
+
+def _own_inner(out, name, values):
+    """The inner taken part with REQUIRED column ``name`` replaced by ``values``, written by pyarrow as it is and correctly receipted."""
+    table = pa.Table.from_pandas(_diag_rows("inner"), preserve_index=False)
+    table = table.set_column(table.schema.get_field_index(name), name, values)
+    shutil.rmtree(out / "report_inputs")
+    for stage in ("inner", "outer"):
+        (out / "receipts" / f"report_inputs_{stage}.json").unlink()
+    part = out / "report_inputs" / "inner" / "taken_0000.parquet"
+    part.parent.mkdir(parents=True)
+    pq.write_table(table, part)  # dictionary encoding on, as pyarrow writes it by default
+    data = part.read_bytes()
+    ri.write(out, "inner", "H", None, {"exit_flags": pd.DataFrame({"x": [1]})},
+             parts={"taken_0000": {"sha256": hashlib.sha256(data).hexdigest(), "rows": len(table), "bytes": len(data)}})
+    ri.write(out, "outer", "H", None, {"taken_0000": _diag_rows("outer")})
+
+
+def _no_decode_at_all(self, *args, **kwargs):
+    raise AssertionError("a part was decoded with a REQUIRED column outside the type allowlist")
+
+
+# Each REQUIRED column of the diagnostics read is outside the allowlist: fixed_size_binary, a numeric dictionary, a decimal.
+OUTSIDE_ALLOWLIST = [
+    ("fixed_size_binary", "arm", lambda rows: pa.array([a.encode().ljust(64, b"\0") for a in rows["arm"]], pa.binary(64))),
+    # pyarrow reads a stored numeric dictionary back as a plain numeric column (parquet keeps arrow dictionary type only for binary-like values), so it is fixed width (<= 8 bytes, bounded by MAX_ROWS) and allowed.
+    ("decimal", "entry_cost", lambda rows: pa.array([Decimal(f"{v:.4f}") for v in rows["entry_cost"]], pa.decimal128(12, 4))),
+]
+
+
+@pytest.mark.parametrize("name, values", [(c[1], c[2]) for c in OUTSIDE_ALLOWLIST], ids=[c[0] for c in OUTSIDE_ALLOWLIST])
+def test_column_types_outside_the_allowlist_refuse_before_any_decode(tmp_path, monkeypatch, name, values):
+    _f_run(tmp_path)
+    _own_inner(tmp_path, name, values(_diag_rows("inner")))  # correctly receipted
+    monkeypatch.setattr(pq.ParquetFile, "read", _no_decode_at_all)
     _refused(tmp_path, "report_input_changed")
 
 

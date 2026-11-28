@@ -39,10 +39,11 @@ def _is_text(t):
     return any(f(t) for f in (pa.types.is_string, pa.types.is_large_string, pa.types.is_binary, pa.types.is_large_binary))
 
 
+def _allowed(t):
+    return _is_text(t.value_type) if pa.types.is_dictionary(t) else _is_text(t) or any(f(t) for f in (pa.types.is_integer, pa.types.is_floating, pa.types.is_boolean, pa.types.is_timestamp, pa.types.is_date))
+
 def _expanded(column):
     """Bytes a dictionary column expands to: each index's value size, summed over the chunks (a null index counts 0)."""
-    if not _is_text(column.type.value_type):
-        raise Refusal(CONFLICT, "a dictionary column of a report input has non-text values", {"reason": "report_input_changed"})
     return sum(pc.sum(pc.take(pc.binary_length(c.dictionary), c.indices)).as_py() or 0 for c in column.chunks)
 
 
@@ -69,9 +70,8 @@ def _stage(out, stage, inner, budget):
         missing = [c for c in REQUIRED if c not in pf.schema_arrow.names]
         if missing:
             raise Refusal(CONFLICT, f"report input {stage}/{name} lacks required columns {missing}", {"reason": "diag_columns_missing", "columns": missing})
-        nested = [c for c in REQUIRED if pa.types.is_nested(pf.schema_arrow.field(c).type)]  # a nested leaf path would count zero bytes in the budget
-        if nested:
-            raise Refusal(CONFLICT, f"report input {stage}/{name} has nested required columns {nested}", {"reason": "report_input_changed"})
+        typed = [c for c in REQUIRED if not _allowed(pf.schema_arrow.field(c).type)]  # allowlist: text, scalars of <= 8 bytes (MAX_ROWS bounds them), dictionaries of text
+        if typed: raise Refusal(CONFLICT, f"report input {stage}/{name} has required columns of other types {typed}", {"reason": "report_input_changed"})
         md = pf.metadata  # decoded size of the REQUIRED columns (flat schema: path_in_schema is the column name), and the rows
         if any(not set(md.row_group(i).column(j).encodings) <= ENCODINGS for i in range(md.num_row_groups) for j in range(md.num_columns)
                if md.row_group(i).column(j).path_in_schema in REQUIRED):  # checked before any read: other encodings expand while decoding
