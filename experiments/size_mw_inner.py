@@ -1,18 +1,19 @@
 """EXP-191 S1a part 2a: the M0 inner stage at k = 1 under model A. Manual-only: no production entrypoint calls it.
 Refusals in order: prereg, bounded, sources, M0 only, the F run (before any quote read), the prepared population, the reloaded M0 table;
 nothing is written before the population check. The summary is written last (the commit). No resume or skip logic (a later slice)."""
-import hashlib
-import io
 import os
 import sys
 import time
 from pathlib import Path
 
 import pandas as pd
+import pyarrow
+import pyarrow.parquet as pq
 
 from engine.calendar import UNSCHEDULED_CLOSURES, projected_trading_days
 from engine.pnl_sim import DRAWS
 from engine.v2.foundation import content_hash
+from engine.v2.models import frozen_state_io
 from engine.v2.ops.errors import fail
 from experiments import size_mw_prepare as prepare, size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_straddle as straddle, size_width_driver as driver, size_width_f_report_inputs as report_inputs, size_width_f_select as select, size_width_f_store as store, size_width_sweep as sweep_mod
 from experiments.size_pnl_pool import build_pool
@@ -39,17 +40,19 @@ def pool_inputs(table, labels, plan_frame, period):
 
 def _refuse(reason, message): return Refusal(_CONFLICT, message, {"reason": reason})
 
-def _population(out, receipt):
-    """The prepared population bound to this run: its fill model, its parquet's sha256 and every source file's sha256."""
+def _population(out, receipt, max_rows):
+    """The prepared population bound to this run: its fill model, its parquet's sha256 and every source file's sha256. The parquet is decoded only after these bind, and its footer bounds the decode."""
     if not ((out / "receipts" / "population.json").is_file() and (out / "population.parquet").is_file()): raise _refuse("population_missing", "run the prepare stage first")
     try:
-        if (out / "population.parquet").stat().st_size > decisions.MAX_DECISIONS_BYTES: raise _refuse("population_changed", "population.parquet is larger than MAX_DECISIONS_BYTES")
         pop = receipts.load_receipt(out / "receipts" / "population.json")
-        data = (out / "population.parquet").read_bytes()
-        ok = pop["fill_model"] == receipt["fill_model"] and hashlib.sha256(data).hexdigest() == pop["population_sha256"] and all((HERE / name).is_file() and decisions._file_sha256(HERE / name) == sha for name, sha in pop["sources"].items())
-        parsed = pd.read_parquet(io.BytesIO(data))
-    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError) as exc: raise _refuse("population_changed", str(exc)) from exc
-    if not ok: raise _refuse("population_changed", "population.json does not bind this population or its sources")
+        found = frozen_state_io.read_hashed(out / "population.parquet", decisions.MAX_DECISIONS_BYTES, "population.parquet is larger than MAX_DECISIONS_BYTES")
+        ok = found is not None and found[0] == "sha256:" + pop["population_sha256"] and pop["fill_model"] == receipt["fill_model"] and all((HERE / name).is_file() and decisions._file_sha256(HERE / name) == sha for name, sha in pop["sources"].items())
+        if not ok: raise _refuse("population_changed", "population.json does not bind this population or its sources")
+        meta = pq.read_metadata(found[1])
+        if meta.schema.names != ["event_id", "event_date", "f_M0", "pred_crush"] or meta.num_rows > max_rows or sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups)) > decisions.MAX_DECISIONS_BYTES: raise _refuse("population_changed", "population.parquet must have the four prepared columns, at most the plan's rows, and at most MAX_DECISIONS_BYTES decoded")
+        found[1].seek(0)
+        parsed = pd.read_parquet(found[1])
+    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError, pyarrow.ArrowException) as exc: raise _refuse("population_changed", str(exc)) from exc
     return pop, parsed
 
 def _write_month(mdir, period, events, fresh, declined, labels):
@@ -71,7 +74,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     f = select.open_run(receipt["fill_model"], f_inputs, src.plan_frame, src.snapshot_id)  # refuses before any quote read
     if f is None: raise _refuse("fill_model_missing", "the spec selects no fill model; M0 is priced under model A")
     out = Path(out_dir)
-    pop, stored = _population(out, receipt)
+    pop, stored = _population(out, receipt, len(src.plan_frame))
     loaded = driver._load(src, "inner", None, receipt)
     if loaded["inputs_hash"] != pop["inputs"]["inputs_hash"]: raise _refuse("population_changed", "the M0 inputs differ from the prepared population's")
     ids, cut = set(src.plan_frame["event_id"].astype(str)), pd.Timestamp(base.OUTER[0])

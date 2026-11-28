@@ -5,6 +5,7 @@ Expected values are hand-written or computed in this file from the quotes and th
 test_size_width_a_run); nothing here calls the code under test to make an oracle."""
 import hashlib
 import json
+import os
 
 import pandas as pd
 import pytest
@@ -227,6 +228,69 @@ def test_an_oversized_population_parquet_refuses_population_changed_before_it_is
     calls = []
     exc = _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, calls=calls))
     assert "MAX_DECISIONS_BYTES" in str(exc)  # the size check fired, not a later hash or parse
+    assert not (out / "models").exists() and calls == []
+
+
+def _rebind_population(out, parquet):
+    """Point population.json at ``parquet``'s bytes: a self-consistent receipt, with the sources and fill model kept."""
+    path = out / "receipts" / "population.json"
+    body = {k: v for k, v in receipts.load_receipt(path).items() if k != "content_hash"}
+    body["population_sha256"] = _sha(parquet)
+    path.unlink()  # write_receipt replays an existing receipt read-only, so the old file must go first
+    receipts.write_receipt(path, body)
+
+
+def test_a_population_parquet_replaced_by_a_symlink_refuses_population_changed(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    copy = tmp_path / "copy.parquet"
+    copy.write_bytes((out / "population.parquet").read_bytes())  # byte-identical to the prepared file
+    (out / "population.parquet").unlink()
+    (out / "population.parquet").symlink_to(copy)
+    calls = []
+    _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, calls=calls))
+    assert not (out / "models").exists() and calls == []
+
+
+def test_a_population_parquet_replaced_by_a_fifo_is_refused_as_missing_without_hanging(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    (out / "population.parquet").unlink()
+    os.mkfifo(out / "population.parquet")  # an open for read would block; is_file() refuses it first
+    calls = []
+    _refused("population_missing", lambda: _inner(src, out, frames, pins, receipt, calls=calls))
+    assert not (out / "models").exists() and calls == []
+
+
+def test_a_parquet_that_does_not_match_its_sha_is_never_parsed(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    other = tmp_path / "other.parquet"
+    pd.DataFrame({"event_id": ["E1"], "event_date": pd.Timestamp("2024-02-06"), "f_M0": 6.0, "pred_crush": -12.0}).to_parquet(other)
+    (out / "population.parquet").write_bytes(other.read_bytes())  # a different, valid parquet
+
+    def no_footer_read(*args, **kwargs):
+        raise AssertionError("the parquet was parsed before its sha256 was bound")
+    monkeypatch.setattr(inner.pq, "read_metadata", no_footer_read)
+    calls = []
+    _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, calls=calls))
+    assert not (out / "models").exists() and calls == []
+
+
+def test_a_parquet_with_more_rows_than_the_plan_is_refused_before_it_is_decoded(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    more = tmp_path / "more.parquet"
+    pd.DataFrame({"event_id": [f"X{i}" for i in range(len(PLAN) + 1)], "event_date": pd.Timestamp("2024-02-06"), "f_M0": 6.0, "pred_crush": -12.0}).to_parquet(more)
+    (out / "population.parquet").write_bytes(more.read_bytes())
+    _rebind_population(out, more)  # population.json is self-consistent with the longer file
+
+    def no_decode(*args, **kwargs):
+        raise AssertionError("the table was decoded")
+    monkeypatch.setattr(inner.pd, "read_parquet", no_decode)
+    calls = []
+    exc = _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, calls=calls))
+    assert "rows" in str(exc)
     assert not (out / "models").exists() and calls == []
 
 

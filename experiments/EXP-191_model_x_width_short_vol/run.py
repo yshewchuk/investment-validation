@@ -3,6 +3,7 @@
 import argparse
 import contextlib
 import json
+import logging
 import os
 import re
 import runpy
@@ -33,6 +34,7 @@ def main(argv=None) -> int:
     parser.add_argument("--f-quotes", default=None, help="inner only: MODULE:FUNC returning (quote reader, snapshot id)")
     parser.add_argument("--fill-variant", default=None, help="inner only: the model A variant (needs --f-pins)")
     args = parser.parse_args(argv)
+    logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")  # F load and pricing progress to stderr (the default stream)
     try:
         with contextlib.redirect_stdout(sys.stderr):  # library prints go to stderr; stdout is one JSON document
             receipt = size_mw_prereg.require_preregistration()  # refuses first, with or without --no-ledger
