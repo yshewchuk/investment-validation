@@ -13,6 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from engine.v2.ops.errors import OpsError
 from experiments import lib, size_mw_prepare as prepare, size_mw_prereg as guard
 from experiments import size_pnl_driver as base, size_pnl_readers as readers
 from experiments.size_pnl_shortvol import Refusal
@@ -171,6 +172,29 @@ def test_a_late_failure_leaves_no_population_receipt_and_no_tmp(tmp_path, monkey
     assert (out / "receipts" / "population.json").exists()
     body = json.loads((out / "receipts" / "population.json").read_text(encoding="utf-8"))
     assert body["population_sha256"] == _sha(out / "population.parquet")
+
+
+BAD_RECEIPTS = [
+    pytest.param(None, id="none"),
+    pytest.param({}, id="empty"),
+    pytest.param({k: v for k, v in RECEIPT.items() if k != "fill_model"}, id="no_fill_model"),
+    pytest.param({k: v for k, v in RECEIPT.items() if k != "spec_hash"}, id="no_spec_hash"),
+    pytest.param({**RECEIPT, "fill_model": None}, id="fill_model_none"),
+]
+
+
+@pytest.mark.parametrize("bad", BAD_RECEIPTS)
+def test_a_bad_guard_receipt_refuses_before_any_load_or_write(tmp_path, monkeypatch, bad):
+    def must_not_load(*args, **kwargs):
+        raise AssertionError("the loaders must not run on a bad receipt")
+    monkeypatch.setattr(prepare.driver, "_load", must_not_load)
+    monkeypatch.setattr(readers, "model_tables", must_not_load)
+    out = tmp_path / "out"
+    with pytest.raises(OpsError) as caught:
+        prepare.run(sources(), out, bad)
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.details["reason"] == "stage_receipt_invalid"
+    assert not out.exists()
 
 
 # ---- run.py gates -----------------------------------------------------------------

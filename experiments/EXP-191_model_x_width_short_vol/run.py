@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
-"""EXP-191 runner, slice S1a: the pre-registration guard, then the prepare stage (inner, outer and report come later)."""
+"""EXP-191 runner, slice S1a, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare stage."""
 import argparse
 import contextlib
 import json
-import logging
 import os
 import re
 import runpy
@@ -30,7 +29,6 @@ def main(argv=None) -> int:
     parser.add_argument("--sources-config", default=None, help="JSON config read by the --sources factory")
     parser.add_argument("--no-ledger", action="store_true", required=True, help="required: every run uses --no-ledger")
     args = parser.parse_args(argv)
-    logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")
     try:
         with contextlib.redirect_stdout(sys.stderr):  # library prints go to stderr; stdout is one JSON document
             receipt = size_mw_prereg.require_preregistration()  # refuses first, with or without --no-ledger
