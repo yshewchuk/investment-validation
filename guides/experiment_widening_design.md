@@ -18,14 +18,15 @@ Speed comes only from ordering. **Not allowed:** raised memory caps, parallel he
 
 **Early, before this design merges:**
 
-- **E1, smoothed-vol re-import** (model A's fill inputs): `tools/orats_smoothed_vol.py` at a recorded commit, from raw ORATS bodies into a **new** `orats_smoothed_vol_v5`, with a new, empty work dir. It does not read the research store. It has no year option and reads every cached `hist/strikes` and `hist/cores` body; no fetch runs beside it. A nonzero exit pins nothing. v4 took 88 min (2.9 GB sampled tree peak, 6.5 GB cap) and already holds quotes for 2017-2026 and rates for 2007-2026. v5 must show both, with non-null required fields, for every month of 2016-2025, else E1 fails, nothing is pinned and the user is told (the chain does not read it). 2016 quotes are **unverified** until then. v4 stays.
-- **E2, new private root:** `copy_root` (catalog backup and snapshot closure), then create, pin, head and refs at generation 106, with matching manifest hashes. It never writes into `v2mid2/root`. Past: 6 min for 252,792 objects, about 2 min each for create and head (0.9 GB); now larger, unmeasured. v14's root is 88 GB; 471 GB was free. An object over a reader's cap (256 MiB in EXP-188's, 512 MiB in EXP-190's Y0) needs W9 before that reader runs.
+- **E1, smoothed-vol re-import** (model A's fill inputs): `tools/orats_smoothed_vol.py` at a recorded commit, from raw ORATS bodies into a **new** `orats_smoothed_vol_v5`, with a new, empty work dir. It does not read the research store. It has no year option and reads every cached `hist/strikes` and `hist/cores` body; no fetch runs beside it. A nonzero exit pins nothing. v4 took 88 min (2.9 GB sampled tree peak, 6.5 GB cap) and already holds quotes for 2017-2026 and rates for 2007-2026. v5 must show both, with non-null required fields, for every month of 2016-2025, else E1 fails, nothing is pinned and the user is told (the chain does not read it). v5 started 2026-11-28 23:10Z (`/root/rebuild-logs/widen/reimport_v5.sh`); its raw cache includes 2016 quotes from that day's pull, still to be confirmed in the output. Its manifest sha lands in `reimport_v5.manifest.sha256`. v4 stays.
+- **E2, new private root:** `copy_root` (catalog backup and snapshot closure), then create, pin, head and refs at generation 106, with matching manifest hashes. It never writes into `v2mid2/root`. The root is `super_size/v2wide3/root`. Generation 106's closure is 534 objects, 3.2 GB, plus a 10.1 GB catalog (v14's source: 252,792 objects), so E2 also checks every table v14's source held is present. `copy_root_v3.sh` is drafted; the set-up still needs `glue.py`, `params.json` with a new scope such as `frozen-v2wide3` (head refuses an existing one), the holdout-patch helper, a worktree and the event list below. The largest chain object is 467 MiB (W9).
 
 **After merge, one chain:** a single script, steps back to back with no gaps, each under `bounded_run --heavy --max-rss-gb 6.5`. It stops at the first failure. Rerunning it skips `.done` steps and restarts **at the failed step** with unchanged inputs and caps. Exception: for a once-only step (bounds, history, panel, crush targets, register, seal) left `.started` without `.done`, the rerun aborts; the marker is removed only after diagnosis proves nothing was written, else a fresh root or id is needed. Past peaks are sampled process-tree maxima, mostly from full-size runs.
 
 | Chain step, in order | Past time | Past peak |
 | --- | --- | --- |
 | manifest, bounds refresh | 3,703 s | 1.4 GB (mid-size only) |
+| plan, choose (`event_ids.txt`, history limits) | unmeasured | unmeasured |
 | limits, history | 5.0 h | 2.0 GB |
 | panel, training from 2010 | 9.5-10.8 h | 3.2 GB |
 | crush targets (required: labels join on event id, ticker, date, session) | 32 min | 2.0 GB (own report) |
@@ -33,6 +34,8 @@ Speed comes only from ordering. **Not allowed:** raised memory caps, parallel he
 | preflight, register, verify, seal | 1.4 h; 5, 2, 6 min | 3.3, 3.9, 0.8, 4.2 GB |
 
 About 20 hours. All past peaks fit 6.5 GB. The legacy import skipped the optional native computed-moves capture: bounds reports the latest labelled session and stops if 2025 is incomplete.
+
+**`event_ids.txt`** is re-derived, never copied from v14 or hand-edited, by v14's `plan` rule on the **bounds child snapshot**, so it is a chain step: (1) the platform's `load_population` at holdout month 2026-10, which excludes holdouts; (2) events dated from 2010-01-01 to before 2026-01-01, less the tickers the manifest step dropped; (3) the ids `eligible_history.plan_targets` retains (grouped ticker embargo policy, lead 1, history from 2007-02-01). It records universe, retained-by-year and drop reasons, refuses any unaccounted event, and `choose` promotes the result once. The list covers training years too; 2016-2025 is its scored part. E2's create, pin, head and refs must not depend on it; if the drafted helper does, that is fixed before E2, not by reusing v14's list.
 
 **What the early runs pin, and what binds it:**
 
@@ -140,7 +143,7 @@ Refusals are acceptance criteria for **planned** code. W0a and W0b are new manua
 | W6 | EXP-190 B3 pre-selection in binding, B3, run: `selection_absent` only when declared | W5 |
 | W7 | EXP-190 periods in calibration, arm tables, stage A; thresholds from spec; empty period `not_testable` | W6 |
 | W8 | EXP-191 `size_mw_*` windows, with its owner; unbuilt slices should take periods now | W3a |
-| W9 | Object cap, only if E2 finds one too small; above the new cap `RESOURCE_LIMIT_EXCEEDED` | E2 |
+| W9 | Check every chain or regime read cap against 467 MiB, raising any too small: 256 MiB in `size_pnl_tables` and `size_width_f_chains` (too small for that object), Y0's 512 MiB, and `_REGIME_MAX_OBJECT_BYTES` (64 MiB, `features/panel_row_inputs`). `size_pnl_tables`, `size_width_f_chains`, Y0 and `panel_row_inputs` are outside the panel closure; its own `magnitude_panel_daily` takes the cap as an argument and is not edited. These are decode caps, not process memory caps; above them `RESOURCE_LIMIT_EXCEEDED` | E2; before step 2 |
 | P1-P4 | Spec and design PRs: new EXP-190 id, EXP-189 A3, EXP-188, EXP-191 | own code; chain, W0a, W0b |
 
 No slice gates the chain. W0a, W0b, W1 and W5 start in parallel. Draft P1-P4 early, since spec files need CodeRabbit. Step 2 needs W2, W5 and W6. W1, W2 and W5 add `experiments/ARCHITECTURE.md` contract lines, word-neutral if it is at its ceiling.
