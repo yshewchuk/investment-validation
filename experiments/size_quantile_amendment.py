@@ -7,7 +7,6 @@ from pathlib import Path
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError, fail
 from engine.v2.research.progress import stage
-from experiments import lib
 from experiments.size_pnl_prereg import _read_bounded
 from experiments.size_quantile_arm_tables import MIN_SCORED_SHARE, PERIODS, accuracy_rule, calibration_rule
 from experiments.size_quantile_arm_verdict import conditional_rule, stage_a_verdict
@@ -29,6 +28,19 @@ def _entry(spec):
     except MALFORMED:
         pass
     raise _refuse("amendment_missing", "spec has no single A1 entry with its floor and pins")
+
+
+def _amending_hash(spec, digest):
+    pins = [a for a in spec["amendments"] if a.get("id") == "A1b"]
+    if not pins:
+        return digest
+    try:
+        (pin,) = [a["stage_b_opening"]["pass_receipt"]["amendment_spec_hash"] for a in pins]
+    except MALFORMED:
+        pin = None
+    if not isinstance(pin, str):
+        raise _refuse("amendment_missing", "the A1b entry does not pin a str amendment_spec_hash")
+    return pin
 
 
 def _load(path, schema, pinned, unbound):
@@ -79,10 +91,9 @@ def _amend(arm, stored):
 def run(out_dir, *, spec_path=SPEC_PATH) -> dict:
     try:
         with stage("quantile amendment"):
-            spec, _ = load_spec(spec_path)
+            spec, digest = load_spec(spec_path)
             entry = _entry(spec)
-            # the cut after A1 keeps later amendments out of this file's name and content
-            digest = lib.spec_hash({**spec, "amendments": spec["amendments"][:spec["amendments"].index(entry) + 1]})
+            digest = _amending_hash(spec, digest)
             pins, out = entry["applies_to"], Path(out_dir)
             run_inputs = _load(out / "run_inputs.json", "size_quantile_run_inputs.v2", pins["run_inputs_hash"],
                                "amended_run_inputs_unbound")

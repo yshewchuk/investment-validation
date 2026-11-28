@@ -254,11 +254,38 @@ def test_replay_returns_the_same_document_and_tampering_refuses(tmp_path):
 def test_a_later_amendment_leaves_the_re_read_unchanged(tmp_path):
     out, spec = _case(tmp_path)
     first = amendment.run(out, spec_path=spec)
+    pinned = first["inputs"]["amendment_spec_hash"]
     stored = {p.name: p.read_bytes() for p in out.glob("stage_a_report_amendment1_*.json")}
     assert len(stored) == 1
-    _edit_spec(spec, lambda d: d["amendments"].append({"id": "A9"}))
+    (name,) = stored
+
+    def later(d):
+        d["amendments"].append({"id": "A1b", "stage_b_opening": {"pass_receipt": {"amendment_spec_hash": pinned}}})
+        d.setdefault("stage_b", {})["note"] = "a later edit to a non-amendment field"
+
+    _edit_spec(spec, later)
+    assert prereg.load_spec(spec)[1] != pinned
     assert amendment.run(out, spec_path=spec) == first
-    assert {p.name: p.read_bytes() for p in out.glob("stage_a_report_amendment1_*.json")} == stored
+    assert {p.name: p.read_bytes() for p in out.glob("stage_a_report_amendment1_*.json")} == {name: stored[name]}
+
+
+def test_committed_spec_pins_the_amending_hash_to_a1b():
+    spec, digest = prereg.load_spec()
+    pin = "d67c35665cbe9a6579a55ff4d2d91b31247daf45bb2ac01c414b7aa20459ec41"
+    assert amendment._amending_hash(spec, digest) == pin
+    assert digest != pin
+
+
+@pytest.mark.parametrize("entry", [
+    {"id": "A1b"},
+    {"id": "A1b", "stage_b_opening": {}},
+    {"id": "A1b", "stage_b_opening": {"pass_receipt": ["x"]}},
+    {"id": "A1b", "stage_b_opening": {"pass_receipt": {"amendment_spec_hash": None}}},
+], ids=["no_opening", "no_receipt", "receipt_not_a_mapping", "hash_not_a_str"])
+def test_a1b_without_a_str_amendment_hash_refuses(tmp_path, entry):
+    out, spec = _case(tmp_path)
+    _edit_spec(spec, lambda d: d["amendments"].append(copy.deepcopy(entry)))
+    _refused(out, spec, "amendment_missing")
 
 
 def test_main_prints_one_json_object_and_returns_zero(tmp_path, monkeypatch, capsys):

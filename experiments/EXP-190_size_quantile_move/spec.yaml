@@ -280,7 +280,7 @@ amendments:
       supersedes: "A1.unchanged's statement that whether an amended pass opens Stage B is not decided"
       pass_receipt:
         meaning: "wherever stage_b, design section 6 or stage_a.verdict asks for a bound Stage A pass, it is the amended report pinned here, bound by content hash together with the two stored files it re-read. It stays valid evidence under A1's spec hash; a later spec change does not require the re-read to run again. Anything else (absent, unreadable, a different content hash, a status other than passed) refuses stage_a_not_passed"
-        regeneration: "the re-read's amending spec hash is the hash of the spec cut after the A1 entry, so a later amendment changes neither its file name nor its content: a re-run on the same stored inputs replays the pinned bytes"
+        regeneration: "once this entry exists, the re-read stamps this pass_receipt's amendment_spec_hash as its amending spec hash and in its file name (what A1 calls the spec hash), instead of the current spec's hash, so no later spec edit changes either: with the same code and stored inputs a re-run replays the pinned bytes. An edit to A1's own rules would change the report's content, which then fails this entry's content hash"
         amended_report_content_hash: "sha256:26bab08c911a16fa7ab51f4e6fb482b2ee96870eea3fb60fc353034f77440d49"
         amendment_spec_hash: "d67c35665cbe9a6579a55ff4d2d91b31247daf45bb2ac01c414b7aa20459ec41"
         original_report_content_hash: "sha256:30dabc2ad6bbb68c7193319073808600821ce75b089e93a7699dade1d123734d"
