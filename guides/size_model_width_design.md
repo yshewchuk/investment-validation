@@ -45,7 +45,8 @@ A constant `r` rescales widths much as a global `k` does (bounds and grid aside)
 
 ### 2.2 EXP-190 median, `Q_raw` (user; added post-hoc, 2026-11-28)
 
-- **Source:** the registered full run's `fit_2023.json`, `fit_2024.json`, `fit_2025.json` (`size_quantile_fit.v1`, status `ok`), in the directory the `--sources-config` key `exp190_fits_dir` names. The spec pins each file's `content_hash`: the hash recomputed from the loaded document without that field must equal both the field and the pin. Nothing is refitted.
+- **Source:** the registered full run's `fit_2023.json`, `fit_2024.json`, `fit_2025.json` (`size_quantile_fit.v1`, status `ok`), in the directory the `--sources-config` key `exp190_fits_dir` names. The spec pins each file's `content_hash`. Nothing is refitted.
+- **Load:** files in year order, each only through `size_pnl_prereg._read_bounded` with `size_quantile_walk.MAX_RECEIPT_BYTES` (64 MiB): non-blocking, regular file only, refused if larger. Per file, in order: key or file absent, `model_inputs_missing`; not regular, oversize, unreadable, unparsable, wrong schema or status, or the hash recomputed without `content_hash` differs from that field, `fit_receipt_unreadable`; a self-consistent hash differing from the pin, `fit_receipt_changed`. Each names `Q_raw` and the file.
 - **Forecast:** the receipt's `configuration` `[a, b]` names the `raw` key `axb`; take the event's row there (found by `event_id` in `event_ids`), sort its seven outputs, floor at 0, read the position of 0.5 in `levels` (EXP-190's `Q_raw` rule). Reading the unsorted 0.5 column is wrong. Calibrated `Q` is not used.
 - **Use:** `f` enters like any arm's: widths; own pool (window unchanged), `err_move = y - f` with the paired crush error; own T1. **Nothing is drawn from the quantiles.**
 - **Coverage:** `Q_raw` does not enter E's intersection. Each E event needs exactly one finite value across the three files; otherwise `prepare`, after finding E non-empty (an empty E refuses `empty_population` first), refuses `model_inputs_missing`, naming `Q_raw` and bad counts by year. E is never narrowed.
@@ -91,7 +92,7 @@ Candidates are (model, width rule): 30; excluding reference R = (M0, P), 29. A c
 
 Items 1-4 are EXP-189's rules, from `size_width_success.success_table` per model against R.
 
-**Order among passers (user, Q6):** by model `M0, BC, M3, E-log, N-log`, then `Q_raw` (proposed, **open: Q10**) (smallest board change first; swaps in EXP-188's roster order, not by P&L), then width `P, A, D, B, E` (fewest fitted factors first). No passer: **no change**.
+**Order among passers:** by model `M0, BC, M3, E-log, N-log` (user, Q6, the five original arms), then `Q_raw` (proposed, **open: Q10**) (smallest board change first; swaps in EXP-188's roster order, not by P&L), then width `P, A, D, B, E` (fewest fitted factors first). No passer: **no change**.
 
 **Limits, printed in the report:** no multiplicity correction over 29 candidates (24 before `Q_raw`); 2023H2 and 2024 are in-sample for A, B and D; 2025 selects the recommendation, biasing its return upward.
 
@@ -105,7 +106,7 @@ Items 1-4 are EXP-189's rules, from `size_width_success.success_table` per model
 
 | | Rule |
 | --- | --- |
-| R1 `prepare` | guard, incl. `fill_model_missing`; bounded run; `--expected`; sealed-run binding; arms resolved (`model_unresolved`) and bound (`model_inputs_missing`, naming an excluded, partial or failed arm, or one without 2025 forecasts; or `Q_raw` when its key, a file, its schema, status or a hash fails 2.2); reader refusals; `empty_population`; `Q_raw` coverage (`model_inputs_missing`). One missing arm refuses the run, publishing no population receipt. |
+| R1 `prepare` | guard, incl. `fill_model_missing`; bounded run; `--expected`; sealed-run binding; arms resolved (`model_unresolved`) and bound (`model_inputs_missing`, naming an excluded, partial or failed arm, or one without 2025 forecasts; `Q_raw` fit files refuse as in 2.2 Load); reader refusals; `empty_population`; `Q_raw` coverage (`model_inputs_missing`). One missing arm refuses the run, publishing no population receipt. |
 | R1 `inner`, `outer` | guard; bounded run; `model_unknown`; fill and F input refusals before any quote read; `population_missing`; `population_changed`; `model_stage_partial`; `reference_missing` (M0 first); for `outer`, every model's inner (`inner_incomplete`), then its tunings (`tuning_receipt_missing`, `tuning_receipt_changed`); then `population_mismatch` |
 | R1 `report` | guard; `model_stage_missing`; one population, spec hash, fill model and variant (`population_changed`) |
 | R2 | quarter chunks; over `bounded_run --max-rss-gb 8` `RESOURCE_LIMIT_EXCEEDED`; a late failure writes no summary, `REPORT.md` or `proposed_rule.json`. Frozen month files stay, unbound and never reported |
@@ -140,9 +141,9 @@ The spec is `status: planned`, `preregistered_at` unset. Order: merge run-path c
 
 ## 9. Questions (user decisions, 2026-11-28)
 
-**Settled:** Q1-Q4 and Q6-Q8 are the rules in sections 2-5 (Q7, `spread050`, now covers six arms; Q8: 2025 above 0). Q5: diagnostics inputs are the `scored/`, `labels/` and model A raw rows; S1a first confirms them with `pn189dx`. Q9: add `Q_raw` q50 (2.2).
+**Settled:** Q1-Q4 and Q6-Q8 are the rules in sections 2-5 (Q6 orders only the five original arms, `Q_raw`'s slot is Q10; Q7, `spread050`, now covers six arms; Q8: 2025 above 0). Q5: diagnostics inputs are the `scored/`, `labels/` and model A raw rows; S1a first confirms them with `pn189dx`. Q9: add `Q_raw` q50 (2.2).
 
-**Open, Q10 (blocks S5, S6a and registration): `Q_raw`'s place in Q6's model order.** (a) Last, proposed and in the spec, not a user decision: it needs a new model class, outside EXP-188's roster, so likely the largest board change; it is recommended only if no other model passes. (b) Directly after `BC`: prefers it to the stored point models, but no stated rule supports that.
+**Open, Q10 (blocks S6a and registration): `Q_raw`'s place in Q6's model order.** (a) Last, proposed and in the spec, not a user decision: it needs a new model class, outside EXP-188's roster, so likely the largest board change; it is recommended only if no other model passes. (b) Directly after `BC`: prefers it to the stored point models, but no stated rule supports that.
 
 ## 10. Slice plan
 
@@ -150,14 +151,14 @@ Lines: estimated code / test lines / doc words. Code target about 150, limit abo
 
 | Slice | Path added; failure semantics | Lines | After |
 | --- | --- | --- | --- |
-| S1a | Guard with model A selection, `run.py`, `prepare`, inner and one-table report for M0 at P. R1: guard, bounded, expected, inputs, `empty_population`. R2: no late-failure report. R4: population, rows, sources. R6: pools use `C`; a test excludes a label dated `C`. | ~150 / ~180 / 40 | design PR |
+| S1a | Guard with model A selection, `run.py`, `prepare`, inner and one-table report for M0 at P. R1: guard, bounded, expected, inputs, `empty_population`. R2: no late-failure report. R4: population, rows, sources. R6: pools use `C`; a test excludes a label dated `C`. Owns E's date bound (section 3): a test keeps events dated 2023-01-01 and 2025-12-31 and excludes 2022-12-31 and 2026-01-01. | ~150 / ~180 / 40 | design PR |
 | S1b | Add outer. R1: `population_missing`, `population_changed`, `inner_incomplete`. R2: no summary. R6: month freeze. | ~110 / ~130 / 20 | S1a |
 | S2 | Other original arms, common E, coverage, per-model stages and resume, pools, T1. R1: `model_unresolved`, `model_inputs_missing`, `model_unknown`, `reference_missing`, `population_mismatch`, `model_stage_partial`. R4, R5: arm bindings. | ~150 / ~180 / 30 | S1b |
-| S2b | Load pinned fit files, bind `Q_raw` (2.2). R1: binding, then coverage after `empty_population`. R2: no population receipt on refusal. R4, R5: loaded hashes, `model_id`. R3, R6: no randomness or refit. Tests use hand-sorted medians. | ~100 / ~130 / 20 | S2 |
+| S2b | Load pinned fit files, bind `Q_raw` (2.2). R1: 2.2 Load refusals, then coverage after `empty_population`. R2: no population receipt on refusal. R4, R5: loaded hashes, `model_id`. R3, R6: no randomness or refit. Tests use hand-sorted medians; cover each Load refusal, FIFO and oversize included. | ~100 / ~130 / 20 | S2 |
 | S3 | 10 widths, A, B, D, E, receipts. R1: tuning refusals. R2: no partial tuning summary. R4: all rows. R6: frozen before outer. | ~150 / ~160 / 30 | S2 |
 | S4 | BC ratio module and monthly wiring. R1: label refusals; short n falls back. R3, R4: deterministic, hashed rows. R6: availability before `C`. | ~149 / ~170 / 30 | S2 |
-| S5 | Pure pass bar (tests 2025 at or below 0 failing) and order. R1: malformed input `ValueError`; missing values fail the candidate. R2, R4: no I/O. | ~100 / ~150 / 20 | Q10; parallel |
-| S6a | Pass table, recommendation, labels, `proposed_rule.json`. R1: report row. R2: write nothing on refusal. R4: bound receipts only. | ~130 / ~140 / 30 | S2b, S3-S5 |
+| S5 | Pure pass bar (tests 2025 at or below 0 failing) and order. R1: malformed input `ValueError`; missing values fail the candidate. R2, R4: no I/O. | ~100 / ~150 / 20 | parallel (five original arms) |
+| S6a | First adds `Q_raw` to S5's order at Q10's slot (tested). Pass table, recommendation, labels, `proposed_rule.json`. R1: report row. R2: write nothing on refusal. R4: bound receipts only. | ~130 / ~140 / 30 | Q10, S2b, S3-S5 |
 | S6b | Per-model tables and diagnostics. R1, R2, R4: as S6a; diagnostics `not_available`, never refuse. | ~140 / ~140 / 30 | S6a, `pn189dx` merged |
 | S7 | Runbook: smoke, run, `spread050`, resume, logs to check. No code; `preregistered_at` is a separate spec PR. | 0 / 0 / ~600 | S3, S4 |
 

@@ -21,6 +21,8 @@ exp190_q_raw:  # design section 2.2; bound by content hash, no refit, calibrated
   fits_dir_config_key: "exp190_fits_dir"  # --sources-config key supplied by the run
   receipt_schema: "size_quantile_fit.v1"
   receipt_status: "ok"
+  load: "year order; design section 2.2 Load: size_pnl_prereg._read_bounded with size_quantile_walk.MAX_RECEIPT_BYTES (64 MiB), regular file only"
+  refusals: {key_or_file_absent: "model_inputs_missing", unreadable_oversize_not_regular_schema_status_or_self_hash: "fit_receipt_unreadable", self_consistent_but_not_the_pin: "fit_receipt_changed"}
   fit_content_hashes:
     "fit_2023.json": "sha256:bfcdddc694633ba5b72d3ca8dd439e2e3deb2fb3c6085e1db354576f80e83acd"
     "fit_2024.json": "sha256:6a015f96db7189692a2435c66860a6eb81c21acc6179739ed9670cb978207d26"
@@ -109,4 +111,4 @@ recommendation:
 
 diagnostics: "per model, from the shared EXP-189 report code; never block a run"
 ledger: "--no-ledger on every stage; the supervisor appends the PLANNED row; every stage refuses without that row"
-user_decisions_2026_11_28: "Design section 9: Q1-Q9 settled (values above; absolute bar also requires 2025 above 0; Q9 adds Q_raw). Q10, Q_raw's place in model_order, is open and is settled before preregistered_at is set"
+user_decisions_2026_11_28: "Design section 9: Q1-Q9 settled (values above; absolute bar also requires 2025 above 0; Q6 orders the five original arms only; Q9 adds Q_raw). Q10, Q_raw's place in model_order, is open and is settled before preregistered_at is set"
