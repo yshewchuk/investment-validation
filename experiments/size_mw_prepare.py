@@ -15,19 +15,14 @@ from experiments import size_width_f_report_inputs as report_inputs
 HERE = Path(__file__).resolve().parent
 
 
-def _check_out_dir(out_dir):
-    """Refuse unless the nearest existing entry of ``out_dir/receipts`` is a directory (a symlink to one is fine); creates nothing."""
-    probe = Path(out_dir) / "receipts"
-    while not os.path.lexists(probe): probe = probe.parent
-    if not probe.is_dir(): raise fail("INVALID_EXPERIMENT_SPEC", "--out-dir must be a directory or a new path under one", details={"reason": "out_dir_invalid"})
-
-
 def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
     """Load the outer-stage M0 inputs, publish the population, then receipt it; returns a JSON-safe summary."""
     receipt = prereg()
     if os.environ.get("BOUNDED_RUN_NESTED") != "1": raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     base.check_sources(src)
-    _check_out_dir(out_dir)
+    probe = Path(out_dir) / "receipts"  # refuse a bad --out-dir before loading; creates nothing (a symlink to a directory is fine)
+    while not os.path.lexists(probe): probe = probe.parent
+    if not probe.is_dir(): raise fail("INVALID_EXPERIMENT_SPEC", "--out-dir must be a directory or a new path under one", details={"reason": "out_dir_invalid"})
     started = time.monotonic()
     print(f"[size_mw] stage=prepare start rss={base._rss_mb():.0f}MB", file=sys.stderr)
     loaded = driver._load(src, "outer", None, receipt)
