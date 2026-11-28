@@ -78,7 +78,20 @@ def test_passing_cell_passes_and_is_recommended():
     assert row["passed"] is True
     assert row["fails"] == []
     assert row["positive"] == {"2023H2": True, "2024": True, "2025": True}
+    assert row["positive_ok"] is True
     assert mw.recommend(table) == ("M0", "A")
+
+
+@pytest.mark.parametrize("early", [{"2023H2": None, "2024": None},
+                                   {"2023H2": float("nan"), "2024": float("nan")},
+                                   {}],
+                         ids=["none", "nan", "absent"])
+def test_missing_early_breakevens_do_not_raise(early):
+    # only the 2025 breakeven is read by the rule; the 2023H2/2024 entries are validated but may be missing
+    be = {m: {w: {"2025": 0.25, **early} for w in WIDTHS} for m in MODELS}
+    row = mw.pass_table(_results({("M0", "A"): _passing()}), be, {})[("M0", "A")]
+    assert row["passed"] is True
+    assert row["fails"] == []
 
 
 @pytest.mark.parametrize("ret_2025", [0.0, -0.01])
@@ -87,6 +100,7 @@ def test_non_positive_2025_fails_even_though_it_beats_reference(ret_2025):
     table = mw.pass_table(_results({("M0", "A"): _cell((0.20, 0.20, ret_2025), 0.02)}), _breakevens(), {})
     row = table[("M0", "A")]
     assert row["passed"] is False
+    assert row["positive_ok"] is False
     assert row["fails"] == ["not_positive_2025"]
     assert mw.recommend(table) is None
 
@@ -96,6 +110,7 @@ def test_one_negative_early_period_above_reference_passes():
     over = {("M0", "P"): _cell((-0.5, -0.5, -0.05), 0.01), ("M0", "A"): _cell((-0.1, 0.20, 0.05), 0.02)}
     row = mw.pass_table(_results(over), _breakevens(), {})[("M0", "A")]
     assert row["passed"] is True
+    assert row["positive_ok"] is True
     assert row["fails"] == []
 
 
@@ -104,6 +119,7 @@ def test_two_negative_early_periods_fail_positive_periods():
     over = {("M0", "P"): _cell((-0.5, -0.5, -0.05), 0.01), ("M0", "A"): _cell((-0.1, -0.1, 0.05), 0.02)}
     row = mw.pass_table(_results(over), _breakevens(), {})[("M0", "A")]
     assert row["passed"] is False
+    assert row["positive_ok"] is False
     assert row["fails"] == ["positive_periods"]
 
 
@@ -149,6 +165,7 @@ def test_tie_with_reference_in_one_period_fails():
     row = mw.pass_table(_results({("M0", "A"): _cell((0.20, 0.10, 0.05), 0.02)}), _breakevens(), {})[("M0", "A")]
     assert row["fails"] == ["not_beat_2024"]
     assert row["passed"] is False
+    assert row["positive_ok"] is True
 
 
 def test_breakeven_exactly_at_margin_passes():
@@ -191,6 +208,29 @@ def test_structure_guard_allows_two_lost_in_2025(lost, passed):
     for n in STRUCTS[:lost]:
         cell["2025"]["structures"][n]["total_return"] = 0.0   # below the reference's 0.01
     row = mw.pass_table(_results({("M0", "A"): cell}), _breakevens(), {})[("M0", "A")]
+    assert row["passed"] is passed
+    assert row["fails"] == ([] if passed else ["guard"])
+
+
+def _miss_structure(cell, i):
+    """Make STRUCTS[i] missing in 2025: total_return None (i=0), entry removed (i=1), or total_return NaN (i=2)."""
+    structs = cell["2025"]["structures"]
+    if i == 0:
+        structs[STRUCTS[0]]["total_return"] = None
+    elif i == 1:
+        del structs[STRUCTS[1]]
+    else:
+        structs[STRUCTS[2]]["total_return"] = float("nan")
+
+
+@pytest.mark.parametrize("n, passed", [(2, True), (3, False)])
+def test_missing_2025_structures_count_as_lost(n, passed):
+    # EXP-189 rule: a missing 2025 structure return counts as a loss
+    cell = _passing()
+    for i in range(n):
+        _miss_structure(cell, i)
+    row = mw.pass_table(_results({("M0", "A"): cell}), _breakevens(), {})[("M0", "A")]
+    assert row["lost_structures"] == n
     assert row["passed"] is passed
     assert row["fails"] == ([] if passed else ["guard"])
 
@@ -303,6 +343,9 @@ BAD_INPUTS = [
     ("unknown breakevens model", _edit(lambda b: b.update(Q={}), "breakevens")),
     ("unknown breakevens width", _edit(lambda b: b["M0"].update(C={"2025": 0.25}), "breakevens")),
     ("breakeven 2025 '0.2'", _edit(lambda b: b["BC"]["A"].update({"2025": "0.2"}), "breakevens")),
+    ("breakeven 2024 'bad'", _edit(lambda b: b["BC"]["A"].update({"2024": "bad"}), "breakevens")),
+    ("breakeven 2023H2 []", _edit(lambda b: b["BC"]["A"].update({"2023H2": []}), "breakevens")),
+    ("breakeven 2023H2 True", _edit(lambda b: b["BC"]["A"].update({"2023H2": True}), "breakevens")),
     ("unknown e_summaries model", _edit(lambda e: e.update(Q={}), "e_summaries")),
     ("e_summaries entry 3", _edit(lambda e: e.update(M0=3), "e_summaries")),
     ("same_k 'False'", _edit(lambda e: e.update(M0={"TWIN-P": {"same_k": "False"}}), "e_summaries")),

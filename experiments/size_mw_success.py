@@ -81,7 +81,8 @@ def _check_inputs(results, breakevens, e_summaries):
         for w, by_period in by_width.items():
             if by_period is not None:
                 bpath = f"breakevens[{m!r}][{w!r}]"
-                _number(_dict(by_period, bpath).get("2025"), f"{bpath}['2025']")
+                for p in sws.PERIODS:
+                    _number(_dict(by_period, bpath).get(p), f"{bpath}[{p!r}]")
     _keys(_dict(e_summaries, "e_summaries"), MODEL_ORDER, "e_summaries")
     for m, summary in e_summaries.items():
         if summary is None:
