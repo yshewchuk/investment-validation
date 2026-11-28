@@ -332,3 +332,40 @@ amendments:
     earlier_slice_names: "SB slice names in earlier fields are superseded by design section 11: SB9b's stage_b_amendment_pending refusal is slice K1; SB9a's requirement that mid and harsh accounts pass their own entry cost and exit value is slice W2"
     implementation: "none in this entry; no merged code runs Stage B. Slices: design section 11"
     planned_rows: "Three EXP-190 PLANNED rows: the original, A1's, then this entry's spec hash, appended by the supervisor after merge"
+  - id: "A1c"
+    title: "Amendment A1c (2026-11-28): the user's answers to the four questions of design section 12; completes the F6 Stage B amendment. Design slice A0. This entry is the amendment's design text, with guides/size_quantile_move_design.md section 12."
+    post_hoc: true
+    post_hoc_note: "POST-HOC: written after EXP-189's results and after EXP-190 Stage A's original and amended results were seen. No Stage B result exists. No earlier entry or original field is edited or deleted; where this entry supersedes one, read this entry."
+    decided_by:
+      user: "2026-11-28: the four answers"
+      owner: "judgement: the key below, which commit is the merged EXP-189 Amendment 2 version, and how each answer maps onto earlier fields"
+    f6_complete: true
+    f6_complete_rule: "the key design section 11 R1 names. stage_b_amendment_pending lifts only when exactly one amendments entry has f6_complete equal to the YAML boolean true and that entry's answers has all of residual_pools, exp189_version, spread050 and fill_gate; anything else refuses. It lifts only that refusal: the pre-registration guard and the pass receipt still apply. Supersedes A1b.f6_fill.status, and the SB9b name in stage_b.f6_amendment.gate (slice K1). No merged code reads the key yet"
+    answers:
+      residual_pools:  # question 1
+        answer: "a"
+        apply_donor_eligibility: true
+        pools: ["P0", "W", "LW", "D", "WD", "LWD", "E", "EQ", "B0 for ST0"]
+        rule: "baselines.donor_eligibility (design section 5), applied to every Stage B pool listed: a donor counts only if its label's available_as_of_date is on or before the target's lead-1 decision date (data dates, never computed_at) and it is still strictly earlier by event date. Filter before the pool is formed, so bucket edges, the MIN_POOL fallback and sampled rows use eligible donors only; QuantilePool wraps the filtered pool. A pool then too small is a refused draw: the row is undetermined, counted (stage_b.failure_semantics.R1_rows). A target without that date refuses EXPERIMENT_IDENTITY_CONFLICT; no report. In Stage B's own code only: experiments/size_pnl_pool.py, engine/pnl_sim.py, EXP-188/189 files and the pinned modules do not change"
+        consequence: "P0 and E differ from the native replay and from EXP-189's; the size of the effect is not measured"
+        supersedes: "stage_b.f6_amendment.open_until_then.residual_pools; the open note in stage_b.arms.P0; for E and EQ, donor eligibility is added to the pinned version's pool rule"
+      exp189_version:  # question 2
+        answer: "a"
+        pinned_commit: "2143b3f545b397bce715c7f0611bfe4748efd116"
+        commit_choice: "latest commit on main touching the modules below when this entry was written (#3162, report diagnostics that add a stored exp_pnl_sim column); EXP-189's spec is unchanged since its A2 merged (#3128)"
+        spec_hash: "f237f2c449834f7b0d9c5708547f4a8ee2bd1dd588c57563c16e9e6335e9022b"
+        amendments: ["A1", "A2"]
+        design: "guides/size_width_tuning_design.md with Amendment 1, and the A2 entry of EXP-189's spec.yaml (Amendment 2's design text)"
+        modules: ["every experiments/size_width_*.py", "experiments/fair_value_apply.py", "experiments/fair_value_constants.py", "experiments/size_pnl_shortvol.py"]
+        modules_at: "pinned_commit"
+        supersedes: "stage_b.exp189's pinned_commit, design, amendments, spec_hash and modules, and A1b.f6_fill.exp189_pin. Its k_grid and arm_e rules stay, scored under model A (A1b.f6_fill.changes) with the residual_pools answer. A version that does not bind refuses EXPERIMENT_IDENTITY_CONFLICT, reason exp189_unbound, before any E score"
+      spread050:  # question 3
+        answer: "keep"
+        rule: "A1b.f6_fill.spread050 stands unchanged: the spread050 run is required only if the primary run gives a deciding pass; otherwise it is optional and, if not run, reported as not run"
+      fill_gate:  # question 4
+        answer: "yes"
+        model_a_satisfies_gate: true
+        constants_id: "22e1bc6823ee05ffd3b08130c39f9b48a9c22364e0e256d7482bb4ecb19d67fb"
+        rule: "model A, as pinned in A1b.f6_fill.model, satisfies stage_b.f6_amendment.gate's 'F recalibrated from real fills'; no separate recalibration of F. With A1b's fill part and these answers the F6 Stage B amendment is complete"
+    implementation: "none in this entry: spec and docs only, 0 production lines; no merged code runs Stage B"
+    planned_rows: "Four EXP-190 PLANNED rows: the original, A1's, A1b's, then this entry's spec hash, appended by the supervisor after merge. Until then the guard refuses"

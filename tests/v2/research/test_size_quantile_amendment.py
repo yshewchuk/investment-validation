@@ -307,7 +307,7 @@ def test_main_refusal_returns_one_with_the_reason_on_stderr(tmp_path, monkeypatc
 
 def test_committed_spec_keeps_a1_pinned_to_the_bound_run():
     spec, _ = prereg.load_spec()
-    assert [a["id"] for a in spec["amendments"]] == ["A1", "A1b"]
+    assert [a["id"] for a in spec["amendments"]] == ["A1", "A1b", "A1c"]
     entry = spec["amendments"][0]
     assert entry["id"] == "A1"
     assert entry["scored_share_floor"]["min_scored_share"] == 0.80
@@ -370,6 +370,38 @@ def test_a1b_states_the_decision_and_refusals():
     positions = [order.find(s) for s in ("pre-registration guard", "stage_b_amendment_pending", "stage_a_not_passed")]
     assert all(p >= 0 for p in positions)
     assert positions == sorted(set(positions))
+    assert lib.spec_hash({**spec, "amendments": spec["amendments"][:2]}) == "1b1aef59a24fae5685a71961407e74d22d9e12fa8a2c36787e5319c15112274f"
+
+
+def test_a1c_marks_f6_complete_and_records_the_four_answers():
+    spec, _ = prereg.load_spec()
+    assert [a["id"] for a in spec["amendments"] if a.get("f6_complete") is True] == ["A1c"]
+    entry = spec["amendments"][2]
+    assert entry["post_hoc"] is True
+    answers = entry["answers"]
+    assert set(answers) == {"residual_pools", "exp189_version", "spread050", "fill_gate"}
+    assert [answers[k]["answer"] for k in ("residual_pools", "exp189_version", "spread050", "fill_gate")] == [
+        "a", "a", "keep", "yes"]
+    assert answers["residual_pools"]["apply_donor_eligibility"] is True
+    assert answers["residual_pools"]["pools"] == ["P0", "W", "LW", "D", "WD", "LWD", "E", "EQ", "B0 for ST0"]
+    assert "only if the primary run gives a deciding pass" in answers["spread050"]["rule"]
+    assert answers["fill_gate"]["model_a_satisfies_gate"] is True
+    assert answers["fill_gate"]["constants_id"] == spec["amendments"][1]["f6_fill"]["model"]["constants_id"]
+
+
+def test_a1c_repins_arm_e_to_exp189_amendment_2():
+    pin = prereg.load_spec()[0]["amendments"][2]["answers"]["exp189_version"]
+    assert pin["pinned_commit"] == "2143b3f545b397bce715c7f0611bfe4748efd116"
+    assert pin["spec_hash"] == "f237f2c449834f7b0d9c5708547f4a8ee2bd1dd588c57563c16e9e6335e9022b"
+    assert pin["amendments"] == ["A1", "A2"]
+    assert pin["modules"] == [
+        "every experiments/size_width_*.py", "experiments/fair_value_apply.py",
+        "experiments/fair_value_constants.py", "experiments/size_pnl_shortvol.py"]
+    root = prereg.SPEC_PATH.parents[2]
+    exp189 = yaml.safe_load(read_bounded_state(root / "experiments/EXP-189_short_vol_width_tuning/spec.yaml",
+                                               1 << 20).decode("utf-8"))
+    assert lib.spec_hash({**exp189, "amendments": exp189["amendments"][:2]}) == pin["spec_hash"]
+    assert [a["id"] for a in exp189["amendments"][:2]] == pin["amendments"]
 
 
 def _period(arm, p):
