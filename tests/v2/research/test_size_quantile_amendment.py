@@ -387,6 +387,19 @@ def test_a1c_marks_f6_complete_and_records_the_four_answers():
     assert "only if the primary run gives a deciding pass" in answers["spread050"]["rule"]
     assert answers["fill_gate"]["model_a_satisfies_gate"] is True
     assert answers["fill_gate"]["constants_id"] == spec["amendments"][1]["f6_fill"]["model"]["constants_id"]
+    rule = entry["f6_complete_rule"]
+    for phrase in ("exactly one amendments entry", "YAML boolean true",
+                   "residual_pools, exp189_version, spread050 and fill_gate", "anything else refuses",
+                   "the pre-registration guard and the pass receipt still apply"):
+        assert phrase in rule
+    donor = answers["residual_pools"]["rule"]
+    for phrase in ("available_as_of_date is on or before the target's lead-1 decision date", "never computed_at",
+                   "strictly earlier by event date", "Filter before the pool is formed",
+                   "the row is undetermined, counted", "refuses EXPERIMENT_IDENTITY_CONFLICT"):
+        assert phrase in donor
+    assert "otherwise it is optional and, if not run, reported as not run" in answers["spread050"]["rule"]
+    assert lib.spec_hash({**spec, "amendments": spec["amendments"][:3]}) == (
+        "74d58de1a28f56888469595f18f8daadaeae9b0514fa5015640656e0ba4d228c")
 
 
 def test_a1c_repins_arm_e_to_exp189_amendment_2():
