@@ -16,6 +16,7 @@ import pytest
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
 from experiments import size_mw_prepare as prepare, size_mw_qraw as qraw, size_pnl_sources as sources_mod, size_pnl_driver as base
+from experiments import size_mw_arms as arms
 from experiments import size_pnl_receipts as receipts
 from experiments import size_quantile_walk as walk
 from tests.v2.research.test_size_mw_inner import _inner, _prepare, _refused, _world
@@ -366,7 +367,7 @@ def test_the_inner_stage_of_q_raw_scores_its_own_forecasts(tmp_path, monkeypatch
     mdir = out / "models" / "Q_raw"
     scored = pd.read_parquet(mdir / "scored" / "2024-02.parquet")
     assert "f_Q_raw" in scored.columns and "f_M0" not in scored.columns and not scored.empty
-    assert set(scored["event_id"].astype(str)) <= {"E1", "E2"}
+    assert set(scored["event_id"].astype(str)) == {"E1", "E2"}  # the hand-written set of the 2024-02 events
     assert [QRAW[str(e)] for e in scored["event_id"]] == list(scored["f_Q_raw"])  # the stand-in forecasts, E1 4.0 and E2 4.5
     assert (scored["f_Q_raw"] != 6.0).all()  # M0 forecasts 6.0 for both: Q_raw is not M0
     body = receipts.load_receipt(mdir / "receipts" / "inner_summary.json")
@@ -383,7 +384,8 @@ def test_the_outer_stage_of_q_raw_pools_its_own_forecasts(tmp_path, monkeypatch,
     rows, _printed = pools[before]
     assert {str(e): float(v) for e, v in rows["pred_move"].items()} == {"E1": 4.0, "E2": 4.5}  # the 2025-02 pool: E1 and E2, Q_raw's forecasts
     scored = pd.read_parquet(out / "models" / "Q_raw" / "scored" / "2025-02.parquet")
-    assert not scored.empty and all(QRAW[str(e)] == v for e, v in zip(scored["event_id"], scored["f_Q_raw"]))
+    assert set(scored["event_id"].astype(str)) == {"E3", "E4"}  # the hand-written set of the 2025-02 events (the simulated and labelled ids)
+    assert [QRAW[str(e)] for e in scored["event_id"]] == list(scored["f_Q_raw"])  # the stand-in forecasts, E3 5.0 and E4 6.25
 
 
 def test_a_q_raw_binding_that_differs_from_the_receipt_pins_refuses_population_changed(tmp_path, monkeypatch, m0, stubbed):
@@ -393,6 +395,27 @@ def test_a_q_raw_binding_that_differs_from_the_receipt_pins_refuses_population_c
     exc = _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="Q_raw"))
     assert exc.code == CONFLICT and "Q_raw inputs differ" in str(exc)
     assert not (out / "models" / "Q_raw").exists()
+
+
+# ---- the binding comparison alone, in stage_table (the model id is checked separately) ----------
+
+BINDING = {"model": "Q_raw", "fit_content_hashes": QPINS}
+OTHER_BINDING = {"model": "Q_raw", "fit_content_hashes": {name: "sha256:" + "9" * 64 for name in QPINS}}
+MODEL_ID = content_hash({"arm": "Q_raw", "rule": "EXP-191 design 2.2", "fit_content_hashes": QPINS})
+
+
+@pytest.mark.parametrize("stage", ["inner", "outer"])
+def test_a_q_raw_binding_alone_that_differs_refuses_population_changed(stage, real_qraw):
+    pop = {"arms": {"Q_raw": {"model_id": MODEL_ID, "bindings": {stage: OTHER_BINDING}}}}  # the model id matches the receipt's pins
+    exc = _refused("population_changed", lambda: arms.stage_table(None, stage, pop, "Q_raw", None, None, _receipt(QPINS)))
+    assert exc.code == CONFLICT
+
+
+@pytest.mark.parametrize("stage", ["inner", "outer"])
+def test_a_q_raw_model_id_alone_that_differs_refuses_population_changed(stage, real_qraw):
+    pop = {"arms": {"Q_raw": {"model_id": "sha256:" + "0" * 64, "bindings": {stage: BINDING}}}}  # the binding matches the receipt's pins
+    exc = _refused("population_changed", lambda: arms.stage_table(None, stage, pop, "Q_raw", None, None, _receipt(QPINS)))
+    assert exc.code == CONFLICT
 
 
 def test_an_outer_stage_needs_the_q_raw_inner_too(tmp_path, monkeypatch, m0, stubbed):

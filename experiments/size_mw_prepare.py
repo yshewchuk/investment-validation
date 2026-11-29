@@ -26,7 +26,7 @@ def source_hashes() -> dict:
 
 
 def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration, fits_dir=None) -> dict:
-    """Load the outer-stage M0 inputs and the Q_raw fit files (fits_dir), publish the population (the common event set of the stored arms: M0, M3, E-log, N-log; f_Q_raw on it), then receipt it (Q_raw's arm binds the loaded file hashes); returns a JSON-safe summary. A refusal writes nothing."""
+    """Load the outer-stage M0 inputs and the Q_raw fit files (fits_dir), publish the population (the common event set of the stored arms: M0, M3, E-log, N-log; f_Q_raw on it), then receipt it (Q_raw's arm binds the loaded file hashes); returns a JSON-safe summary. Refusals before publishing write nothing; a refusal or failure while publishing the receipt (e.g. report_input_changed, population_changed) can leave an unbound parquet."""
     receipt = prereg(); year = arms.outer_window(receipt)
     if os.environ.get("BOUNDED_RUN_NESTED") != "1": raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     base.check_sources(src)
