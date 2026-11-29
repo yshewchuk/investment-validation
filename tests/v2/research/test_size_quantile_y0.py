@@ -412,21 +412,30 @@ class _SizedChainRecorder(Recorder):
 
 
 @pytest.mark.parametrize("byte_size, admitted", [
-    pytest.param(268435457, True, id="2_pow_28_plus_1"),
-    pytest.param(362807296, True, id="346_mib"),
-    pytest.param(536870912, True, id="2_pow_29"),
-    pytest.param(536870913, False, id="2_pow_29_plus_1"),
+    pytest.param(489390967, True, id="measured_file_bytes"),
+    pytest.param(544431677, True, id="measured_uncompressed_bytes"),
+    pytest.param(805306368, True, id="768_mib"),
+    pytest.param(805306369, False, id="768_mib_plus_1"),
 ])
-def test_default_chain_cap_admits_the_real_2026_chain_object_and_refuses_past_512_mib(byte_size, admitted):
+def test_default_chain_cap_admits_the_real_2026_chain_object_and_refuses_past_768_mib(byte_size, admitted):
     rec = _SizedChainRecorder(byte_size)
     if admitted:
         out = _run(rec)
         assert out["y0"] == "2021"
     else:
-        with pytest.raises(DataError) as exc:
+        with pytest.raises(OpsError) as exc:
             _run(rec)
-        assert exc.value.code == "RESULT_LIMIT_EXCEEDED"
+        assert _refusal(exc) == ("RESOURCE_LIMIT_EXCEEDED", "decode_cap_exceeded")
+        assert exc.value.problem.details["max_object_bytes"] == 805306368
     assert rec.calendar_calls == [(REPO, "snap", 268435456)]
+
+
+def test_the_chain_stage_prints_its_partitions_and_both_caps(capsys):
+    _run(Recorder())
+    err = capsys.readouterr().err
+    # Hand-derived from ROWS: every year 2019-2025 has an event with a window (no XX-session event is alone in its year),
+    # so each year is a chain partition; the caps are the defaults.
+    assert "[quantile y0] chain partitions=2019,2020,2021,2022,2023,2024,2025 chain_cap=805306368 scan_cap=268435456" in err
 
 
 def test_default_caps_keep_the_calendar_and_label_scan_limits():

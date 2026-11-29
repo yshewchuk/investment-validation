@@ -14,13 +14,12 @@ from engine.v2.research._pricing import AMC, BMO, trading_calendar_from_snapshot
 from engine.v2.research._scan import read_table
 from engine.v2.research.event_history import MAX_OUTCOME_OBJECT_BYTES
 from engine.v2.research.progress import Progress, decision, stage
-from experiments.size_pnl_sources import MAX_OBJECT_BYTES
+from experiments.size_pnl_sources import CHAIN_MAX_OBJECT_BYTES, MAX_OBJECT_BYTES, chain_decode_cap
 from experiments.size_pnl_tables import windows
 from experiments.size_quantile_folds import annual_folds
 from experiments.size_quantile_sources import _MALFORMED, _refuse, training_labels
 
 LAST_YEAR = 2025
-CHAIN_MAX_OBJECT_BYTES = 1 << 29  # the snapshot's option_chains '2026' partition is one 346 MiB object
 
 
 def _thresholds(spec):
@@ -80,10 +79,14 @@ def _report(sealed, share_min, floor, max_object_bytes, chain_max_object_bytes, 
     months = defaultdict(set)
     for key in (k for _, _, ks in scanned if ks for k in ks):
         months[(key[1].year, key[1].month)].add(key)
+    decision("quantile y0", f"chain partitions={','.join(sorted({str(y) for y, _ in months}))} "
+             f"chain_cap={chain_max_object_bytes} scan_cap={max_object_bytes}")
     present, progress = set(), Progress("quantile y0 chains", len(months))
     for ym in sorted(months):
-        present.update(chain_keys(sealed["repository"], sealed["snapshot"], sorted(months[ym]),
-                                  max_object_bytes=chain_max_object_bytes))
+        with chain_decode_cap(chain_max_object_bytes):
+            found = chain_keys(sealed["repository"], sealed["snapshot"], sorted(months[ym]),
+                               max_object_bytes=chain_max_object_bytes)
+        present.update(found)
         progress.tick()
     years = [str(y) for y in range(min((ev[2].year for ev in events), default=LAST_YEAR + 1), LAST_YEAR + 1)]
     counts = {y: {"events": 0, "no_window": 0, "with_chains": 0} for y in years}

@@ -10,6 +10,7 @@ import pandas as pd
 import pytest
 
 from engine.v2.data.errors import DataError
+from engine.v2.data.errors import fail as data_fail
 from engine.v2.data.repository import Repository
 from engine.v2.ops.errors import OpsError
 from engine.v2.research import _scan
@@ -119,7 +120,7 @@ def test_factory_reads_the_pinned_snapshot_in_manifest_order(tmp_path, capsys, c
     assert not frame["quote_repaired"].any() and (frame["chain_kind"] == "entry").all()
 
 
-@pytest.mark.parametrize("extra,cap", [(["--f-max-object-bytes", "123456789"], 123456789), ([], 1 << 28)],
+@pytest.mark.parametrize("extra,cap", [(["--f-max-object-bytes", "123456789"], 123456789), ([], 805306368)],
                          ids=["explicit", "default"])
 def test_scans_are_one_per_year_with_the_pushed_down_filter_and_the_cap(tmp_path, monkeypatch, committed, extra, cap):
     scans = []
@@ -153,7 +154,7 @@ def test_batch_filter_keeps_only_the_requested_triples(tmp_path, monkeypatch, co
     assert read(EXPIRIES).empty
     call = calls[0]
     assert call["table"] == "option_chains" and call["columns"] == fvi.QUOTE_COLUMNS
-    assert call["partition_keys"] == ["2023", "2024"] and call["max_object_bytes"] == 1 << 28
+    assert call["partition_keys"] == ["2023", "2024"] and call["max_object_bytes"] == 805306368
     batch = pd.DataFrame([
         {"ticker": "AAA", "obs_date": pd.Timestamp("2024-01-05"), "expiry": pd.Timestamp("2024-01-19"), "strike": 100.0},
         {"ticker": "BBB", "obs_date": pd.Timestamp("2023-03-01"), "expiry": pd.Timestamp("2023-03-17"), "strike": 105.0},
@@ -166,11 +167,41 @@ def test_batch_filter_keeps_only_the_requested_triples(tmp_path, monkeypatch, co
     assert call["batch_filter"](empty) is empty
 
 
-def test_a_one_byte_cap_refuses_the_scan(tmp_path, committed):
+def test_a_one_byte_cap_refuses_the_scan(tmp_path, committed, caplog):
+    caplog.set_level("INFO", logger="size_width_f_chains")
     read, _ = _factory(tmp_path, committed, "--f-max-object-bytes", "1")
-    with pytest.raises(DataError) as exc:
+    with pytest.raises(OpsError) as exc:
         read(EXPIRIES)
-    assert exc.value.code == "RESULT_LIMIT_EXCEEDED"
+    assert exc.value.problem.code == "RESOURCE_LIMIT_EXCEEDED"
+    assert exc.value.problem.details["reason"] == "decode_cap_exceeded"
+    assert exc.value.problem.details["max_object_bytes"] == 1
+    assert isinstance(exc.value.__cause__, DataError) and exc.value.__cause__.code == "RESULT_LIMIT_EXCEEDED"
+    starts = [r.getMessage() for r in caplog.records if r.name == "size_width_f_chains" and "expiries=" in r.getMessage()]
+    assert len(starts) == 1
+    assert "partitions=[2023, 2024]" in starts[0] and "cap=1 " in starts[0]
+
+
+@pytest.mark.parametrize("code, message, converted", [
+    ("RESULT_LIMIT_EXCEEDED", "parquet exceeds max_object_bytes when uncompressed", True),
+    ("RESULT_LIMIT_EXCEEDED", "scan result exceeds max_result_rows", False),
+    ("CONTRACT_MISMATCH", "x max_object_bytes", False),
+], ids=["decode_cap", "row_bound", "other_code"])
+def test_only_the_decode_cap_refusal_is_converted(tmp_path, monkeypatch, committed, code, message, converted):
+    err = data_fail(code, message)
+
+    def refuse(*args, **kwargs):
+        raise err
+
+    monkeypatch.setattr(_scan, "read_table", refuse)
+    read, _ = _factory(tmp_path, committed)
+    if converted:
+        with pytest.raises(OpsError) as exc:
+            read(EXPIRIES)
+        assert exc.value.problem.code == "RESOURCE_LIMIT_EXCEEDED"
+    else:
+        with pytest.raises(DataError) as exc:
+            read(EXPIRIES)
+        assert exc.value is err
 
 
 @pytest.mark.parametrize("cap", [0, -1])
