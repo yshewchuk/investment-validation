@@ -2,7 +2,9 @@
 [--spec-path SPEC]`. Writes run_inputs.json (size_quantile_run_inputs.v2, which also binds the panel and snapshot ids)
 before any fit, then fits/ and stage_a_report.json; a smoke writes fits/ and smoke_record.json (size_quantile_smoke.v1:
 timing, no verdict, score or ledger row). Years run from Y0 through the last sealed year; until W7 the full run refuses
-unless that year is 2025. Manual-only."""
+unless that year is 2025. A spec declaring `selection_binding: pre_selection` runs on a sealed, unrun search and
+refuses seal_unavailable unless the driver seal is recorded: B3 is not_testable (selection_absent) and the selection
+record is never read. Manual-only."""
 import argparse
 import functools
 import hashlib
@@ -36,13 +38,14 @@ CAP_BYTES, SMOKE_SALT = 8 * 2**30, "exp190-smoke"
 
 
 @stage("quantile inputs")
-def load_inputs(cfg, conn, store):
+def load_inputs(cfg, conn, store, binding_mode=None):
     try:
         spec = experiment_spec_from_document(sources._read_json(cfg["spec"], "input_unreadable"))
         ref = from_document(ArtifactRef, sources._read_json(cfg["plan_ref"], "input_unreadable"))
     except (DocumentError, TypeError):
         raise fail("INVALID_EXPERIMENT_SPEC", "input unreadable", details={"reason": "input_unreadable"}) from None
-    sealed = load_sealed_panel(conn, store, spec, ref)
+    pre = binding_mode == size_pnl_inputs.PRE_SELECTION
+    sealed = load_sealed_panel(conn, store, spec, ref, require_seal=pre)
     repo, snap, cap = sealed["repository"], sealed["snapshot"], sources.MAX_OBJECT_BYTES
     if snap.snapshot_id != cfg["snapshot_id"]:
         raise sources._snapshot_mismatch()
@@ -56,7 +59,7 @@ def load_inputs(cfg, conn, store):
         return cached(tuple(columns), tuple(ids)).copy()
     production = read_production(fetch, admitted, expected_hash=cfg["production_hash"], table_hash=tables.table_hash)
     read = functools.partial(read_record, conn, store, sealed["plan"]["anchor"]["run_id"])
-    binding = bind_b3(sealed["plan"], read("selection"))
+    binding = bind_b3(sealed["plan"], None if pre else read("selection"), binding_mode=binding_mode)
     admit = size_pnl_inputs.population_admit(repo, snap, sealed["as_of_month"], max_object_bytes=cap)
     b3 = {**bind_series(sealed["plan"], read, binding, admit), "rule": binding["rule"],
           "m3_candidate_id": binding["m3_candidate_id"]}
@@ -87,10 +90,16 @@ def _run(sources_config, out_dir, tickers, **paths):
     spec, digest = load_spec(paths.get("spec_path", SPEC_PATH))
     if digest != guard["spec_hash"]:
         raise fail("EXPERIMENT_IDENTITY_CONFLICT", "spec changed", details={"reason": "spec_changed"})
+    mode = size_pnl_inputs.selection_binding(spec)
+    if mode:
+        decision("quantile B3",
+                 "mode=pre_selection reason=selection_absent (declared by the spec; selection is not read)")
+    else:
+        decision("quantile B3", "mode=selected reason=no_declaration")
     cfg = sources._config(sources_config)
     conn, store = sources._open(cfg)
     try:
-        inputs = load_inputs(cfg, conn, store)
+        inputs = load_inputs(cfg, conn, store, binding_mode=mode)
         y0 = y0_report(inputs["sealed"], spec)
         years = [str(y) for y in range(int(y0["y0"]), int(y0["sealed_years"][-1]) + 1)]
         # Stage A's periods end in 2025 until W7; refuse before any artifact

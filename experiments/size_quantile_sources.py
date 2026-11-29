@@ -15,6 +15,7 @@ from engine.v2.research.progress import stage
 from experiments import size_search_binding
 from experiments.derived_rows import with_derived
 from experiments.native_registration import read_native_registration
+from experiments.magnitude_search_records import read_record
 from experiments.size_pnl_inputs import LEAD
 from experiments.size_pnl_readers import admit_events
 from experiments.size_pnl_sources import (
@@ -39,7 +40,7 @@ def _panel_rows(repository, feature, context):
         raise _refuse("panel_mismatch", "the stored panel is not the sealed artifact") from None
 
 
-def _load(conn, store, spec, plan_ref, max_object_bytes):
+def _load(conn, store, spec, plan_ref, max_object_bytes, require_seal):
     registration = read_native_registration(conn, store, spec)
     document = registration.document
     if document["schema_version"] != size_search_binding.SCHEMA:
@@ -48,6 +49,8 @@ def _load(conn, store, spec, plan_ref, max_object_bytes):
     panel_id = _derived(derive_panel_id, plan)
     if content_hash(json.loads(registration.binding_json)["size_panel"]) != panel_id:
         raise _refuse("panel_binding_mismatch", "the compact panel binding is not the plan's panel")
+    if require_seal and read_record(conn, store, registration.run_id, "driver-seal") is None:
+        raise _refuse("seal_unavailable", "the driver seal is not recorded")
     dictionary = recipe("HMOSXLP")
     matches = [c for c in plan["candidates"] if c["feature_recipe"].get("subset") == "HMOSXLP"]
     if not matches or any(c["feature_recipe"]["dictionary_hash"] != dictionary["dictionary_hash"]
@@ -90,12 +93,13 @@ def _load(conn, store, spec, plan_ref, max_object_bytes):
             "panel_id": panel_id}
 
 
-def load_sealed_panel(conn, store, spec, plan_ref, *, max_object_bytes=MAX_OBJECT_BYTES):
+def load_sealed_panel(conn, store, spec, plan_ref, *, max_object_bytes=MAX_OBJECT_BYTES, require_seal=False):
     """Return the sealed panel for one plan: admitted events, lead-1 rows and the HMOSXLP binding, plus the
-    fold inputs `context`, `fold_events` and `evaluation_labels_before`."""
+    fold inputs `context`, `fold_events` and `evaluation_labels_before`. ``require_seal`` refuses unless the driver
+    seal is recorded (the pre-selection binding reads no selection record to prove the run)."""
     started = time.monotonic()
     try:
-        sealed = _load(conn, store, spec, plan_ref, max_object_bytes)
+        sealed = _load(conn, store, spec, plan_ref, max_object_bytes, require_seal)
     except _MALFORMED as exc:
         raise _refuse("sealed_malformed", f"a sealed panel document is malformed ({type(exc).__name__})") from None
     print(f"[quantile_sources] events={len(sealed['events'])} excluded={sealed['excluded_events']} "

@@ -77,7 +77,7 @@ def _env(monkeypatch, world, out, *, y0=None, regress=None, calls=None, avail=No
     monkeypatch.setattr(run_mod.sources, "_config", lambda _path: CFG)
     monkeypatch.setattr(run_mod.sources, "_open", lambda _cfg: (_Conn(), object()))
     monkeypatch.setattr(run_mod, "load_inputs",
-                        lambda _cfg, _conn, _store: _inputs(world, out, calls=calls, avail=avail))
+                        lambda _cfg, _conn, _store, binding_mode=None: _inputs(world, out, calls=calls, avail=avail))
     monkeypatch.setattr(run_mod, "y0_report", y0 or (lambda _sealed, _spec: dict(YEAR_Y0)))
 
 
@@ -131,7 +131,7 @@ def test_load_inputs_binds_b3_from_the_plan_and_the_selection_record(monkeypatch
     _patch_load(monkeypatch, [])
     seen = {}
 
-    def bind_b3(plan, selection):
+    def bind_b3(plan, selection, binding_mode=None):
         seen["bind_b3"] = (plan, selection)
         return B3_PLAN
 
@@ -414,7 +414,7 @@ def test_watchdog_breach_refuses_resource_limit_and_publishes_no_report(monkeypa
     world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out)
 
-    def busy(_cfg, _conn, _store):
+    def busy(_cfg, _conn, _store, binding_mode=None):
         end = time.monotonic() + 5
         while time.monotonic() < end:
             pass
