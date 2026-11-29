@@ -1,6 +1,6 @@
 """EXP-191 inner stage: an arm's stage under model A (M0, M3, E-log, N-log) at all 10 widths and arm E (S3). Manual-only: no production entrypoint calls it.
 Refusals in order: prereg, bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's inner), then population_mismatch in the loop.
-Nothing is written before the reference check. Per output month: scored rows (every width arm, E's k per event), labels, then the E choices. After the loop: A, B, D tuned and E summarised (tuning receipts), then the summary, written last (the commit). No resume or skip logic (a later slice)."""
+Nothing is written before the reference check. Per output month: the E choices (`e_choices/`) first, then scored rows (every width arm, E's k per event), then labels. After the loop: A, B, D tuned and E summarised (tuning receipts), then the summary, written last (the commit). No resume or skip logic (a later slice)."""
 import os
 import sys
 import time
@@ -94,7 +94,7 @@ def _write_labels(mdir, period, events, labels):
     return report_inputs._publish(mdir / "labels", str(period), labelled)
 
 def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregistration) -> dict:
-    """The arm's inner stage at k = 1: per output month a scored and a labels file under models/<arm>, then the stage summary (written last)."""
+    """The arm's inner stage at all ten widths and arm E: per output month a scored and a labels file under models/<arm>, then the stage summary (written last)."""
     receipt = prereg()
     if os.environ.get("BOUNDED_RUN_NESTED") != "1": raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     base.check_sources(src); check_model(model)

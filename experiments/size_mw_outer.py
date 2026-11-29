@@ -18,7 +18,7 @@ from experiments import size_width_f_select as select, size_width_f_store as sto
 from experiments.size_pnl_pool import build_pool
 
 def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregistration) -> dict:
-    """The arm's outer stage at k = 1: per 2025 month, freeze then score and label; then the stage summary (written last)."""
+    """The arm's outer stage at all ten widths and arm E: per 2025 month, freeze then score and label; then the stage summary (written last)."""
     receipt = prereg(); year = arms.outer_window(receipt)
     if os.environ.get("BOUNDED_RUN_NESTED") != "1": raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     base.check_sources(src); inner.check_model(model)

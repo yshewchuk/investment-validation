@@ -135,7 +135,7 @@ def test_no_tuning_receipt_or_summary_is_written_when_e_summary_fails(tmp_path, 
     _narrow(monkeypatch)
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="e_summary failed"):
         _inner(src, out, frames, pins, receipt)
     mdir = out / "models" / "M0"
     assert not (mdir / "receipts" / "inner_summary.json").exists()
@@ -152,7 +152,7 @@ def test_a_failed_tuning_write_leaves_no_inner_summary(tmp_path, monkeypatch, m0
     _narrow(monkeypatch)
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
-    with pytest.raises(RuntimeError):
+    with pytest.raises(RuntimeError, match="write failed"):
         _inner(src, out, frames, pins, receipt)
     assert not (out / "models" / "M0" / "receipts" / "inner_summary.json").exists()
 

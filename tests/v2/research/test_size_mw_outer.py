@@ -54,6 +54,7 @@ def _no_outer_writes(out):
     mdir = out / "models" / "M0"
     assert not (mdir / "months").exists() and not (mdir / "scored" / "2025-02.parquet").exists()
     assert not (mdir / "receipts" / "inputs_outer.json").exists() and not (mdir / "receipts" / "outer_summary.json").exists()
+    assert not (mdir / "e_choices" / "2025-02.parquet").exists() and not (mdir / "receipts" / "e_choices_outer.json").exists()
 
 
 # ---- the happy run --------------------------------------------------------------------
@@ -109,7 +110,7 @@ def test_the_happy_run_freezes_scores_and_labels_the_2025_month_and_binds_its_su
     frozen_taken = frozen_taken[(frozen_taken["status"] == "taken") & (frozen_taken["arm_or_rule"] == "1.0")]
     scored_taken = scored[(scored["status"] == "taken") & (scored["width_arm"] == "1.0")]
     assert set(zip(frozen_taken["event_id"].astype(str), frozen_taken["structure"])) == set(zip(scored_taken["event_id"].astype(str), scored_taken["structure"]))
-    assert set(pd.read_parquet(mdir / "months" / "2025-02.parquet")["arm_or_rule"]) <= {"1.0", "1.5", "E"}  # the frozen month holds every width arm of the narrow grid
+    assert set(pd.read_parquet(mdir / "months" / "2025-02.parquet")["arm_or_rule"]) == {"1.0", "1.5", "E"}  # the frozen month holds every width arm of the narrow grid
     before = (mdir / "receipts" / "outer_summary.json").read_bytes()
     _outer(src, out, frames, pins, receipt)  # an equal rerun succeeds and replays the same bytes
     assert (mdir / "receipts" / "outer_summary.json").read_bytes() == before

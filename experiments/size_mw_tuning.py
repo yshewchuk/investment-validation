@@ -57,7 +57,7 @@ def tune_inner(sweep, mdir, model, inputs_hash):
 
 def frozen(out, inners, model):
     """By_label of ``model``'s width factors. Every model's tuning receipts (``inners``: run_as model -> its inner summary) are loaded once and must hash to the content hash
-    their own inner summary binds, else tuning_receipt_changed. The inputs_hash is the same for every model, so only that bound hash tells a copied or re-made receipt apart."""
+    their own inner summary binds, else tuning_receipt_changed. The inputs_hash is the same for every model, so only that bound hash tells a copied or re-made receipt apart. ``receipts.load_receipt`` itself refuses tuning_receipt_missing and tuning_receipt_unreadable."""
     kept, count = {}, 0
     for m in inners:
         for arm in WIDTH_ARMS:
