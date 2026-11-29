@@ -8,13 +8,16 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from engine.fills import FillModel
 from experiments import size_mw_arms as arms, size_mw_inner as inner, size_mw_prepare as prepare, size_pnl_driver as base, size_pnl_receipts as receipts
+from experiments import size_pnl_shortvol as sv
 from tests.v2.research import test_size_mw_prepare as mp
 from tests.v2.research import test_size_width_f_run as f_run
-from tests.v2.research.test_size_mw_inner import _inner, _prepare, _refused, _world  # noqa: F401
+from tests.v2.research.test_size_mw_inner import _chunk_2024, _inner, _prepare, _refused, _world  # noqa: F401
 from tests.v2.research.test_size_mw_outer import _inner_done, _no_outer_writes, _outer, pools  # noqa: F401
 from tests.v2.research.test_size_mw_prepare import isolated  # noqa: F401
-from tests.v2.research.test_size_width_f_run import m0, stubbed  # noqa: F401
+from tests.v2.research.test_size_width_a_run import _a_oracle
+from tests.v2.research.test_size_width_f_run import _quote, m0, stubbed  # noqa: F401
 
 CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
 
@@ -170,6 +173,42 @@ def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts
     assert body["model"] == "M3" and body["model_id"] == "id-M3" and body["arms"] == ["M3"] and body["arm_binding"] == {"model": "M3"}
     inputs = receipts.load_receipt(mdir / "receipts" / "inputs_inner.json")
     assert inputs["model"] == "M3" and inputs["arm_binding"] == {"model": "M3"}
+
+
+def _m3_traded(chunk, pos, eid, structure):
+    """The traded legs (quantity > 0) of ``structure`` for event ``eid`` at M3's own forecast, 5.5: the strikes resolve at 5.5
+    (M0's 6.0, which ``_traded`` uses, is not used here). Strikes come from resolve_priced, as the test file's other helpers do."""
+    _priced, legs, reason = sv.resolve_priced(chunk, pos[eid], structure, 5.5, FillModel(0.5))
+    assert reason is None, reason
+    traded = [leg for leg in legs if leg["qty"] > 0]
+    assert all(chunk["right"][leg["idx"]] == 0 for leg in traded)  # every leg is a put, as the fixture's oracle assumes
+    return traded
+
+
+def test_the_m3_inner_taken_rows_match_an_independent_oracle_at_its_own_forecast(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=5.5))
+    _prepare(src, out, receipt)
+    _inner(src, out, frames, pins, receipt)  # M0 first
+    _inner(src, out, frames, pins, receipt, model="M3")
+    scored = pd.read_parquet(out / "models" / "M3" / "scored" / "2024-02.parquet")
+    taken = scored[scored["status"] == "taken"]
+    assert len(taken) >= 1
+    chunk, pos = _chunk_2024()
+    # Hand pin, TWIN-P on E1 at 5.5: width_moneyness = (5.5 / 100) / 1.5 = 0.0367 of spot 100, so up1 sits at 103.67 and snaps to the
+    # listed 104. The other six strikes are exact mirrors: up2 = 2 * 104 - 100 = 108, up4 = 2 * 108 - 100 = 116, dn1 = 96, dn2 = 92, dn4 = 84.
+    assert sorted(leg["strike"] for leg in _m3_traded(chunk, pos, "E1", "TWIN-P")) == [84.0, 92.0, 96.0, 100.0, 104.0, 108.0, 116.0]
+    for rec in taken.to_dict("records"):
+        traded = _m3_traded(chunk, pos, str(rec["event_id"]), rec["structure"])
+        legs = [(float(chunk["strike"][leg["idx"]]), leg["side"] == "buy", float(leg["qty"])) for leg in traded]
+        debit, proceeds = _a_oracle(traded, chunk, "primary")
+        assert rec["entry_cost"] == pytest.approx(debit, rel=1e-9, abs=1e-12)
+        assert rec["exit_value"] == pytest.approx(proceeds, rel=1e-9, abs=1e-12)
+        mid_debit = sum(q * (1.0 if buy else -1.0) * _quote(k)[0] for k, buy, q in legs)  # the mid mark is the same at entry and exit
+        assert rec["entry_cost_mid"] == pytest.approx(mid_debit, rel=1e-9, abs=1e-12)
+        assert rec["exit_value_mid"] == pytest.approx(mid_debit, rel=1e-9, abs=1e-12)
+        assert rec["entry_cost_harsh"] == pytest.approx(sum(q * (_quote(k)[2] if buy else -_quote(k)[1]) for k, buy, q in legs), rel=1e-9, abs=1e-12)  # pay the ask, receive the bid
+        assert rec["exit_value_harsh"] == pytest.approx(sum(q * (_quote(k)[1] if buy else -_quote(k)[2]) for k, buy, q in legs), rel=1e-9, abs=1e-12)  # the reverse at exit
 
 
 # ---- reference_missing: an arm before M0's stage writes nothing ----------------------------
