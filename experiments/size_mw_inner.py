@@ -109,10 +109,10 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     loaded = driver._load(src, "inner", None, receipt)
     if loaded["inputs_hash"] != pop["inputs"]["inputs_hash"]: raise _refuse("population_changed", "the M0 inputs differ from the prepared population's")
     ids = set(src.plan_frame["event_id"].astype(str)) & set(stored["event_id"].astype(str))  # the population E: every table, pool and comparison is on it
-    table, arm_binding = arms.stage_table(src, "inner", pop, model, loaded["table"], loaded["inputs"]["table"])
+    table, arm_binding = arms.stage_table(src, "inner", pop, model, loaded["table"])
     table = table[table.index.astype(str).isin(ids)]
     _check_forecasts(table, stored, model, pd.Timestamp(base.OUTER[0]))  # 2023-24 rows only: the 2025 forecasts are the outer stage's to bind
-    if model != "M0": _check_forecasts(loaded["table"][loaded["table"].index.astype(str).isin(ids)], stored, "M0", pd.Timestamp(base.OUTER[0]))  # M0's table still holds the common rows
+    if model != "M0": _check_forecasts(loaded["table"][loaded["table"].index.astype(str).isin(ids)], stored, "M0", pd.Timestamp(base.OUTER[0]))  # every common row is in the reloaded M0 table, so facts_all holds its complete facts (E is within M0's rows)
     bound = {"population_receipt": pop["content_hash"], "population_sha256": pop["population_sha256"], "fill_model": f.binding}
     inputs_hash = content_hash({**bound, "load": loaded["inputs_hash"]})
     arm_info = {"model_id": pop["arms"][model]["model_id"], "arms": pop["arms"][model]["names"], "arm_binding": arm_binding}

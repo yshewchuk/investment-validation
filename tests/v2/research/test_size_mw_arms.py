@@ -7,7 +7,7 @@ import dataclasses
 import numpy as np
 import pandas as pd
 
-from experiments import size_mw_inner as inner, size_mw_prepare as prepare, size_pnl_driver as base, size_pnl_receipts as receipts
+from experiments import size_mw_arms as arms, size_mw_inner as inner, size_mw_prepare as prepare, size_pnl_driver as base, size_pnl_receipts as receipts
 from tests.v2.research import test_size_mw_prepare as mp
 from tests.v2.research import test_size_width_f_run as f_run
 from tests.v2.research.test_size_mw_inner import _inner, _prepare, _refused, _world  # noqa: F401
@@ -224,12 +224,25 @@ def test_an_arm_table_that_moved_after_prepare_refuses_population_changed(tmp_pa
     assert not (out / "models" / "M3").exists()
 
 
-def _rebound_m3(real, binding):
-    """``real`` (base._prepare) with the id-M3 table's binding replaced by ``binding``; its rows and forecasts stay."""
+def _rebound(real, arm, binding):
+    """``real`` (base._prepare) with the table of ``arm``'s model (found by its role) given ``binding``; its rows and forecasts stay."""
     def rebound(src, stage, ids=None):
         roster, bound, production = real(src, stage, ids)
-        return roster, {**bound, "tables": {**bound["tables"], "id-M3": {**bound["tables"]["id-M3"], "binding": binding}}}, production
+        mid = next(m["model_id"] for m in roster["models"] if arm in m["roles"])
+        return roster, {**bound, "tables": {**bound["tables"], mid: {**bound["tables"][mid], "binding": binding}}}, production
     return rebound
+
+
+def _m0_binding_moves_in(monkeypatch, stage):
+    """M0's binding moves only while arms.stage_table runs in ``stage``: the shared loader and the rest of the run see the prepared binding."""
+    real_table, real_prepare = arms.stage_table, base._prepare
+
+    def moved(src, stage_, pop, arm, m0_table):
+        if stage_ != stage: return real_table(src, stage_, pop, arm, m0_table)
+        monkeypatch.setattr(base, "_prepare", _rebound(real_prepare, "M0", {"model": "M0", "moved": True}))
+        try: return real_table(src, stage_, pop, arm, m0_table)
+        finally: monkeypatch.setattr(base, "_prepare", real_prepare)
+    monkeypatch.setattr(arms, "stage_table", moved)
 
 
 def test_an_m3_binding_that_moved_after_prepare_refuses_population_changed_at_inner(tmp_path, monkeypatch, m0, stubbed):
@@ -237,7 +250,7 @@ def test_an_m3_binding_that_moved_after_prepare_refuses_population_changed_at_in
     monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=5.5))
     _prepare(src, out, receipt)
     _inner(src, out, frames, pins, receipt)  # M0 first
-    monkeypatch.setattr(base, "_prepare", _rebound_m3(base._prepare, {"model": "M3", "moved": True}))  # the binding moves; the values do not
+    monkeypatch.setattr(base, "_prepare", _rebound(base._prepare, "M3", {"model": "M3", "moved": True}))  # the binding moves; the values do not
     _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
     assert not (out / "models" / "M3").exists()
 
@@ -246,7 +259,7 @@ def test_an_m3_binding_that_moved_after_prepare_refuses_population_changed_at_ou
     monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=5.5))
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)  # every inner and M0's outer run before the binding moves
     _outer(src, out, frames, pins, receipt, model="M0")
-    monkeypatch.setattr(base, "_prepare", _rebound_m3(base._prepare, {"model": "M3", "moved": True}))
+    monkeypatch.setattr(base, "_prepare", _rebound(base._prepare, "M3", {"model": "M3", "moved": True}))
     m3 = out / "models" / "M3"
     files_before = {p for p in m3.rglob("*") if p.is_file()}
     calls = []
@@ -254,6 +267,33 @@ def test_an_m3_binding_that_moved_after_prepare_refuses_population_changed_at_ou
     assert calls == [] and not (m3 / "months").exists()
     assert not (m3 / "receipts" / "inputs_outer.json").exists() and not (m3 / "receipts" / "outer_summary.json").exists()
     assert {p for p in m3.rglob("*") if p.is_file()} == files_before
+
+
+def test_the_m0_stage_records_the_binding_the_population_holds(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    _inner(src, out, frames, pins, receipt)
+    mdir = out / "models" / "M0"
+    assert receipts.load_receipt(out / "receipts" / "population.json")["arms"]["M0"]["bindings"]["inner"] == {"model": "M0"}
+    assert receipts.load_receipt(mdir / "receipts" / "inner_summary.json")["arm_binding"] == {"model": "M0"}
+    assert receipts.load_receipt(mdir / "receipts" / "inputs_inner.json")["arm_binding"] == {"model": "M0"}
+
+
+def test_an_m0_binding_that_moved_after_prepare_refuses_population_changed_at_inner(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    _m0_binding_moves_in(monkeypatch, "inner")  # M0's binding moves for the arm check only; the loader still sees the prepared one
+    exc = _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt))
+    assert "M0 inputs differ" in str(exc)
+    assert not (out / "models" / "M0").exists()
+
+
+def test_an_m0_binding_that_moved_after_prepare_refuses_population_changed_at_outer(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)  # every inner stage runs first, with the prepared binding
+    _m0_binding_moves_in(monkeypatch, "outer")
+    exc = _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, model="M0"))
+    assert "M0 inputs differ" in str(exc)
+    _no_outer_writes(out)
 
 
 def test_an_m0_table_that_lost_a_common_event_refuses_an_m3_outer_population_changed(tmp_path, monkeypatch, m0, stubbed):

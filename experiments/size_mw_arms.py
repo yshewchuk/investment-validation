@@ -35,11 +35,10 @@ def bind(src, year):
     group = {arm: [a for a in ARMS if ids[a] == ids[arm]] for arm in ARMS}
     return {arm: {"model_id": ids[arm], "run_as": group[arm][0], "names": group[arm], "bindings": {"inner": inner_bound["tables"][ids[arm]]["binding"], "outer": bound["tables"][ids[arm]]["binding"]}, "table": bound["tables"][ids[arm]]["table"]} for arm in ARMS}
 
-def stage_table(src, stage, pop, arm, m0_table, m0_binding):
-    """The arm's (table, binding) in ``stage`` (M0's is ``m0_table``, ``m0_binding``); population_changed when the arm's model, inputs or binding differ from the prepared population's."""
-    if arm == "M0": return m0_table, m0_binding
+def stage_table(src, stage, pop, arm, m0_table):
+    """The arm's (table, binding) in ``stage`` (M0's table is ``m0_table``); population_changed when the arm's model, inputs or binding differ from the prepared population's. M0's binding is checked like every arm's."""
     roster, bound, _ = base._prepare(src, stage, None)
     mid = _model_id(roster, arm)
     entry = bound["tables"].get(mid)
     if mid != pop["arms"][arm]["model_id"] or entry is None or entry["status"] != "ready" or entry["binding"] != pop["arms"][arm]["bindings"][stage]: raise base.Refusal(_CONFLICT, f"{arm} inputs differ from the prepared population's", {"reason": "population_changed"})
-    return entry["table"], entry["binding"]
+    return (m0_table if arm == "M0" else entry["table"]), entry["binding"]

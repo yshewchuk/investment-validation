@@ -48,7 +48,7 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
         miss = missing | (base._facts_missing(base._load_facts(src, extra)) if extra else set())
         pre = {str(e) for e, d in zip(t.index, pd.to_datetime(t["event_date"])) if d < pd.Timestamp(base.OUTER[0])}
         own[arm] = ids - miss - (pre - labelled)
-    common = set.intersection(*own.values())
+    common = set.intersection(*own.values())  # E is within own["M0"], the loaded M0 rows: the rows driver._load fetches facts for
     table = loaded["table"][loaded["table"].index.astype(str).isin(common)]
     if not (pd.to_datetime(table["event_date"]) >= pd.Timestamp(base.OUTER[0])).any(): raise fail("EXPERIMENT_IDENTITY_CONFLICT", "the planned population is empty or has no 2025 event", details={"reason": "empty_population" if table.empty else "outer_predictions_unbound"})
     eids = table.index.astype(str)
