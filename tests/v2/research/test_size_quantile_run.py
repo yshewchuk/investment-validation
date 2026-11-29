@@ -17,6 +17,7 @@ from engine.v2.ops.errors import OpsError, fail
 from experiments import lib
 from experiments import size_pnl_inputs
 from experiments import size_pnl_tables
+from experiments import size_quantile_amendment as amendment
 from experiments import size_quantile_run as run_mod
 from tests.v2.research import test_size_quantile_stage_a as base
 
@@ -28,7 +29,10 @@ B3_SERIES = {"b3_candidate_id": "B3", "years": base.B3_YEARS, "binding": base.B3
 
 CFG = {"catalog": "c.db", "store_root": "store", "spec": "spec.json", "plan_ref": "ref.json", "snapshot_id": "SNAP",
        "crush_snapshot_id": "CRUSH", "production_hash": base.TABLE_HASH}
-YEAR_Y0 = {"y0": "2022", "sealed_binding": "Y0B", "chain_share_min": 0.5, "training_years_min": 2, "years": []}
+WORLD_PANEL_ID = "sha256:" + "d" * 64
+WORLD_SNAPSHOT_ID = "snap-world"
+YEAR_Y0 = {"y0": "2022", "sealed_binding": "Y0B", "chain_share_min": 0.5, "training_years_min": 2, "years": [],
+           "sealed_years": ["2023", "2024", "2025"]}
 ALL_YEARS = ["2022", "2023", "2024", "2025"]
 
 
@@ -49,6 +53,7 @@ def _world():
     tickers = {e["id"]: e["ticker"] for e in world["events"]}
     for event in world["sealed"]["events"]:
         event["ticker"] = tickers[event["event_id"]]
+    world["sealed"].update(panel_id=WORLD_PANEL_ID, snapshot=SimpleNamespace(snapshot_id=WORLD_SNAPSHOT_ID))
     return world
 
 
@@ -234,6 +239,7 @@ def test_full_run_writes_run_inputs_before_the_first_fit(monkeypatch, tmp_path):
     assert report["inputs"]["run_inputs_hash"] == run_inputs["content_hash"]
     assert run_inputs["spec_hash"] == lib.spec_hash(yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8")))
     assert run_inputs["plan_id"] == world["sealed"]["plan"]["plan_id"]
+    assert run_inputs["panel_id"] == WORLD_PANEL_ID and run_inputs["snapshot_id"] == WORLD_SNAPSHOT_ID
     assert run_inputs["production_binding"] == base.PRODUCTION_BINDING
     assert run_inputs["production_table_hash"] == base.TABLE_HASH
     assert run_inputs["sealed_binding"] == base.BINDING
@@ -516,3 +522,98 @@ def test_stage_a_refuses_a_spec_that_differs_from_the_one_bound_in_run_inputs(mo
     assert base._refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "spec_changed")
     assert not (out / "fits").exists() and not (out / base.REPORT).exists()
     assert received == [lib.spec_hash(yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8")))]
+
+
+def test_years_run_from_y0_through_the_last_sealed_year_the_y0_report_names(monkeypatch, tmp_path):
+    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    _env(monkeypatch, world, out, y0=lambda _sealed, _spec: {**YEAR_Y0, "sealed_years": ["2023", "2024"]})
+    run_mod.run("cfg.json", out, 3, **_paths(guard))
+    run_inputs = json.loads((out / "run_inputs.json").read_text(encoding="utf-8"))
+    assert run_inputs["years"] == ["2022", "2023", "2024"]
+    assert run_inputs["y0"]["sealed_years"] == ["2023", "2024"]
+
+
+def test_main_forwards_the_spec_path_as_a_path(monkeypatch, tmp_path):
+    recorded, spec = [], tmp_path / "EXP-192_x" / "spec.yaml"
+    monkeypatch.setattr(run_mod, "run", lambda *args, **kwargs: recorded.append((args, kwargs)) or {"mode": "smoke"})
+    assert run_mod.main(["--sources-config", "c.json", "--out-dir", "o", "--spec-path", str(spec)]) == 0
+    assert recorded == [(("c.json", "o", None), {"spec_path": spec})]
+
+
+def test_main_without_the_option_passes_no_spec_path(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(run_mod, "run", lambda *args, **kwargs: recorded.append((args, kwargs)) or {"mode": "smoke"})
+    assert run_mod.main(["--sources-config", "c.json", "--out-dir", "o"]) == 0
+    assert recorded == [(("c.json", "o", None), {})]
+
+
+def test_full_path_whose_sealed_years_do_not_end_in_2025_refuses_before_any_artifact(monkeypatch, tmp_path):
+    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    _env(monkeypatch, world, out, y0=lambda _sealed, _spec: {**YEAR_Y0, "sealed_years": ["2023", "2024"]})
+
+    def no_stage_a_or_fit(*_args, **_kwargs):
+        raise AssertionError("no stage A or fit may run")
+    monkeypatch.setattr(run_mod, "run_stage_a", no_stage_a_or_fit)
+    monkeypatch.setattr(run_mod, "fit_walk_forward", no_stage_a_or_fit)
+    with pytest.raises(OpsError) as exc:
+        run_mod.run("cfg.json", out, **_paths(guard))
+    assert base._refusal(exc) == ("INVALID_EXPERIMENT_SPEC", "stage_a_years_invalid")
+    assert not (out / "run_inputs.json").exists()
+    assert not (out / "fits").exists()
+    assert not (out / base.REPORT).exists()
+
+
+def test_run_inputs_written_by_run_pass_the_amended_run_inputs_reader(monkeypatch, tmp_path):
+    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    _env(monkeypatch, world, out)
+    run_mod.run("cfg.json", out, **_paths(guard))
+    path = out / "run_inputs.json"
+    run_inputs = json.loads(path.read_text(encoding="utf-8"))
+    doc = amendment._load(path, "size_quantile_run_inputs.v2", run_inputs["content_hash"], "amended_run_inputs_unbound")
+    assert doc == run_inputs
+    assert doc["panel_id"] == WORLD_PANEL_ID and doc["snapshot_id"] == WORLD_SNAPSHOT_ID
+
+
+def test_run_uses_the_selected_spec_not_the_registered_one(monkeypatch, tmp_path):
+    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    spec = yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8"))
+    spec["walk_forward"]["chain_share_min"] = 0.4321
+    guard["spec_path"].write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
+    guard["ledger_path"].unlink()
+    lib.ledger_append([base._planned_row(lib.spec_hash(spec))], path=guard["ledger_path"])
+    received = []
+
+    def y0(_sealed, seen):
+        received.append(seen["walk_forward"]["chain_share_min"])
+        return dict(YEAR_Y0)
+    _env(monkeypatch, world, out, y0=y0)
+    run_mod.run("cfg.json", out, **_paths(guard))
+    run_inputs = json.loads((out / "run_inputs.json").read_text(encoding="utf-8"))
+    assert received == [0.4321]
+    assert run_inputs["spec_hash"] == lib.spec_hash(yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8")))
+    assert run_inputs["spec_hash"] != lib.spec_hash(yaml.safe_load(run_mod.SPEC_PATH.read_text(encoding="utf-8")))
+
+
+def test_a_full_run_under_a_new_id_completes_with_its_own_spec(monkeypatch, tmp_path):
+    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    new = tmp_path / "new"
+    spec = yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8"))
+    spec["id"] = "EXP-192"
+    (new / "exps" / "EXP-192_x").mkdir(parents=True)
+    spec_path = new / "exps" / "EXP-192_x" / "spec.yaml"
+    spec_path.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
+    digest = lib.spec_hash(yaml.safe_load(spec_path.read_text(encoding="utf-8")))
+    ledger_path = new / "LEDGER.csv"
+    lib.ledger_append([{**base._planned_row(digest), "id": "EXP-192"}], path=ledger_path)
+    paths = {"spec_path": spec_path, "ledger_path": ledger_path, "run_log_path": new / "results" / "run_log.jsonl",
+             "experiments_dir": new / "exps"}
+    _env(monkeypatch, world, out)
+    result = run_mod.run("cfg.json", out, None, **paths)
+    report = json.loads((out / base.REPORT).read_text(encoding="utf-8"))
+    run_inputs = json.loads((out / "run_inputs.json").read_text(encoding="utf-8"))
+    expected = lib.spec_hash(yaml.safe_load(spec_path.read_text(encoding="utf-8")))
+    assert result["mode"] == "full"
+    assert (out / base.REPORT).exists() and report["status"] == result["status"]
+    assert run_inputs["years"] == ALL_YEARS and run_inputs["years"][0] == "2022"
+    assert run_inputs["spec_hash"] == expected
+    assert report["inputs"]["spec_hash"] == expected

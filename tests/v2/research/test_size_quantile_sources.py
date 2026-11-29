@@ -154,6 +154,7 @@ def test_returns_context_fold_events_and_evaluation_cutoff(world):
     assert sealed["context"] == source_context
     assert sealed["fold_events"] == source_fold_events
     assert sealed["evaluation_labels_before"] == EVAL_LABELS_BEFORE == source_cutoff
+    assert sealed["panel_id"] == PANEL_ID
 
 
 @pytest.mark.parametrize("section", ["magnitude_plan", "magnitude_execution"])

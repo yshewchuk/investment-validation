@@ -82,13 +82,13 @@ def _build(tmp, edits=None, spec_edit=None, amend=AMEND):
     _write_doc(stage_dir / RUN, run)
     _write_doc(stage_dir / REPORT, orig)
     _write_doc(stage_dir / f"stage_a_report_amendment1_{amend[:12]}.json", amended)
-    spec_path = tmp / "spec.yaml"
+    exps = tmp / "exps"
+    (exps / "EXP-190_x").mkdir(parents=True)
+    spec_path = exps / "EXP-190_x" / "spec.yaml"
     spec_path.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
     digest = prereg.load_spec(spec_path)[1]
     ledger = tmp / "LEDGER.csv"
     lib.ledger_append([_planned("b" * 64) for _ in spec["amendments"]] + [_planned(digest)], path=ledger)
-    exps = tmp / "exps"
-    (exps / "EXP-190_x").mkdir(parents=True)
     paths = {"spec_path": spec_path, "ledger_path": ledger, "run_log_path": tmp / "run_log.jsonl",
              "experiments_dir": exps}
     return {"stage": stage_dir, "paths": paths, "digest": digest, "pins": pins}
@@ -97,12 +97,10 @@ def _build(tmp, edits=None, spec_edit=None, amend=AMEND):
 def _committed(tmp):
     """Paths for the committed EXP-190 spec with a synthetic ledger: one PLANNED row per amendment plus the spec."""
     spec, digest = prereg.load_spec()
-    exps = tmp / "exps"
-    (exps / "EXP-190_x").mkdir(parents=True)
     ledger = tmp / "LEDGER.csv"
     lib.ledger_append([_planned("b" * 64) for _ in spec["amendments"]] + [_planned(digest)], path=ledger)
     return {"spec_path": prereg.SPEC_PATH, "ledger_path": ledger, "run_log_path": tmp / "run_log.jsonl",
-            "experiments_dir": exps}
+            "experiments_dir": prereg.SPEC_PATH.parents[1]}
 
 
 def _drive(fx, out, tickers=50):

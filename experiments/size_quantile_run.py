@@ -1,6 +1,8 @@
-"""EXP-190 Q6c: `python -m experiments.size_quantile_run --sources-config CFG --out-dir DIR [--tickers 50]`. Writes
-run_inputs.json (size_quantile_run_inputs.v2) before any fit, then fits/ and stage_a_report.json; a smoke writes fits/
-and smoke_record.json (size_quantile_smoke.v1: timing, no verdict, score or ledger row). Manual-only."""
+"""EXP-190 Q6c: `python -m experiments.size_quantile_run --sources-config CFG --out-dir DIR [--tickers 50]
+[--spec-path SPEC]`. Writes run_inputs.json (size_quantile_run_inputs.v2, which also binds the panel and snapshot ids)
+before any fit, then fits/ and stage_a_report.json; a smoke writes fits/ and smoke_record.json (size_quantile_smoke.v1:
+timing, no verdict, score or ledger row). Years run from Y0 through the last sealed year; until W7 the full run refuses
+unless that year is 2025. Manual-only."""
 import argparse
 import functools
 import hashlib
@@ -30,7 +32,7 @@ from experiments.size_quantile_stage_a import _publish, check_decision_dates, ru
 from experiments.size_quantile_walk import fit_walk_forward
 from experiments.size_quantile_y0 import y0_report
 
-CAP_BYTES, SMOKE_SALT, END_YEAR = 8 * 2**30, "exp190-smoke", 2025
+CAP_BYTES, SMOKE_SALT = 8 * 2**30, "exp190-smoke"
 
 
 @stage("quantile inputs")
@@ -90,13 +92,18 @@ def _run(sources_config, out_dir, tickers, **paths):
     try:
         inputs = load_inputs(cfg, conn, store)
         y0 = y0_report(inputs["sealed"], spec)
-        years = [str(y) for y in range(int(y0["y0"]), END_YEAR + 1)]
+        years = [str(y) for y in range(int(y0["y0"]), int(y0["sealed_years"][-1]) + 1)]
+        # Stage A's periods end in 2025 until W7; refuse before any artifact
+        if tickers is None and y0["sealed_years"][-1] != "2025":
+            raise fail("INVALID_EXPERIMENT_SPEC", "years invalid", details={"reason": "stage_a_years_invalid"})
         sealed, chosen = (inputs["sealed"], None) if tickers is None else smoke_subset(inputs["sealed"], tickers)
         if tickers is not None:  # the full path runs this in run_stage_a, after run_inputs.json
             check_decision_dates(sealed, years)
         body = {"schema_version": "size_quantile_run_inputs.v2", "mode": "full" if tickers is None else "smoke",
                 "spec_hash": guard["spec_hash"], "preregistered_at": guard["preregistered_at"],
-                "plan_id": sealed["plan"]["plan_id"], "sealed_binding": sealed["binding"], "years": years, "y0": y0,
+                "plan_id": sealed["plan"]["plan_id"], "panel_id": sealed["panel_id"],
+                "snapshot_id": sealed["snapshot"].snapshot_id, "sealed_binding": sealed["binding"], "years": years,
+                "y0": y0,
                 "production_binding": inputs["production"]["binding"], "production_table_hash": inputs["table_hash"],
                 "b3_binding": inputs["b3"]["binding"], "smoke_tickers": chosen}
         record = _publish(out_dir, body, "run_inputs.json", "run_inputs_changed")
@@ -136,9 +143,11 @@ def main(argv=None):
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--tickers", type=int, default=None, help="smoke: this many tickers (smallest sha256 ranks)")
     parser.add_argument("--no-ledger", action="store_true", help="accepted no-op: this runner never writes the ledger")
+    parser.add_argument("--spec-path", default=None, help="EXP-190 spec or a widened new-id spec")
     args = parser.parse_args(argv)
+    paths = {} if args.spec_path is None else {"spec_path": Path(args.spec_path)}
     try:
-        print(json.dumps(run(args.sources_config, args.out_dir, args.tickers)))
+        print(json.dumps(run(args.sources_config, args.out_dir, args.tickers, **paths)))
     except (OpsError, DataError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
