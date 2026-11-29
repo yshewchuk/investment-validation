@@ -50,7 +50,7 @@ def plan_months(plan_frame, first, last):
     return sorted({p for p in pd.to_datetime(plan_frame["event_date"]).dt.to_period("M") if first <= p <= last})
 
 def fixed(src, year):
-    """The bias_ratio receipt body for outer ``year``: the plan months from the common start through January of ``year``, from labels before ``year`` only (R6). Returns (body, labels)."""
+    """The bias_ratio receipt body for outer ``year``: the plan months from the common start through January of ``year``, from labels before ``year`` only (R6), under the readers' coverage (a label without crush_pct_iv30 is excluded, design 2.1). Returns (body, labels)."""
     started = time.monotonic()
     _log(f"start year={year} rss={base._rss_mb():.0f}MB")
     production = forecasts(src, f"{year}-01-01")

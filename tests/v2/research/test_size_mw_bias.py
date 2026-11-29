@@ -89,8 +89,8 @@ def test_a_label_available_on_the_cutoff_is_excluded_and_the_day_before_is_inclu
 
 def test_a_first_entry_early_in_the_month_moves_the_cutoff_before_the_month_start(min_n_one):
     plan = pd.DataFrame({"event_date": pd.to_datetime(["2025-03-03"]), "entry_date": pd.to_datetime(["2025-03-03"])})  # session before: Fri 2025-02-28
-    prod = _prod([("Z", "2025-02-10", 4.0), ("Q", "2025-02-15", 4.0)])
-    entry = bias.ratio(prod, _lab([("Z", 2.0, "2025-02-27"), ("Q", 9.0, "2025-03-01")]), plan, MAR)
+    prod = _prod([("Z", "2025-02-10", 4.0), ("Q", "2025-02-15", 4.0), ("E", "2025-02-20", 4.0)])
+    entry = bias.ratio(prod, _lab([("Z", 2.0, "2025-02-27"), ("Q", 9.0, "2025-03-01"), ("E", 7.0, "2025-02-28")]), plan, MAR)
     assert entry["label_cutoff"] == "2025-02-28" and entry["n"] == 1 and entry["sum_y"] == 2.0 and entry["r"] == pytest.approx(0.5)
 
 
@@ -192,6 +192,21 @@ def test_prepare_writes_the_hand_ratios_and_scales_bc_per_month(tmp_path, monkey
     m0_id = body["arms"]["M0"]["model_id"]
     assert body["arms"]["BC"]["model_id"] == content_hash({"source": "bias_correction", "m0_model_id": m0_id, "rule": {**RULE, "min_n": 1}})  # MIN_N is 1 here
     assert body["arms"]["BC"]["bindings"] == body["arms"]["M0"]["bindings"]
+
+
+def test_a_label_without_crush_pct_iv30_is_excluded_from_the_bc_window(tmp_path, monkeypatch, min_n_one):
+    _set_table(monkeypatch, _table())
+    real = sources()
+
+    def fetch(columns, ids):  # E2 keeps its finite abs_move and loses its crush label, so the label reader drops it
+        out = real.fetch(columns, ids).copy()
+        out.loc[out["event_id"] == "E2", "crush_pct_iv30"] = np.nan
+        return out
+
+    out = tmp_path / "out"
+    prepare.run(sources(fetch=fetch), out, prereg=lambda: RECEIPT)
+    jan = receipts.load_receipt(out / "receipts" / "bias_ratio.json")["months"]["2025-01"]  # the window holds E2 only, and E2 has no usable label
+    assert jan["n"] == 0 and jan["r"] == 1.0 and jan["bias_fallback"] is True
 
 
 def test_prepare_with_the_real_min_n_falls_back_everywhere_and_publishes_one_for_bc(tmp_path, monkeypatch):
