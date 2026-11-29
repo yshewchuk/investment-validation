@@ -838,3 +838,18 @@ ids, and the panel, sealed-binding, snapshot, production-table and event-id hash
 `snapshot_mismatch`, `production_hash_mismatch`, the sealed-panel refusals, `POPULATION_COLLAPSED` (no admitted
 event in 2016-2025), `RESOURCE_LIMIT_EXCEEDED` (out of memory, or a chain object over the decode cap) and
 `RESULT_LIMIT_EXCEEDED` (another object over a decode cap). The report is published atomically and never overwritten. Real runs are the supervisor's.
+
+## Tier-4 out-of-sample check (W0b)
+
+`python -m experiments.tier4_oos_check --catalog C --store-root S --snapshot-id ID --out DIR/tier4_oos.json` is a manual
+CLI (widening design sections 3 and 8). Exit 1 = fail receipt, 2 = refused (nothing published), 3 = `incomplete`.
+It cannot pass yet: legacy fallback and v2 equality are not built.
+
+**Late-printing labels (a caveat, never a failure).** Per producer, `refit.<producer>.folds[].late_labels` and
+`late_labels_by_year` count training rows dated before `fold_start` whose own label prints on or after the entry close
+(last pre-print close) of an event in that fold. An abs-move label prints at the row's first post-print close; an
+IV-crush label at the daily row it was computed from. Dates are compared, so the same close counts.
+`late_train_rows_*` counts rows late for at least one fold event; `late_events_*` counts fold events with at least one
+late row. `_min` and `_max` differ only through unknown sessions (no AMC or BMO row; both are tried):
+`_min` is late whichever applies, `_max` is the upper bound. `events_no_entry_close` events are left out of both.
+Year values sum folds, so rows are row-and-fold pairs.

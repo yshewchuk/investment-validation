@@ -1,6 +1,6 @@
-"""Tier-4 out-of-sample check, parts 1-2 of W0b (guides/experiment_widening_design.md). Each row needs fold_start = event month's first day
+"""Tier-4 out-of-sample check, parts 1-3a of W0b (guides/experiment_widening_design.md). Each row needs fold_start = event month's first day
 Never after event; champion model id. Part 2 (tier4_oos_refit) refits each champion: each fold trains only on rows dated strictly before fold_start <= event date.
-Late-printing labels are not yet counted. Exit 3 = incomplete, never pass. Manual CLI, bounded_run."""
+Part 3a (tier4_oos_late) counts late-printing labels per fold and per year as a caveat, never a failure. v2_equality not built yet, so exit 3 = incomplete, never pass. Manual CLI, bounded_run."""
 import argparse, contextlib, hashlib, json, os, resource, sqlite3, sys, tempfile, time
 from pathlib import Path
 
@@ -13,7 +13,7 @@ from engine.v2.data.repository import Repository
 from engine.v2.foundation import ArtifactStore
 from engine.v2.models.frozen_state_io import read_bounded_state
 from engine.v2.research._scan import _scan_interval
-from experiments import tier4_oos_refit as refit
+from experiments import tier4_oos_late as late, tier4_oos_refit as refit
 from experiments.tier4_oos_refit import Failed, _log
 
 SCHEMA, YEARS, TABLE, KEY = "tier4_oos.v1", (2015, 2025), "tier4_forecasts", ["ticker", "event_date"]
@@ -67,7 +67,7 @@ def _load(args, inputs):
             if not set(range(2016, 2026)) <= set(t4.loc[t4[p].notna(), "event_date"].dt.year):
                 raise Failed("empty_year", f"{p}: a year 2016-2025 has no stored forecast")
         inputs["module_sha256"] = {Path(m.__file__).name: hashlib.sha256(read_bounded_state(Path(m.__file__), MAX_SOURCE_BYTES)).hexdigest()
-                                   for m in (size_model, iv_crush, common, refit, sys.modules[__name__])}
+                                   for m in (size_model, iv_crush, common, refit, late, sys.modules[__name__])}
         rows = refit.load_refit(repo, snap, champs, inputs)
     return (t4, inputs["champions"], *rows)
 
@@ -126,7 +126,7 @@ def _publish(out, doc):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Tier-4 out-of-sample check, parts 1-2: writes one tier4_oos.json receipt.")
+    parser = argparse.ArgumentParser(description="Tier-4 out-of-sample check, parts 1-3a: writes one tier4_oos.json receipt.")
     for flag in ("--catalog", "--store-root", "--snapshot-id", "--out"):
         parser.add_argument(flag, required=True)
     args = parser.parse_args(argv)
@@ -134,7 +134,7 @@ def main(argv=None) -> int:
     if out.exists() or not out.parent.is_dir():
         _log(f"refused: {out} exists or its parent is not a directory. Nothing read or written.")
         return 2
-    rec = {"schema": SCHEMA, "status": None, "failure": None, "stages_not_run": ["v2_equality", "late_labels"], "years": list(YEARS),
+    rec = {"schema": SCHEMA, "status": None, "failure": None, "stages_not_run": ["v2_equality"], "years": list(YEARS),
         "row_checks": None, "refit": None, "inputs": dict.fromkeys(["snapshot_id", "table_manifest_hashes", "registry_sha256", "champions", "table_rows", "module_sha256", "refit_rows"])}
     _run(args, rec)
     try:
