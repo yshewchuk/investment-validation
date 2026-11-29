@@ -155,7 +155,7 @@ Saved identity and later outcome/worker APIs' separate read policies do not chan
 
 `record_export` (run-record export) is consumed by `v2_gate` and `v2_prediction` `run`; it depends on `lib` (EXP numbering) and ops errors only.
 
-`python -m experiments.size_quantile_run` (EXP-190 Stage A and its `--tickers` smoke) is manual-only: the supervisor runs it under `bounded_run` after pre-registration; no production entrypoint calls it, and it never writes the ledger; `--no-ledger` is accepted as a no-op.
+`python -m experiments.size_quantile_run` (EXP-190 Stage A and its `--tickers` smoke) is manual-only: the supervisor runs it under `bounded_run` after pre-registration; no production entrypoint calls it, and it never writes the ledger; `--no-ledger` is accepted as a no-op. Stage A's periods and quarter thresholds come from the spec's `windows` block. The registered EXP-190 spec has none, so this code refuses it (`windows_invalid`); it reproduces from its pinned commit.
 
 `python -m experiments.size_quantile_amendment --out-dir DIR` (EXP-190 Amendment 1, post-hoc re-read of the one stored Stage A run) is manual-only: it has no production caller, writes only its own amended report beside the stored one, and never writes the ledger; `--no-ledger` is accepted as a no-op.
 
