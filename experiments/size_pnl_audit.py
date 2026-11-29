@@ -19,7 +19,7 @@ ROWS = (
     ("7", "exp_pnl_sim", "engine/pnl_sim.py expected_pnl, ResidualPool, DRAWS",
      "kept; imports the constants, held to expected_pnl by the equivalence preflight (scaled tolerance); seed key=event_id"),
     ("8", "Residual pool", "Scorer._residual_pool: all Tier-4 history from 2018",
-     "kept; per-model pool from 2023; the production-length pool sensitivity (T9) is not produced in this run (not_testable: native_pool_arm_not_produced)"),
+     "kept; per-model pool from {year}; the production-length pool sensitivity (T9) is not produced in this run (not_testable: native_pool_arm_not_produced)"),
     ("9", "Trailing cutoff", "pnl_sim.trailing_cutoff (WINDOW_MONTHS, QUANTILE, min_window=100)",
      "imports; MIN_WINDOW copy deleted, per-model history kept"),
     ("10", "MCAP_FLOOR, MAX_REL_SPREAD, mean relative spread", "engine/entry_rules.py; engine.score._mean_relative_spread",
@@ -46,6 +46,7 @@ NOTE = ("Each row is production's own symbol imported, a divergence fixed in the
         "kept rows are open questions for the user (design section 18, Open questions).")
 
 
-def section():
-    table = md_table(["#", "rule", "production source", "status"], [list(row) for row in ROWS])
+def section(*, data_start):
+    """The audit table; the row-8 pool year (``{year}`` in ROWS) is the first year of the report's data window."""
+    table = md_table(["#", "rule", "production source", "status"], [[*row[:3], row[3].format(year=data_start[:4])] for row in ROWS])
     return "\n\n".join(["### Production audit (Amendment 6, post-hoc revision by the user, 2026-11-24)", NOTE, table])

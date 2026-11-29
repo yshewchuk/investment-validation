@@ -17,12 +17,20 @@ def test_every_status_is_non_empty_and_starts_with_a_keyword():
 
 
 def test_section_has_heading_label_and_eighteen_data_rows():
-    text = audit.section()
+    text = audit.section(data_start="2023-01-01")
     assert text.startswith("### Production audit")
     assert "post-hoc revision by the user, 2026-11-24" in text
+    assert "per-model pool from 2023" in text
     lines = text.splitlines()
     start = lines.index("| # | rule | production source | status |")
     assert lines[start + 1] == "|---|---|---|---|"
     data = lines[start + 2:]
     assert len(data) == 18
     assert all(line.startswith("| ") for line in data)
+
+
+def test_the_pool_year_follows_the_data_start():
+    text = audit.section(data_start="2016-01-01")
+    assert "per-model pool from 2016" in text
+    assert "per-model pool from 2023" not in text
+    assert "refit through 2024" in text  # the gate row is not a window row

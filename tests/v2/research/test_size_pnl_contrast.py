@@ -3,17 +3,22 @@
 Synthetic arrays and fixed seeds only; resamples=500 for speed.
 """
 
+from functools import partial
+
 import numpy as np
 import pytest
 
 from experiments.size_pnl_contrast import (
     CLEAR_SHARE,
     bootstrap_interval,
-    classify,
+    classify as _classify,
     contrast,
     group_signs,
-    pair_status,
+    pair_status as _pair_status,
 )
+
+classify = partial(_classify, full_years=(2024, 2025))  # the registered full years
+pair_status = partial(_pair_status, full_years=(2024, 2025))
 
 RS = 500
 ARMS = ("as_is", "retuned")
@@ -294,6 +299,15 @@ def test_single_pair_is_not_testable():
     pairs = {"pair0": {"as_is": _summary(1.0, (0.8, 1.2)),
                        "retuned": _summary(1.0, (0.8, 1.2))}}
     assert classify(pairs, 1) == "not_testable"
+
+
+def test_full_years_is_a_required_keyword():
+    pairs = _pairs(1.0, 500)
+    with pytest.raises(TypeError, match="full_years"):
+        _classify(pairs, 1)
+    s = pairs["pair0"]["as_is"]
+    with pytest.raises(TypeError, match="full_years"):
+        _pair_status(s, 1, share=CLEAR_SHARE)
 
 
 def test_bootstrap_one_unique_label_raises():

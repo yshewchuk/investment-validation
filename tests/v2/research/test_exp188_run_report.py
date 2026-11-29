@@ -38,7 +38,8 @@ def test_run_py_report_stage_calls_assemble_with_the_plan_frame_and_admitted(tmp
     pd.testing.assert_frame_equal(plan, PLAN_FRAME)  # the plan frame itself: assemble derives the tickers and the binding from it
     assert kwargs.pop("admitted") is src.admitted  # check_plan runs inside assemble, on the sources' admitted events
     assert kwargs == {"expected": src.expected, "spec_hash": "SPEC", "snapshot": "snap-1", "stored_gate": None,
-                      "accepted_gap": None, "ladder": None, "board_ledger": None}  # the requested identity; no tickers or binding; no stored gate, gap, ladder or board ledger given
+                      "accepted_gap": None, "ladder": None, "board_ledger": None,
+                      "windows": experiment_windows.parse_windows({"windows": experiment_windows.REGISTERED.block()})}  # the requested identity; the spec's windows (the registered_spec fixture); no tickers or binding; no stored gate, gap, ladder or board ledger given
     assert json.loads(capsys.readouterr().out)["sections"] == 0
 
 
@@ -185,7 +186,7 @@ def _recording_factory(monkeypatch, calls):
     monkeypatch.setitem(sys.modules, "exp188_fake_sources", module)
 
 
-@pytest.mark.parametrize("stage", ["inner", "outer"])
+@pytest.mark.parametrize("stage", ["inner", "outer", "report"])
 @pytest.mark.parametrize("spec", [{}, {"windows": {"data_start": "2023-01-01"}}], ids=["no-windows-key", "partial-windows-block"])
 def test_run_py_refuses_a_bad_windows_block_before_the_bounded_check_and_the_sources_factory(tmp_path, monkeypatch, capsys, stage, spec):
     run_py = _run_main()
@@ -200,7 +201,7 @@ def test_run_py_refuses_a_bad_windows_block_before_the_bounded_check_and_the_sou
     assert calls == [] and not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize("stage", ["inner", "outer"])
+@pytest.mark.parametrize("stage", ["inner", "outer", "report"])
 def test_run_py_refuses_a_spec_that_differs_from_the_preregistered_one_before_the_sources_factory(tmp_path, monkeypatch, capsys, stage):
     run_py = _run_main()
     monkeypatch.setattr(run_py.size_pnl_prereg, "require_preregistration", OK)
@@ -212,6 +213,22 @@ def test_run_py_refuses_a_spec_that_differs_from_the_preregistered_one_before_th
     printed = json.loads(capsys.readouterr().out)
     assert printed["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and printed["reason"] == "spec_not_preregistered"
     assert calls == [] and not (tmp_path / "out").exists()
+
+
+def test_run_py_report_stage_hands_the_hash_checked_spec_to_the_sources_factory(tmp_path, monkeypatch, capsys):
+    run_py = _run_main()
+    monkeypatch.setattr(run_py.size_pnl_prereg, "require_preregistration", OK)
+    spec = {"windows": experiment_windows.REGISTERED.block()}
+    monkeypatch.setattr(run_py.size_pnl_prereg, "load_spec", lambda spec_path=None: (spec, "SPEC"))
+    monkeypatch.setenv("BOUNDED_RUN_NESTED", "1")
+    calls = []
+    _recording_factory(monkeypatch, calls)
+    assembled = []
+    _stub_assemble(monkeypatch, assembled)
+    assert run_py.main(_argv_for(tmp_path, "report")) == 0
+    assert len(calls) == 1 and calls[0].experiment_spec == spec  # the report stage's factory sees the hash-checked spec
+    assert assembled[0][2]["windows"] == experiment_windows.parse_windows(spec)  # and assemble receives the parsed windows
+    assert json.loads(capsys.readouterr().out)["sections"] == 0
 
 
 @pytest.mark.parametrize("stage", ["inner", "outer"])
