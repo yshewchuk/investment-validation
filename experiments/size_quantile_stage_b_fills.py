@@ -99,7 +99,7 @@ def _chain_loader(repo, snap):
     load = size_pnl_ladder.default_load_index(_CappedScans(repo, cap), snap)
 
     def load_index(keys):
-        with sources.chain_decode_cap(cap):
+        with stage("stage B TWIN-P chain load"), sources.chain_decode_cap(cap):
             return load(keys)
     return load_index
 

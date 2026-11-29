@@ -258,6 +258,18 @@ def test_two_quarters_keep_their_rows_and_the_plan_row_order_changes_nothing(tmp
     pd.testing.assert_frame_equal(by_event(forward), by_event(runs["reversed"]))
 
 
+def test_each_entry_quarter_logs_its_stage_line_and_the_events_progress(tmp_path, monkeypatch, capsys):
+    # Progress prints only every 30 s by default; min_interval=0 makes the events label observable in a fast test.
+    real_progress = stage_b_entry.Progress
+    monkeypatch.setattr(stage_b_entry, "Progress", lambda name, total: real_progress(name, total, min_interval=0))
+    w = _world_for(tmp_path, monkeypatch, tfr._frames(), tfr.PLAN, {eid: 6.0 for eid in tfr.IDS})
+    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    err = capsys.readouterr().err
+    assert "stage B TWIN-P entry quarter 2024Q1 1/2 events=2" in err
+    assert "stage B TWIN-P entry quarter 2025Q1 2/2 events=2" in err
+    assert "[stage B TWIN-P entry events]" in err
+
+
 # ---------------------------------------------------------------------------
 # f. late failures: a typed refusal, no entry artifact, sources closed, no coverage
 # ---------------------------------------------------------------------------

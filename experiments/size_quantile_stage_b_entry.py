@@ -62,10 +62,12 @@ def enter_chunk(run, chunk, events):
     """One ENTRY_COLS row per row of ``events`` (event_id, event_date, pred_move), in the same order."""
     pos = {str(e): i for i, e in enumerate(chunk["event_id"])}
     rows = []
+    tick = Progress("stage B TWIN-P entry events", len(events))
     for ev in events.to_dict("records"):
         eid = str(ev["event_id"])
         status, reason, debit, rel = _outcome(run, chunk, pos, eid, ev["pred_move"])
         rows.append([eid, ev["event_date"], STRUCTURE, status, reason, debit, rel])
+        tick.tick()
     return pd.DataFrame(rows, columns=ENTRY_COLS)
 
 
@@ -78,11 +80,13 @@ def enter_twin_p(fill):
         events = plan[["event_id", "event_date"]].assign(event_id=ids).merge(
             m0[["event_id", "pred_abs_move"]].rename(columns={"pred_abs_move": "pred_move"}), on="event_id", how="left")
         quarters = pd.to_datetime(events["event_date"]).dt.to_period("Q").astype(str)
-        tick = Progress("stage B TWIN-P entry quarters", quarters.nunique())
+        total = quarters.nunique()
+        tick = Progress("stage B TWIN-P entry quarters", total)
         parts = []
-        for label, chunk in size_pnl_ladder.ladder_chunks(src.admitted, plan, src.load_index):
+        for number, (label, chunk) in enumerate(size_pnl_ladder.ladder_chunks(src.admitted, plan, src.load_index), 1):
             part = events[quarters == label].sort_values("event_id", kind="mergesort")
-            parts.append(enter_chunk(fill.run, chunk, part))
+            with stage(f"stage B TWIN-P entry quarter {label} {number}/{total} events={len(part)}"):
+                parts.append(enter_chunk(fill.run, chunk, part))
             tick.tick()
         rows = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=ENTRY_COLS)
         coverage = fill.run.pricing.fills.quotes.coverage
