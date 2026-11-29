@@ -204,7 +204,7 @@ def test_month_straddle_rows_carry_breakeven_endpoints_for_g_prod(monkeypatch):
     monkeypatch.setattr(driver.straddle, "score", straddle_score)  # the G_PROD decision comes from the ``gate`` argument, not straddle.decide
 
     frames = driver._month("prod", events, scored, set(), {}, pd.Timestamp(driver.OUTER[0]), driver._model_state(),
-                           sessions={}, gate=lambda events_, chunk_: taken("taken"))
+                           emit_from=pd.Timestamp(driver.OUTER[0]), sessions={}, gate=lambda events_, chunk_: taken("taken"))
     rows = pd.concat(frames, ignore_index=True)
     rows = rows[rows["book"] == "straddle"]
     assert list(rows["arm_or_rule"]) == [driver.straddle.GATE_RULE]  # the straddle book is G_PROD only
