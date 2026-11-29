@@ -575,7 +575,7 @@ def test_a_binder_refusal_propagates_with_no_label_read_fit_or_report(monkeypatc
     reads, fetched = _spy(monkeypatch, world), []
     error = fail("EXPERIMENT_IDENTITY_CONFLICT", f"{which} refused", details={"reason": f"{which}_refused"})
 
-    def refuse(*_args):
+    def refuse(*_args, **_kwargs):
         raise error
     monkeypatch.setattr(stage_a, which, refuse)
     with pytest.raises(OpsError) as exc:
