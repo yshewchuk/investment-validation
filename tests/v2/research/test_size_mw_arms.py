@@ -2,6 +2,9 @@
 inner and outer stages with their reference, population and freeze checks. The synthetic world of the inner and outer tests.
 
 Expected values are hand-written here; nothing calls the code under test to make an oracle."""
+import dataclasses
+
+import numpy as np
 import pandas as pd
 
 from experiments import size_mw_inner as inner, size_mw_prepare as prepare, size_pnl_driver as base, size_pnl_receipts as receipts
@@ -218,3 +221,75 @@ def test_an_arm_table_that_moved_after_prepare_refuses_population_changed(tmp_pa
     monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=6.5))  # M3's forecasts change after prepare
     _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
     assert not (out / "models" / "M3").exists()
+
+
+# ---- arm events that M0 lacks ---------------------------------------------------------------
+
+def _simulated_during(seen, run):
+    """The event ids the simulate stub was handed while ``run`` ran (``seen`` is the stub's running log)."""
+    mark = len(seen)
+    run()
+    return set(seen[mark:])
+
+
+def test_an_arm_event_m0_lacks_is_never_simulated_pooled_or_scored(tmp_path, monkeypatch, m0, stubbed, pools):  # noqa: ARG001
+    full = m0.copy()  # the M0 table before the drop: M3 and the other arms are built from it
+    m0.drop(["E1", "E3"], inplace=True)  # M0 lacks E1 (2024) and E3 (2025); the other arms keep both
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: full.assign(pred_move=5.5))
+    monkeypatch.setitem(mp.OTHERS, "E-log", lambda t: full.copy())
+    monkeypatch.setitem(mp.OTHERS, "N-log", lambda t: full.copy())
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    assert pd.read_parquet(out / "population.parquet")["event_id"].tolist() == ["E2", "E4"]
+    seen, real_sim = [], f_run._sim  # every event id the simulate stub is handed, in order
+
+    def recording(chunk, events, pool, **kw):
+        seen.extend(str(e) for e in events["event_id"])
+        return real_sim(chunk, events, pool, **kw)
+    monkeypatch.setattr(f_run, "_sim", recording)
+    inner_pools = []
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: inner_pools.append(rows.copy()))
+    _inner(src, out, frames, pins, receipt, model="M0")
+    pool_mark = len(inner_pools)
+    m3_inner = _simulated_during(seen, lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    m3_inner_pools = inner_pools[pool_mark:]
+    _inner(src, out, frames, pins, receipt, model="E-log")
+    _inner(src, out, frames, pins, receipt, model="N-log")
+    _outer(src, out, frames, pins, receipt, model="M0")
+    pool_mark = len(pools)  # the autouse pools fixture records each outer month's (rows, labels)
+    m3_outer = _simulated_during(seen, lambda: _outer(src, out, frames, pins, receipt, model="M3"))
+    m3_outer_pools = pools[pool_mark:]
+    assert m3_inner == {"E2"} and m3_outer == {"E4"}
+    assert [set(rows.index.astype(str)) for rows in m3_inner_pools] == [set()]  # E2 is dated 2024-02-05, after the 2024-02 month start
+    assert [set(rows.index.astype(str)) for rows, _labels in m3_outer_pools] == [{"E2"}]  # the 2025-02 pool rows: E2 only
+    mdir = out / "models" / "M3"
+    for sub in ("scored", "labels", "months"):
+        files = sorted((mdir / sub).rglob("*.parquet"))
+        assert files, sub
+        for path in files:
+            assert set(pd.read_parquet(path)["event_id"].astype(str)) <= {"E2", "E4"}, path
+    assert any(not pd.read_parquet(path).empty for path in (mdir / "scored").rglob("*.parquet"))
+
+
+def test_an_arm_only_event_obeys_the_facts_and_label_rules_in_coverage(tmp_path, monkeypatch, m0):
+    full = m0.copy()
+    m0.drop(["E2", "E3"], inplace=True)  # M0 lacks E2 (2024) and E3 (2025): both are arm-only events
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: full.assign(pred_move=5.5))
+    monkeypatch.setitem(mp.OTHERS, "E-log", lambda t: full.copy())
+    monkeypatch.setitem(mp.OTHERS, "N-log", lambda t: full.copy())
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    facts = f_run.FACTS.copy()
+    facts.loc["E3", "pre_iv30"] = np.nan  # the arm-only 2025 event E3 has a NaN fact
+    label_rows = f_run.LABELS
+
+    def fetch(columns, ids):  # E1, a pre-2025 event that M0 keeps, has no label row
+        return label_rows[label_rows["event_id"].isin(list(ids)) & (label_rows["event_id"] != "E1")].copy()
+    src = dataclasses.replace(src, facts=lambda ids: facts.reindex(list(ids)), fetch=fetch)
+    summary = prepare.run(src, out, prereg=lambda: receipt)
+    coverage = {"2023": {"admitted": 0, "common": 0, "own": _per_arm(), "lost_only": _per_arm()},
+                "2024": {"admitted": 2, "common": 0, "own": _per_arm(0, 1, 1, 1), "lost_only": _per_arm(m0_=1)},  # E2 is counted for M3, E-log, N-log; lost only by M0
+                "2025": {"admitted": 2, "common": 1, "own": _per_arm(1, 1, 1, 1), "lost_only": _per_arm()}}  # E3 (NaN fact) is in no arm's own
+    assert summary == {"stage": "prepare", "events": 1, "coverage": coverage}
+    frame = pd.read_parquet(out / "population.parquet")
+    assert frame["event_id"].tolist() == ["E4"]
+    assert frame[["f_M0", "f_M3", "f_E-log", "f_N-log", "pred_crush"]].to_numpy().tolist() == [[6.0, 5.5, 6.0, 6.0, -12.0]]
