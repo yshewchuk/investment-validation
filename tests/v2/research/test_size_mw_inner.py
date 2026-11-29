@@ -360,3 +360,11 @@ def test_f_pins_without_f_quotes_refuses_f_inputs_incomplete(tmp_path, capsys, p
     code = RUN_MODULE.main(_inner_argv(tmp_path, _expected_file(tmp_path), "--model", "M0", "--f-pins", str(pins)))
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2 and refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "f_inputs_incomplete"
+
+
+@pytest.mark.parametrize("extra", [["--model", "M0"], ["--f-pins", "x.json"], ["--f-quotes", "m:f"], ["--fill-variant", "primary"]])
+def test_an_inner_only_flag_on_prepare_refuses_before_the_expected_file_is_read(tmp_path, capsys, passed_guard, extra):
+    code = RUN_MODULE.main(_argv(tmp_path, tmp_path / "missing.json") + extra)  # argv[1] stays "prepare"
+    refusal = json.loads(capsys.readouterr().out)
+    assert code == 2 and refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "inner_only_flags"
+    assert not (tmp_path / "out").exists()

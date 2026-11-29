@@ -44,6 +44,8 @@ def main(argv=None) -> int:
             if args.stage == "inner":
                 from experiments import size_mw_inner  # after the guard and the bounded check
                 size_mw_inner.check_model(args.model)
+            elif args.model is not None or args.f_pins is not None or args.f_quotes is not None or args.fill_variant is not None:
+                raise fail("INVALID_EXPERIMENT_SPEC", "--model, --f-pins, --f-quotes and --fill-variant apply to the inner stage only", details={"reason": "inner_only_flags"})
             args.expected_identities = expected = shared["_read_json"](args.expected)
             if not (isinstance(expected, dict) and {"plan_id", "registration_id", "seal_id", "panel_id"} <= set(expected)):
                 raise fail("INVALID_EXPERIMENT_SPEC", "--expected must be a JSON object with plan_id, registration_id, seal_id, panel_id", details={"reason": "input_unreadable"})
