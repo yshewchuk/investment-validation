@@ -40,7 +40,7 @@ def _inner_done(tmp_path, monkeypatch, m0):
     """The prepared population and the committed inner stage of every arm (M0 first): the outer stage's input."""
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
-    for arm in ("M0", "M3", "E-log", "N-log"): _inner(src, out, frames, pins, receipt, model=arm)
+    for arm in ("M0", "M3", "E-log", "N-log", "Q_raw"): _inner(src, out, frames, pins, receipt, model=arm)
     return frames, pins, src, out, receipt
 
 
@@ -261,7 +261,7 @@ def test_outer_periods_that_do_not_name_the_shared_outer_window_refuse_windows_i
     assert not out.exists() and calls == []
 
 
-@pytest.mark.parametrize("model", ["BC", "Q_raw", None])
+@pytest.mark.parametrize("model", ["BC", None])
 def test_an_unknown_model_refuses_model_unknown_before_any_input(tmp_path, monkeypatch, m0, stubbed, model):
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
     calls = []

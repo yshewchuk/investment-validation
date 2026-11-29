@@ -1,5 +1,5 @@
-"""EXP-191 S2 outer stage: an arm's 2025 stage at k = 1 under model A (M0, M3, E-log, N-log). Manual-only: no production entrypoint calls it.
-Refusals in order: prereg, the outer window from the spec's periods, bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's outer), inner_incomplete (every arm's inner must be committed), then population_mismatch in the loop.
+"""EXP-191 S2/S2b outer stage: an arm's 2025 stage at k = 1 under model A (M0, M3, E-log, N-log, Q_raw). Manual-only: no production entrypoint calls it.
+Refusals in order: prereg, the outer window from the spec's periods, bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's outer), inner_incomplete (every model's inner must be committed), then population_mismatch in the loop.
 Nothing is written before the checks. Each output month is frozen (R6) before its labels are read; the outer summary is written last (the commit)."""
 import os
 import sys
@@ -32,7 +32,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     loaded = driver._load(src, "outer", None, receipt)
     if loaded["inputs_hash"] != pop["inputs"]["inputs_hash"]: raise inner._refuse("population_changed", "the M0 inputs differ from the prepared population's")
     ids = set(src.plan_frame["event_id"].astype(str)) & set(stored["event_id"].astype(str))  # the population E
-    table, arm_binding = arms.stage_table(src, "outer", pop, model, loaded["table"])
+    table, arm_binding = arms.stage_table(src, "outer", pop, model, loaded["table"], stored, receipt)
     table = table[table.index.astype(str).isin(ids)]
     inner._check_forecasts(table, stored, model)  # the whole table, 2025 forecasts included
     if model != "M0": inner._check_forecasts(loaded["table"][loaded["table"].index.astype(str).isin(ids)], stored, "M0")  # every common row is in the reloaded M0 table, so facts_all holds its complete facts (E is within M0's rows)
@@ -40,7 +40,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     inputs_hash = content_hash({**bound, "load": loaded["inputs_hash"]})
     arm_info = {"model_id": pop["arms"][model]["model_id"], "arms": pop["arms"][model]["names"], "arm_binding": arm_binding}
     ref = None if model == "M0" else inner.summary_of(out, "M0", "outer", inputs_hash, "reference_missing")
-    inners = {a: inner.summary_of(out, a, "inner", inputs_hash, "inner_incomplete") for a in dict.fromkeys(pop["arms"][x]["run_as"] for x in arms.ARMS)}
+    inners = {a: inner.summary_of(out, a, "inner", inputs_hash, "inner_incomplete") for a in dict.fromkeys(pop["arms"][x]["run_as"] for x in arms.MODELS)}
     inner_summary = inners[model]
     (mdir := out / "models" / model).mkdir(parents=True, exist_ok=True)
     base._receipt(mdir / "receipts" / "inputs_outer.json", {**loaded["inputs"], **bound, **f.recorded, "inputs_hash": inputs_hash, "model": model, **arm_info, "inner_summary": inner_summary["content_hash"]}, "inputs_receipt_changed")
