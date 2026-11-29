@@ -89,7 +89,8 @@ def _planned_hashes(ledger_path, experiment_id):
 
 
 def require_preregistration(spec_path=SPEC_PATH, ledger_path=None, run_log_path=None, experiments_dir=None) -> dict:
-    """Return a receipt that the spec is registered, or raise (order: spec, id, stage_b, then the ledger).
+    """Return a receipt that the spec is registered, or raise (order: spec, id, location, stage_b, then the ledger).
+    Location: the spec must be the registered <id>_/spec.yaml in the experiments directory, else spec_location_mismatch.
 
     The ledger needs one PLANNED row per spec and per amendment, the last equal to the spec hash.
     """

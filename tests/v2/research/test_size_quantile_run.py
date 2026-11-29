@@ -592,3 +592,28 @@ def test_run_uses_the_selected_spec_not_the_registered_one(monkeypatch, tmp_path
     assert received == [0.4321]
     assert run_inputs["spec_hash"] == lib.spec_hash(yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8")))
     assert run_inputs["spec_hash"] != lib.spec_hash(yaml.safe_load(run_mod.SPEC_PATH.read_text(encoding="utf-8")))
+
+
+def test_a_full_run_under_a_new_id_completes_with_its_own_spec(monkeypatch, tmp_path):
+    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    new = tmp_path / "new"
+    spec = yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8"))
+    spec["id"] = "EXP-192"
+    (new / "exps" / "EXP-192_x").mkdir(parents=True)
+    spec_path = new / "exps" / "EXP-192_x" / "spec.yaml"
+    spec_path.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
+    digest = lib.spec_hash(yaml.safe_load(spec_path.read_text(encoding="utf-8")))
+    ledger_path = new / "LEDGER.csv"
+    lib.ledger_append([{**base._planned_row(digest), "id": "EXP-192"}], path=ledger_path)
+    paths = {"spec_path": spec_path, "ledger_path": ledger_path, "run_log_path": new / "results" / "run_log.jsonl",
+             "experiments_dir": new / "exps"}
+    _env(monkeypatch, world, out)
+    result = run_mod.run("cfg.json", out, None, **paths)
+    report = json.loads((out / base.REPORT).read_text(encoding="utf-8"))
+    run_inputs = json.loads((out / "run_inputs.json").read_text(encoding="utf-8"))
+    expected = lib.spec_hash(yaml.safe_load(spec_path.read_text(encoding="utf-8")))
+    assert result["mode"] == "full"
+    assert (out / base.REPORT).exists() and report["status"] == result["status"]
+    assert run_inputs["years"] == ALL_YEARS and run_inputs["years"][0] == "2022"
+    assert run_inputs["spec_hash"] == expected
+    assert report["inputs"]["spec_hash"] == expected
