@@ -1,10 +1,13 @@
 """EXP-188 S9c: run.py --stage report hands the plan frame and the sources' admitted events to size_pnl_assemble.assemble.
 The happy path stubs the assembler; the malformed-plan cases run the real assemble, where check_plan refuses first."""
 import json
+import sys
+import types
 
 import pandas as pd
+import pytest
 
-from experiments import size_pnl_assemble
+from experiments import experiment_windows, size_pnl_assemble
 from tests.v2.research.test_size_pnl_driver import (  # noqa: F401  (bounded and registered_spec are autouse fixtures)
     OK, PLAN_FRAME, _install_sources, _run_main, bounded, registered_spec, sources)
 from tests.v2.research.test_size_pnl_driver_outer import _argv_for
@@ -169,3 +172,42 @@ def test_run_py_report_stage_refuses_malformed_plans_through_the_real_assemble(t
         assert printed["refused"] == "EXPERIMENT_IDENTITY_CONFLICT", name
         assert printed["reason"] == reason, name
     assert not (tmp_path / "out" / "REPORT.md").exists()
+
+
+# ---- inner and outer stages: the spec gate runs after the receipt and before the bounded check, any read, and the --sources factory ----
+
+
+def _recording_factory(monkeypatch, calls):
+    """Make the ``--sources`` spec FAKE a factory that records each call and returns valid sources."""
+    module = types.ModuleType("exp188_fake_sources")
+    module.make = lambda args: calls.append(args) or sources()
+    monkeypatch.setitem(sys.modules, "exp188_fake_sources", module)
+
+
+@pytest.mark.parametrize("stage", ["inner", "outer"])
+@pytest.mark.parametrize("spec", [{}, {"windows": {"data_start": "2023-01-01"}}], ids=["no-windows-key", "partial-windows-block"])
+def test_run_py_refuses_a_bad_windows_block_before_the_bounded_check_and_the_sources_factory(tmp_path, monkeypatch, capsys, stage, spec):
+    run_py = _run_main()
+    monkeypatch.setattr(run_py.size_pnl_prereg, "require_preregistration", OK)
+    monkeypatch.setattr(run_py.size_pnl_prereg, "load_spec", lambda spec_path=None: (spec, "SPEC"))
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
+    calls = []
+    _recording_factory(monkeypatch, calls)
+    assert run_py.main(_argv_for(tmp_path, stage)) == 2
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["refused"] == "INVALID_EXPERIMENT_SPEC" and printed["reason"] == "windows_invalid"
+    assert calls == [] and not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("stage", ["inner", "outer"])
+def test_run_py_refuses_a_spec_that_differs_from_the_preregistered_one_before_the_sources_factory(tmp_path, monkeypatch, capsys, stage):
+    run_py = _run_main()
+    monkeypatch.setattr(run_py.size_pnl_prereg, "require_preregistration", OK)
+    monkeypatch.setattr(run_py.size_pnl_prereg, "load_spec", lambda spec_path=None: ({"windows": experiment_windows.REGISTERED.block()}, "OTHER"))
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
+    calls = []
+    _recording_factory(monkeypatch, calls)
+    assert run_py.main(_argv_for(tmp_path, stage)) == 2
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and printed["reason"] == "spec_not_preregistered"
+    assert calls == [] and not (tmp_path / "out").exists()

@@ -384,9 +384,20 @@ def test_non_registered_windows_receipt_refuses_as_unsupported_and_writes_no_rep
 
 
 def test_registered_windows_receipt_succeeds(tmp_path):
-    out = build(tmp_path, inputs_extra={"windows": REGISTERED_WINDOWS})
+    (tmp_path / "plain").mkdir()
+    (tmp_path / "windowed").mkdir()
+    plain = build(tmp_path / "plain")  # the same fixture with no windows key
+    out = build(tmp_path / "windowed", inputs_extra={"windows": REGISTERED_WINDOWS})
+    assemble_mod.assemble(plain, plan_frame(), admitted=None)
     assemble_mod.assemble(out, plan_frame(), admitted=None)
-    assert (out / "REPORT.md").exists()
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+
+    def without_content_hash(body):
+        # The windows key changes inputs_outer.json, hence outer.json's content_hash: the Run section's content_hash line is the only one that moves.
+        return [line for line in body.split("\n") if not line.startswith("- content_hash: ")]
+
+    assert without_content_hash(text) == without_content_hash((plain / "REPORT.md").read_text(encoding="utf-8"))
+    assert "| H1 | +1 | clear |" in text and "### Production audit" in text  # the happy path's verdict and section heading
 
 
 def test_changed_ticker_in_the_plan_refuses_a_full_run(tmp_path):

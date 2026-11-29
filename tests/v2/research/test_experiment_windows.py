@@ -134,6 +134,39 @@ def _non_dict_period(block):
     block["periods"][0] = "2019H2"
 
 
+def _period_start_equals_end(block):
+    block["periods"][0]["end"] = "2019-07-01"  # the first period is empty; every other field stays valid
+
+
+def _period_start_after_end(block):
+    block["periods"][0]["end"] = "2019-06-01"  # the first period ends before it starts
+
+
+def _empty_period_name(block):
+    block["periods"][0]["name"] = ""
+
+
+def _non_string_period_name(block):
+    block["periods"][0]["name"] = 2019
+
+
+def _bad_period_start_date(block):
+    block["periods"][1]["start"] = "2020-01-02"  # not the first of a month; period 0 is untouched and valid
+
+
+def _bad_period_end_date(block):
+    block["periods"][1]["end"] = "2021-02-30"  # not a real date
+
+
+def _year_1899(block):
+    block["outer_year"] = 1899  # below 1900, so rule 3 fails; every other field is consistent with 1899
+    block["data_start"] = "1898-01-01"
+    block["emit_from"] = "1898-07-01"
+    block["inner_end"] = "1899-01-01"
+    block["periods"] = [{"name": "1898H2", "start": "1898-07-01", "end": "1899-01-01"},
+                        {"name": "1899", "start": "1899-01-01", "end": "1900-01-01"}]
+
+
 # (case id, edit, the one rule the edit violates). Each edit leaves every earlier rule satisfied, so the named rule is the first to fire.
 REFUSALS = [
     ("windows-missing", _drop_block, 1),
@@ -156,6 +189,13 @@ REFUSALS = [
     ("wrong-first-start", _wrong_first_start, 7),
     ("wrong-last-end", _wrong_last_end, 7),
     ("last-period-not-outer-year", _last_period_not_the_outer_year, 7),
+    ("period-start-equals-end", _period_start_equals_end, 6),
+    ("period-start-after-end", _period_start_after_end, 6),
+    ("empty-period-name", _empty_period_name, 6),
+    ("non-string-period-name", _non_string_period_name, 6),
+    ("bad-period-start-date", _bad_period_start_date, 2),
+    ("bad-period-end-date", _bad_period_end_date, 2),
+    ("outer-year-1899", _year_1899, 3),
 ]
 
 
