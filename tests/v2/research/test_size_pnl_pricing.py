@@ -239,7 +239,7 @@ def _month_frames(chunk, table, labels, history, targets):
 
     st, frames = driver._model_state(), []
     for frame, start_m, emit in ((history, JAN, JUN), (targets, JUN, JAN)):
-        scored, bad = driver._month_scores(MID, table, frame, chunk, labels, start_m, st)
+        scored, bad = driver._month_scores(MID, table, frame, chunk, labels, start_m, st, driver.experiment_windows.REGISTERED)
         frames += driver._month(MID, frame, scored, bad, chunk, start_m, st, emit_from=emit, sessions=sessions, gate=gate)
     return frames
 

@@ -15,7 +15,7 @@ import pytest
 from engine.v2.data import errors as data_errors
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError, fail
-from experiments import size_pnl_driver as driver
+from experiments import experiment_windows, size_pnl_driver as driver
 from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as tuning
 from experiments.size_pnl_shortvol import Refusal
@@ -92,6 +92,12 @@ def structure_gate_passes(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def registered_spec(monkeypatch):
+    """run() reads the spec's windows block; the fake receipt's spec hash is "SPEC", so the spec under it carries the registered windows."""
+    monkeypatch.setattr(driver.size_pnl_prereg, "load_spec", lambda spec_path=None: ({"windows": experiment_windows.REGISTERED.block()}, "SPEC"))
+
+
+@pytest.fixture(autouse=True)
 def equivalence_passes(monkeypatch):
     """The fast-path preflight passes on every chunk unless a test replaces it, so the stubbed pools still hold."""
     monkeypatch.setattr(driver, "_equivalence", lambda *args, **kwargs: {"checked": 1, "skipped": 0, "max_abs_diff": 0.0})
@@ -114,7 +120,7 @@ def stubs(monkeypatch):
                              "edge": events["pred_abs_move"] - events["implied_move"], "cutoff": np.nan, "rel_spread": np.nan,
                              "status": "undetermined", "reason": "thin_history"})
 
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: None)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw: None)
     monkeypatch.setattr(driver.shortvol, "simulate", SIMS)
     monkeypatch.setattr(driver.shortvol, "score_events", fake_scored)
     monkeypatch.setattr(driver.shortvol, "decide", lambda scored: scored.assign(cutoff=np.nan))
@@ -269,7 +275,7 @@ def test_an_event_unsimulable_under_one_model_leaves_for_every_model(tmp_path, s
         seen["twin"].attrs["twin"] = True
         return {mid: tables[mid], "twin": {**tables[mid], "table": seen["twin"]}}
 
-    def sims_of(chunk_, events, table, labels):
+    def sims_of(chunk_, events, table, labels, windows):
         return {e: (None if table.attrs.get("twin") and e == "E2" else "sim") for e in events["event_id"]}
 
     monkeypatch.setattr(readers, "model_tables", twinned)
@@ -309,7 +315,7 @@ def test_an_event_declined_at_unity_stays_in_every_models_items_as_a_non_trade(t
         seen["twin"].attrs["twin"] = True
         return {mid: tables[mid], "twin": {**tables[mid], "table": seen["twin"]}}
 
-    def sims_of(chunk_, events, table, labels):  # the twin's E2 is marked; a marked sim is still a simulation
+    def sims_of(chunk_, events, table, labels, windows):  # the twin's E2 is marked; a marked sim is still a simulation
         return {e: ("undetermined" if table.attrs.get("twin") and e == "E2" else "sim") for e in events["event_id"]}
 
     def scored_of(chunk_, events, sims, name, *, alpha=0.5, **kw):  # the twin's E2 is declined
@@ -343,7 +349,7 @@ def test_an_entry_quote_unusable_event_is_a_missing_fact_and_stays_in_the_items(
         seen["twin"].attrs["twin"] = True
         return {mid: tables[mid], "twin": {**tables[mid], "table": seen["twin"]}}
 
-    def sims_of(chunk_, events, table, labels):  # the twin's E2 is marked; a marked sim is still a simulation
+    def sims_of(chunk_, events, table, labels, windows):  # the twin's E2 is marked; a marked sim is still a simulation
         return {e: ("undetermined" if table.attrs.get("twin") and e == "E2" else "sim") for e in events["event_id"]}
 
     def scored_of(chunk_, events, sims, name, *, alpha=0.5, **kw):  # the twin's E2 has no usable entry quote
@@ -388,7 +394,7 @@ def _cutoff_pools(tmp_path, monkeypatch, e1_available):
 
     pools = []
     monkeypatch.setattr(driver, "build_pool",
-                        lambda table, labels: pools.append((set(table.index.astype(str)), set(labels.index.astype(str)))))
+                        lambda table, labels, **kw:pools.append((set(table.index.astype(str)), set(labels.index.astype(str)))))
     use_chunks(monkeypatch, [("2023Q2", chunk("E1", "E2"))])
     driver.run(sources(plan_frame=plan, fetch=fetch), "inner", tmp_path, prereg=OK)
     return pools
@@ -433,7 +439,7 @@ def test_residual_pool_excludes_history_missing_from_any_ready_model(tmp_path, s
         return {mid: {**tables[mid], "table": pd.concat([base, old])}, "twin": {**tables[mid], "table": base.copy()}}
 
     monkeypatch.setattr(readers, "model_tables", twinned)
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: pools.append(set(table.index.astype(str))))
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw:pools.append(set(table.index.astype(str))))
     use_chunks(monkeypatch, [("2023Q2", chunk("E1", "E2"))])
     driver.run(sources(), "inner", tmp_path, prereg=OK)
     assert len(pools) >= 2 and not any("H1" in pool for pool in pools)

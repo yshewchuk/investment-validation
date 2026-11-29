@@ -5,8 +5,8 @@ import json
 import pandas as pd
 
 from experiments import size_pnl_assemble
-from tests.v2.research.test_size_pnl_driver import (  # noqa: F401  (bounded is an autouse fixture)
-    OK, PLAN_FRAME, _install_sources, _run_main, bounded, sources)
+from tests.v2.research.test_size_pnl_driver import (  # noqa: F401  (bounded and registered_spec are autouse fixtures)
+    OK, PLAN_FRAME, _install_sources, _run_main, bounded, registered_spec, sources)
 from tests.v2.research.test_size_pnl_driver_outer import _argv_for
 
 LADDER = {"band": {"E1": 0.1, "E3": -0.2}}
