@@ -978,7 +978,7 @@ EXP-188: `size_pnl_{inputs,outer_inputs}` bind v14 and 2025 forecasts; `size_pnl
 EXP-190 (`guides/size_quantile_move_design.md`): `size_quantile_prereg` never writes ledger; refuses `stage_b_pending` pre-settlement (`planned_row_*`, `spec_*`, `preregistered*`, `experiment_id_conflict`, `ledger_malformed`, `run_log_malformed`). `size_quantile_binding.{bind_grid,bind_b3}` check unverified v14: `v14_{grid,selection,report}_mismatch`, `m3_unbound`, `b3_unbound`.
 `size_quantile_sources.load_sealed_panel`: admission precedes rows (`registration_schema_unknown`, `panel_binding_mismatch`, `dictionary_mismatch`, `panel_mismatch`, `admission_empty`, `sealed_malformed`; `size_pnl_sources`/resource errors propagate). `training_labels`: admitted ids only (`HOLDOUT_ACCESS_DENIED`, `event_ids_invalid`), before-cutoff.
 `size_quantile_folds.annual_folds` (`fold_parity_mismatch`, `sealed_malformed`, `years_invalid`, `POPULATION_COLLAPSED`).
-`size_quantile_y0.y0_report`: `y0_{inputs_invalid,none}`, `sealed_malformed`, `RESOURCE_LIMIT_EXCEEDED`; chain cap 512 MiB (either size) → `RESULT_LIMIT_EXCEEDED`; bad caps → `QUERY_NOT_BOUNDED`.
+`size_quantile_y0.y0_report`: `y0_{inputs_invalid,none}`, `sealed_malformed`, `RESOURCE_LIMIT_EXCEEDED`; chain cap 768 MiB (either size) → `RESOURCE_LIMIT_EXCEEDED`; bad caps → `QUERY_NOT_BOUNDED`.
 `widen_coverage` (manual W0a CLI, no production caller): whole report or none ([contract](README.md#widening-coverage-report-w0a)).
 `size_quantile_baselines.{pool,band,implied}_quantiles`: unscored `forecast_missing`/`refused_draw`/`non_finite_output`/`pool_too_small`/`implied_move_invalid`; bad input `ValueError`.
 `size_quantile_b3`: unbound year→`not_testable`; `b3_{plan_mismatch,series_unbound}`, `duplicate_event_id`; binder refusals propagate.
@@ -989,7 +989,7 @@ EXP-190 (`guides/size_quantile_move_design.md`): `size_quantile_prereg` never wr
 `size_quantile_stage_a.run_stage_a`: `stage_a_{years_invalid,report_changed,tails_mismatch,b3_changed}`, `spec_changed`, `implied_move_unbound`, reader/B3/arm-S-refusals; atomic v4 report.
 `size_quantile_run` (entry/smoke; 8 GiB watchdog→`RESOURCE_LIMIT_EXCEEDED`): `smoke_{tickers_invalid,out_dir_not_fresh}`, `{input_unreadable,out_dir_not_directory,run_inputs_changed}`; guard, pre-label/B3 refusals precede fits; smoke: no verdict.
 `size_quantile_amendment` (A1 re-read): `amendment_missing`, `amended_*`.
-`size_quantile_stage_b_{run,receipt}`: `stage_b_amendment_pending`; `stage_a_not_passed`, `input_too_large`, publish `OSError`→`WORKSPACE_REFUSED`/`run_inputs_publish_failed`, `stage_b_stage_not_built`.
+`size_quantile_stage_b_{run,receipt,quantiles}`→`stage_b_{run_inputs,quantiles}.json`: `stage_b_amendment_pending`; `stage_a_not_passed`, `input_too_large`, publish `OSError`→`WORKSPACE_REFUSED`/`run_inputs_publish_failed`, `quantile_{receipt_unbound,inputs_unbound,rebuild_mismatch}`/`quantiles_changed`/`stage_b_stage_not_built`.
 
 ## Fill model F
 
@@ -1010,4 +1010,4 @@ EXP-189 ([design](../guides/fair_value_fill_design.md)). `fair_value_carry` pric
 |Invalid pricer input|NaN|
 |Missing column, duplicate quote/vol key, invalid `right`/`quote_repaired`|`FairValueRefusal` (`EXPERIMENT_IDENTITY_CONFLICT`), no partial output|
 |`fair_value_inputs`/`fair_value_run`/`fair_value_fit`/`size_width_f_quotes`/`size_width_f_select`(`fill_variant_unexpected`) check fails|`EXPERIMENT_IDENTITY_CONFLICT`|
-|`fair_value_inputs`/`fair_value_run`/`fair_value_fit`/`size_width_f_quotes`/`size_width_f_select`/`size_width_a_fills`(`input_too_large`) cap exceeded|`RESOURCE_LIMIT_EXCEEDED`|
+|`fair_value_inputs`/`fair_value_run`/`fair_value_fit`/`size_width_f_quotes`/`size_width_f_select`/`size_width_a_fills`(`input_too_large`)/`size_width_f_chains`(`decode_cap_exceeded`) cap exceeded|`RESOURCE_LIMIT_EXCEEDED`|

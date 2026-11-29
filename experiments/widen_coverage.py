@@ -21,11 +21,11 @@ from engine.v2.research._pricing import AMC, BMO, trading_calendar_from_snapshot
 from engine.v2.research.progress import Progress, decision, stage
 from experiments.native_registration import read_native_registration
 from experiments.size_pnl_sources import (_bound_snapshot, _config, _open, _read_json, _refuse, _snapshot,
-                                          _snapshot_mismatch, derive_panel_id)
+                                          CHAIN_MAX_OBJECT_BYTES, chain_decode_cap, _snapshot_mismatch, derive_panel_id)
 from experiments.size_pnl_tables import _session, windows
 from experiments.size_quantile_sources import load_sealed_panel
 from experiments.size_quantile_stage_a import _publish
-from experiments.size_quantile_y0 import CHAIN_MAX_OBJECT_BYTES, _parse, capped_chain_keys
+from experiments.size_quantile_y0 import _parse, capped_chain_keys
 
 YEARS = range(2016, 2026)
 CHAIN_SHARE_FLOOR = 0.45  # EXP-190's floor: reported only, never a refusal
@@ -58,8 +58,9 @@ def coverage(sealed, *, calendar=trading_calendar_from_snapshot, chain_keys=capp
                 for key in keys:
                     months[(key[1].year, key[1].month)].add(key)
             present = set()
-            for ym in sorted(months):
-                present |= chain_keys(repo, snap, sorted(months[ym]), max_object_bytes=CHAIN_MAX_OBJECT_BYTES)
+            with chain_decode_cap(CHAIN_MAX_OBJECT_BYTES):
+                for ym in sorted(months):
+                    present |= chain_keys(repo, snap, sorted(months[ym]), max_object_bytes=CHAIN_MAX_OBJECT_BYTES)
             n, with_c = len(mine), sum(all(k in present for k in keys) for keys in pairs)
             share = "na" if not n else f"{with_c / n:.3f}"
             rows.append({"year": str(year), "events": n, "no_window": drops, "with_chains": with_c,
@@ -98,10 +99,9 @@ def _build(conn, store, cfg, spec, ref, readers):
               "sealed_binding": sealed["binding"], "snapshot_id": cfg["snapshot_id"],
               "snapshot_hash": content_hash(snapshot_doc), "production_table_hash": table.manifest_hash,
               "event_ids_hash": content_hash(counted["event_ids"])}
-    body = {"schema_version": "widen_coverage.v1", "stages": ["chain_keys"], "inputs": inputs,
+    return {"schema_version": "widen_coverage.v1", "stages": ["chain_keys"], "inputs": inputs,
             "chain_share_floor": CHAIN_SHARE_FLOOR, "years_below_floor": counted["years_below_floor"],
             "dropped": counted["dropped"], "years": counted["years"]}
-    return body
 
 
 def run(config_path, out_path, **readers):

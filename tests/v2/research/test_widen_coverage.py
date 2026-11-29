@@ -15,7 +15,7 @@ from engine.v2.research._pricing import TradingCalendar
 from experiments import widen_coverage as wc
 from tests.test_v2_research_chain_read_cap import _commit_chains, _rows
 
-CAP = 536870912  # 512 MiB, hand-written
+CAP = 805306368  # 768 MiB, hand-written
 EXCLUDED = 5  # the sealed panel's excluded_events
 # (event_id, ticker, event_date, session, entry, exit, chain). Entry/exit are the hand-written calendar dates for the
 # event's own session: AMC = (day, next weekday); BMO = (previous weekday, day). None means the calendar has no close.
@@ -266,6 +266,19 @@ def test_a_memory_error_in_the_chain_reads_is_a_resource_refusal_with_no_output_
     with pytest.raises(OpsError) as exc:
         wc.run("config.json", str(tmp_path / "coverage.json"), **fakes.readers())
     assert exc.value.problem.code == "RESOURCE_LIMIT_EXCEEDED"
+    assert exc.value.problem.retryable is False
+    assert os.listdir(tmp_path) == []
+    assert seen["conns"][0].closed
+
+
+def test_a_decode_cap_refusal_from_the_chain_reads_is_a_resource_refusal_with_no_output_and_a_closed_catalog(
+        monkeypatch, tmp_path):
+    fakes = Fakes(chain_error=data_fail("RESULT_LIMIT_EXCEEDED", "object exceeds max_object_bytes"))
+    seen = _world(monkeypatch, fakes)
+    with pytest.raises(OpsError) as exc:
+        wc.run("config.json", str(tmp_path / "coverage.json"), **fakes.readers())
+    assert exc.value.problem.code == "RESOURCE_LIMIT_EXCEEDED"
+    assert exc.value.problem.details == {"reason": "decode_cap_exceeded", "max_object_bytes": 805306368}
     assert exc.value.problem.retryable is False
     assert os.listdir(tmp_path) == []
     assert seen["conns"][0].closed
