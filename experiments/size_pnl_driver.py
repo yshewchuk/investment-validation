@@ -91,10 +91,12 @@ def _window(stage, windows=experiment_windows.REGISTERED):
     return (windows.warmup_start, windows.outer_end) if stage == "outer" else windows.inner
 
 
-def _prepare(src, stage, ids=None, windows=experiment_windows.REGISTERED):
-    """Steps 2-4: bind run, roster, models; read production and tables. Returns (roster, bound_tables, production)."""
+def _prepare(src, stage, ids=None, windows=experiment_windows.REGISTERED, binding=None):
+    """Steps 2-4: bind run, roster, models; read production and tables. Returns (roster, bound_tables, production).
+    ``binding`` is the spec's declared selection binding; None (the default) is the selected binding, so pre-selection sources refuse."""
     check_sources(src)
     if stage not in STAGES: raise ValueError(f"stage must be one of {STAGES}, got {stage!r}")
+    inputs.require_declared_binding(src.selection, binding)  # before any source read
     start, end = (windows.data_start, windows.outer_end) if stage == "outer" else windows.inner  # the outer pool needs all history from data_start
     identity = inputs.bind_run(src.plan, src.read, expected=src.expected, panel_id=src.panel_id)
     roster = inputs.resolve_roster(src.plan, src.selection, outer_year=windows.outer_year, pair_candidates=src.pair_candidates, blend_ids=src.blend_ids)
@@ -547,13 +549,14 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_pnl_prereg.require_p
     spec, digest = size_pnl_prereg.load_spec()
     if digest != receipt["spec_hash"]: raise Refusal(_CONFLICT, "the spec differs from the preregistered one", {"reason": "spec_not_preregistered"})
     windows = experiment_windows.parse_windows(spec)  # before any store read or source call
+    binding = inputs.selection_binding(spec)  # the hash-checked spec, never the factory's argument
     _log(f"window data_start={windows.data_start} emit_from={windows.emit_from} inner_end={windows.inner_end} outer_year={windows.outer_year} periods={','.join(p[0] for p in windows.periods)}")
     # The supervisor owns heavy jobs: this run must sit under tools/bounded_run.py --heavy.
     if os.environ.get("BOUNDED_RUN_NESTED") != "1":
         raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     check_sources(src)
     out, ids = Path(out_dir), _smoke(src, event_ids)
-    roster, bound_tables, production = _prepare(src, stage, ids, windows)  # refuses any stage but "inner" or "outer" before reading
+    roster, bound_tables, production = _prepare(src, stage, ids, windows, binding)  # refuses any stage but "inner" or "outer" before reading
     tables = bound_tables["tables"]
     ready = _ready(tables, ids)
     excluded = {mid: e["reason"] for mid, e in tables.items() if e["status"] != "ready"}
@@ -589,7 +592,7 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_pnl_prereg.require_p
             "crush_table_hash": src.crush_table_hash, "windows": windows.block()}
     if stage == "outer":  # preflight: a refusal here leaves no outer input receipt, and no chunk is built
         if not ready: raise _no_ready()
-        _, inner_bound, inner_production = _prepare(src, "inner", ids, windows)  # the inner window's bindings, to match inputs_inner.json
+        _, inner_bound, inner_production = _prepare(src, "inner", ids, windows, binding)  # the inner window's bindings, to match inputs_inner.json
         inner_ready = _drop_facts_missing(src, _ready(inner_bound["tables"], ids), facts_all)
         inner_ready = _drop_ids(inner_ready, _unlabelled(inner_window, labels))  # the same label drop as the inner run
         inner_tables = {mid: _table_binding(e, ids) for mid, e in inner_ready.items()}
