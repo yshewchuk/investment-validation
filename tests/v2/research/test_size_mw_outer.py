@@ -27,7 +27,7 @@ M0_ID = content_hash({"source": "production", "candidate_id": "size_v1_4", "targ
 def pools(monkeypatch):
     """The pool is not under test here (the stubbed pricing ignores it): a recorder of each month's (rows, labels) arguments to build_pool."""
     calls = []
-    monkeypatch.setattr(outer, "build_pool", lambda rows, labels: calls.append((rows.copy(), labels.copy())))
+    monkeypatch.setattr(outer, "build_pool", lambda rows, labels, **kw: calls.append((rows.copy(), labels.copy())))
     return calls
 
 

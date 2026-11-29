@@ -106,7 +106,7 @@ def test_the_happy_run_writes_the_month_files_and_a_bound_summary(tmp_path, monk
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
     pools = []
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: pools.append((rows.copy(), labels.copy())))
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels, **kw: pools.append((rows.copy(), labels.copy())))
     capsys.readouterr()
     summary = _inner(src, out, frames, pins, receipt)
     captured = capsys.readouterr()

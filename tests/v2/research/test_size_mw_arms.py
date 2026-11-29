@@ -170,7 +170,7 @@ def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts
         seen.append(table.copy())
         return real_pool(table, labels, plan, period)
     monkeypatch.setattr(inner, "pool_inputs", recorded_pool)
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: pooled.append(rows.copy()))
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels, **kw: pooled.append(rows.copy()))
     summary = _inner(src, out, frames, pins, receipt, model="M3")
     assert summary == {"stage": "inner", "model": "M3", "months": 1, "output_months": 1}
     assert len(seen) == 1 and set(seen[0].index.astype(str)) == {"E1", "E2", "E3", "E4"} and (seen[0]["pred_move"] == 5.5).all()
@@ -424,7 +424,7 @@ def test_an_arm_event_m0_lacks_is_never_simulated_pooled_or_scored(tmp_path, mon
         return real_sim(chunk, events, pool, **kw)
     monkeypatch.setattr(f_run, "_sim", recording)
     inner_pools = []
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: inner_pools.append(rows.copy()))
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels, **kw: inner_pools.append(rows.copy()))
     _inner(src, out, frames, pins, receipt, model="M0")
     pool_mark = len(inner_pools)
     m3_inner = _simulated_during(seen, lambda: _inner(src, out, frames, pins, receipt, model="M3"))

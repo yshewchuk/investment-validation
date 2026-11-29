@@ -1,5 +1,5 @@
 """EXP-191 S2/S2b inner stage: an arm's stage at k = 1 under model A (M0, M3, E-log, N-log, Q_raw). Manual-only: no production entrypoint calls it.
-Refusals in order: prereg, bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's inner), then population_mismatch in the loop.
+Refusals in order: prereg, windows_invalid (the spec's windows), bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's inner), then population_mismatch in the loop.
 Nothing is written before the reference check. The summary is written last (the commit). No resume or skip logic (a later slice)."""
 import os
 import sys
@@ -95,10 +95,11 @@ def _write_labels(mdir, period, events, labels):
 
 def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregistration) -> dict:
     """The arm's inner stage at k = 1: per output month a scored and a labels file under models/<arm>, then the stage summary (written last)."""
-    receipt = prereg()
+    receipt = prereg(); windows = arms.windows_of(receipt)
     if os.environ.get("BOUNDED_RUN_NESTED") != "1": raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     base.check_sources(src); check_model(model)
     started = time.monotonic(); print(f"[size_mw] stage=inner start model={model} rss={base._rss_mb():.0f}MB", file=sys.stderr)
+    arms.log_window(windows, model)
     f = select.open_run(receipt["fill_model"], f_inputs, src.plan_frame, src.snapshot_id)  # refuses before any quote read
     if f is None: raise _refuse("fill_model_missing", "the spec selects no fill model; M0 is priced under model A")
     out = Path(out_dir)
@@ -106,13 +107,13 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     run_as = pop["arms"][model]["run_as"]
     if run_as != model: print(f"[size_mw] {model} shares its model_id with {run_as}: it runs as {run_as}", file=sys.stderr)
     model = run_as
-    loaded = driver._load(src, "inner", None, receipt)
+    loaded = driver._load(src, "inner", None, receipt, windows=windows)
     if loaded["inputs_hash"] != pop["inputs"]["inputs_hash"]: raise _refuse("population_changed", "the M0 inputs differ from the prepared population's")
     ids = set(src.plan_frame["event_id"].astype(str)) & set(stored["event_id"].astype(str))  # the population E: every table, pool and comparison is on it
     table, arm_binding = arms.stage_table(src, "inner", pop, model, loaded["table"], stored, receipt)
     table = table[table.index.astype(str).isin(ids)]
-    _check_forecasts(table, stored, model, pd.Timestamp(base.OUTER[0]))  # 2023-24 rows only: the 2025 forecasts are the outer stage's to bind
-    if model != "M0": _check_forecasts(loaded["table"][loaded["table"].index.astype(str).isin(ids)], stored, "M0", pd.Timestamp(base.OUTER[0]))  # every common row is in the reloaded M0 table, so facts_all holds its complete facts (E is within M0's rows)
+    _check_forecasts(table, stored, model, pd.Timestamp(windows.inner_end))  # rows before inner_end only: the outer year's forecasts are the outer stage's to bind
+    if model != "M0": _check_forecasts(loaded["table"][loaded["table"].index.astype(str).isin(ids)], stored, "M0", pd.Timestamp(windows.inner_end))  # every common row is in the reloaded M0 table, so facts_all holds its complete facts (E is within M0's rows)
     bound = {"population_receipt": pop["content_hash"], "population_sha256": pop["population_sha256"], "fill_model": f.binding}
     inputs_hash = content_hash({**bound, "load": loaded["inputs_hash"]})
     arm_info = {"model_id": pop["arms"][model]["model_id"], "arms": pop["arms"][model]["names"], "arm_binding": arm_binding}
@@ -120,15 +121,15 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     (mdir := out / "models" / model).mkdir(parents=True, exist_ok=True)
     base._receipt(mdir / "receipts" / "inputs_inner.json", {**loaded["inputs"], **bound, **f.recorded, "inputs_hash": inputs_hash, "model": model, **arm_info}, "inputs_receipt_changed")
     sweep = _AtP(ks=(1.0,), pricing=f.pricing, ladder=True)
-    sweep.store = store.open_store(mdir, "inner", sweep.pricing)
-    months = list(driver._months(src, loaded["plan"], table, loaded["facts_all"], loaded["exits"], base.INNER_EMIT_FROM))
+    sweep.store = store.open_store(mdir, "inner", sweep.pricing, windows)
+    months = list(driver._months(src, loaded["plan"], table, loaded["facts_all"], loaded["exits"], pd.Timestamp(windows.emit_from)))
     print(f"[size_mw] inner materialised months={len(months)} rss={base._rss_mb():.0f}MB", file=sys.stderr)
     sweep.store.print_entry_coverage(c for c, _e, _o in months)  # before any exit quote or outcome is priced
     total, record = driver._total(loaded["plan"]), {}
     for done, (chunk, events, output) in enumerate(months, start=1):
         period = driver._period(events)
         cutoff, rows, printed = pool_inputs(table, loaded["labels"], src.plan_frame, period)
-        pool = build_pool(rows, printed)
+        pool = build_pool(rows, printed, floor=pd.Timestamp(windows.data_start))
         sims = sweep.pricing.simulate(chunk, events, pool, draws=DRAWS)
         simulated = sorted(str(e) for e in events["event_id"] if sims.get(str(e)) is not None)
         check_simulated(ref, period, content_hash(simulated), model)
