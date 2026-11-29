@@ -42,10 +42,33 @@ PAIR_RECIPES = {
 ROLES = ("M0", "M1", "M2", "M3", "M4", "M5") + PAIR_ROLES
 MAX_MODELS = 12
 LEAD = 1
+PRE_SELECTION = "pre_selection"
+_M0 = ("production", "size_v1_4", "none")
 
 
 def _conflict(reason, message):
     return fail(_CONFLICT, message, details={"reason": reason})
+
+
+def selection_binding(spec):
+    """The binding mode the experiment spec declares: None (selected) or PRE_SELECTION. Any other declaration refuses."""
+    if spec is None or (isinstance(spec, dict) and "selection_binding" not in spec):
+        return None
+    if isinstance(spec, dict) and spec["selection_binding"] == PRE_SELECTION:
+        return PRE_SELECTION
+    raise fail("INVALID_EXPERIMENT_SPEC", "the experiment spec declares an unknown selection binding",
+               details={"reason": "selection_binding_invalid"})
+
+
+def pre_selection_record():
+    """The selection record stand-in of the pre-selection binding: no selections, no winners."""
+    return {"binding_mode": PRE_SELECTION, "selections": []}
+
+
+def _non_m0():
+    print("[pnl_inputs] refused: reason=pre_selection_non_m0", file=sys.stderr)
+    return fail("INVALID_EXPERIMENT_SPEC", "the pre-selection binding admits only the M0 arm",
+                details={"reason": "pre_selection_non_m0"})
 
 
 def bind_run(plan, read, *, expected, panel_id):
@@ -202,8 +225,8 @@ def _pair(cands, extra, pair_candidates, role):
     return ("v14", candidate_id, transform), None
 
 
-def resolve_roster(plan, selection, *, outer_year, pair_candidates, blend_ids):
-    """Pre-registered roster for one outer year. No P&L is read."""
+def _selected_found(plan, selection, outer_year, pair_candidates, blend_ids):
+    """Each role's (spec, reason) under the selected binding: the selection record and the plan's pre-registered mappings."""
     cands = {c["candidate_id"]: c for c in plan["candidates"]}
     blends = {b["blend_id"] for b in plan.get("blends", [])}
     selection_block = plan.get("selection")
@@ -212,7 +235,7 @@ def resolve_roster(plan, selection, *, outer_year, pair_candidates, blend_ids):
     item = items[0] if items else {}
     winners = item.get("winners", {})
     found = {
-        "M0": (("production", "size_v1_4", "none"), None),
+        "M0": (_M0, None),
         "M1": _pick(cands, item.get("selected_candidate_id"), "winner_unresolved", blends),
         "M2": _pick(cands, winners.get("rmse", {}).get("candidate_id"), "winner_unresolved", blends),
         "M3": _pick(cands, winners.get("mae", {}).get("candidate_id"), "winner_unresolved", blends),
@@ -221,6 +244,16 @@ def resolve_roster(plan, selection, *, outer_year, pair_candidates, blend_ids):
     }
     for role in PAIR_ROLES:
         found[role] = _pair(cands, extra, pair_candidates, role)
+    return found
+
+
+def resolve_roster(plan, selection, *, outer_year, pair_candidates, blend_ids):
+    """Pre-registered roster for one outer year. No P&L is read. A pre-selection record admits only the M0 arm."""
+    pre = isinstance(selection, dict) and "binding_mode" in selection
+    if pre and (selection != pre_selection_record() or pair_candidates or blend_ids):
+        raise _non_m0()
+    found = ({role: (_M0, None) if role == "M0" else (None, "selection_absent") for role in ROLES} if pre
+             else _selected_found(plan, selection, outer_year, pair_candidates, blend_ids))
 
     models, not_testable, role_model = {}, [], {}
     for role in ROLES:
@@ -252,7 +285,12 @@ def resolve_roster(plan, selection, *, outer_year, pair_candidates, blend_ids):
         ids = [role_model.get(role) for role in members]
         blocked = bool(dead & set(members)) or ids[0] == ids[1]
         pairs[pid] = "not_testable" if blocked else "testable"
-    return {"models": list(models.values()), "not_testable": not_testable, "pairs": pairs}
+    roster = {"models": list(models.values()), "not_testable": not_testable, "pairs": pairs}
+    if pre:
+        roster["binding_mode"] = PRE_SELECTION
+        print(f"[pnl_inputs] binding mode={PRE_SELECTION} models=M0 not_testable={len(not_testable)} reason=selection_absent",
+              file=sys.stderr)
+    return roster
 
 
 def _bind_blend(plan, read, blend_id, admit):
@@ -269,7 +307,9 @@ def _bind_blend(plan, read, blend_id, admit):
 
 
 def bind_models(plan, read, roster, admit):
-    """Bind every v14 model in the roster; production is deferred to S2b."""
+    """Bind every v14 model in the roster; production is deferred to S2b. A pre-selection roster must hold only M0, before any read."""
+    if roster.get("binding_mode") == PRE_SELECTION and [(m["kind"], m["roles"]) for m in roster["models"]] != [("production", ["M0"])]:
+        raise _non_m0()
     out = {}
     for model in roster["models"]:
         if model["kind"] == "production":
