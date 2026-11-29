@@ -2,6 +2,7 @@
 
 The shifted block and every expected value are written out by hand here; nothing calls the code under test to make an oracle."""
 import json
+from datetime import date
 
 import pandas as pd
 import pytest
@@ -31,6 +32,11 @@ CASES = {"missing": {k: v for k, v in SHIFTED_RECEIPT.items() if k != "windows"}
          "none": {**SHIFTED_RECEIPT, "windows": None},
          "periods_differ": {**SHIFTED_RECEIPT, "periods": ["2023H2", "2024", "2025"]},
          "outer_2024": {**SHIFTED_RECEIPT, "periods": ["2022H2", "2023", "2024"], "windows": OUTER_2024}}
+# the hand-written message fragment each refusal carries
+MESSAGES = {"missing": "windows invalid: rule 1: the spec has no windows object",
+            "none": "windows invalid: rule 1: the spec has no windows object",
+            "periods_differ": "periods must be the names of the windows block's periods",
+            "outer_2024": "outer year must have the shared loader's outer window"}
 
 
 # ---- A: the windows refusal comes before the bounded check, and writes nothing ----------
@@ -43,7 +49,8 @@ def test_a_windows_refusal_precedes_the_bounded_check_and_writes_nothing(tmp_pat
     run = {"prepare": lambda: prepare.run(sources(), out, prereg=lambda: receipt),
            "inner": lambda: inner.run(sources(), out, model="M0", f_inputs=None, prereg=lambda: receipt),
            "outer": lambda: outer.run(sources(), out, model="M0", f_inputs=None, prereg=lambda: receipt)}[stage]
-    _refused("windows_invalid", run)
+    exc = _refused("windows_invalid", run)
+    assert exc.code == "INVALID_EXPERIMENT_SPEC" and MESSAGES[case] in exc.problem.message
     assert not out.exists()
 
 
@@ -52,6 +59,21 @@ def test_a_windows_refusal_precedes_the_bounded_check_and_writes_nothing(tmp_pat
 def test_a_guard_receipt_without_windows_is_refused_windows_invalid_by_main(tmp_path, monkeypatch, capsys):
     monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
     monkeypatch.setattr(guard, "require_preregistration", lambda *a, **k: {key: value for key, value in RECEIPT.items() if key != "windows"})
+    code = RUN_MODULE.main(_argv(tmp_path, tmp_path / "missing.json", sources_spec="no_such_module_exp191_windows:make"))
+    refusal = json.loads(capsys.readouterr().out)
+    assert code == 2 and refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "windows_invalid"
+
+
+def test_a_guard_receipt_with_date_objects_in_windows_is_refused_windows_invalid_by_main(tmp_path, monkeypatch, capsys):
+    # what yaml.safe_load yields for unquoted dates: datetime.date objects, which json.dumps cannot write
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
+    dated = {"data_start": date(2022, 1, 1), "emit_from": date(2022, 7, 1), "inner_end": date(2025, 1, 1), "outer_year": 2025,
+             "periods": [{"name": "2022H2", "start": date(2022, 7, 1), "end": date(2023, 1, 1)},
+                         {"name": "2023", "start": date(2023, 1, 1), "end": date(2024, 1, 1)},
+                         {"name": "2024", "start": date(2024, 1, 1), "end": date(2025, 1, 1)},
+                         {"name": "2025", "start": date(2025, 1, 1), "end": date(2026, 1, 1)}]}
+    receipt = {**SHIFTED_RECEIPT, "windows": dated}
+    monkeypatch.setattr(guard, "require_preregistration", lambda *a, **k: receipt)
     code = RUN_MODULE.main(_argv(tmp_path, tmp_path / "missing.json", sources_spec="no_such_module_exp191_windows:make"))
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2 and refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "windows_invalid"

@@ -247,6 +247,17 @@ def test_the_receipt_has_exactly_the_checked_fields(tmp_path):
     assert {k: receipt["fill_model"][k] for k in ("id", "constants_id", "fvf_id")} == {"id": "A", "constants_id": CONSTANTS, "fvf_id": FVF}
 
 
+def test_a_populated_windows_block_passes_through_unchanged(tmp_path):
+    block = {"data_start": "2023-01-01", "emit_from": "2023-07-01", "inner_end": "2025-01-01", "outer_year": 2025,
+             "periods": [{"name": "2023H2", "start": "2023-07-01", "end": "2024-01-01"},
+                         {"name": "2024", "start": "2024-01-01", "end": "2025-01-01"},
+                         {"name": "2025", "start": "2025-01-01", "end": "2026-01-01"}]}  # quoted string dates, hand-written
+    spec, digest = _variant(tmp_path, lambda s: s.update(windows=block))
+    receipt = guard.require_preregistration(spec, _ledger(tmp_path, digest))
+    assert receipt["spec_hash"] == digest
+    assert receipt["windows"] == block
+
+
 def test_no_call_writes_the_ledger_or_creates_a_file(tmp_path):
     spec, digest = _copy(tmp_path)
     ledger = _ledger(tmp_path, digest)
