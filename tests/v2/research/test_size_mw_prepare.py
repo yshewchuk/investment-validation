@@ -41,12 +41,34 @@ def _load_run():
 RUN_MODULE = _load_run()
 
 
+REAL_PREPARE = base._prepare
+OTHERS = {}  # arm -> function of the M0 table giving that arm's table; reset per test
+
+
+def _with_arms(src, stage, ids=None):
+    """The real _prepare, then a fake candidate model id-<arm> for each arm the roster lacks: its table is OTHERS[arm](M0's), else M0's."""
+    roster, bound, production = REAL_PREPARE(src, stage, ids)
+    m0 = next(m["model_id"] for m in roster["models"] if "M0" in m["roles"])
+    models, tables = list(roster["models"]), dict(bound["tables"])
+    for arm in ("M3", "E-log", "N-log"):
+        if any(arm in m["roles"] for m in models): continue
+        models.append({"model_id": f"id-{arm}", "roles": [arm], "kind": "candidate"})
+        tables[f"id-{arm}"] = {**tables[m0], "table": OTHERS[arm](tables[m0]["table"]) if arm in OTHERS else tables[m0]["table"], "binding": {"model": arm}}
+    return {**roster, "models": models}, {**bound, "tables": tables}, production
+
+
 @pytest.fixture(autouse=True)
 def isolated(monkeypatch, tmp_path):
-    """Bounded, no real ledger, and the outer bind is a pass-through: only the M0 table is under test."""
+    """Bounded, no real ledger, the outer bind is a pass-through, and the other arms are fakes that follow the M0 table (see OTHERS)."""
     monkeypatch.setenv("BOUNDED_RUN_NESTED", "1")
     monkeypatch.setattr(lib, "LEDGER_PATH", tmp_path / "absent" / "LEDGER.csv")
     monkeypatch.setattr(base.outer_inputs, "bind_outer", lambda plan, read, bound, roster, admit, **kw: bound)
+    monkeypatch.setattr(sys.modules[__name__], "OTHERS", {})
+    monkeypatch.setattr(base, "_prepare", _with_arms)
+
+
+def _per_arm(n):
+    return {"M0": n, "M3": n, "E-log": n, "N-log": n}
 
 
 def _table(ids=tuple(ROWS), moved=None):
@@ -82,15 +104,20 @@ def test_the_population_receipt_and_logs_of_a_happy_run(tmp_path, monkeypatch, c
     captured = capsys.readouterr()
     assert captured.out == ""
     frame = pd.read_parquet(out / "population.parquet")
-    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "pred_crush"]
+    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_M3", "f_E-log", "f_N-log", "pred_crush"]
     assert frame["event_id"].tolist() == ["E1", "E2", "E3", "E4"]
     assert frame["event_date"].tolist() == list(pd.to_datetime(["2023-06-10", "2024-08-07", "2025-01-15", "2025-02-12"]))
     assert frame["f_M0"].tolist() == [5.0, 6.0, 7.0, 8.0]
+    for arm in ("M3", "E-log", "N-log"): assert frame[f"f_{arm}"].tolist() == [5.0, 6.0, 7.0, 8.0]  # the fake arms copy M0's table
     assert frame["pred_crush"].tolist() == [-12.0, -11.0, -10.0, -9.0]
-    coverage = {"2023": {"admitted": 1, "common": 1}, "2024": {"admitted": 1, "common": 1}, "2025": {"admitted": 2, "common": 2}}
+    coverage = {"2023": {"admitted": 1, "common": 1, "own": _per_arm(1), "lost_only": _per_arm(0)},
+                "2024": {"admitted": 1, "common": 1, "own": _per_arm(1), "lost_only": _per_arm(0)},
+                "2025": {"admitted": 2, "common": 2, "own": _per_arm(2), "lost_only": _per_arm(0)}}
     assert summary == {"stage": "prepare", "events": 4, "coverage": coverage}
     body = json.loads((out / "receipts" / "population.json").read_text(encoding="utf-8"))
     assert body["stage"] == "prepare" and body["events"] == 4 and body["coverage"] == coverage
+    assert body["arms"]["M3"] == {"model_id": "id-M3", "run_as": "M3", "names": ["M3"], "bindings": {"inner": {"model": "M3"}, "outer": {"model": "M3"}}}
+    assert body["arms"]["M0"]["run_as"] == "M0" and body["arms"]["M0"]["names"] == ["M0"]
     assert body["fill_model"] == FILL and body["inputs"]["spec_hash"] == "SPEC"
     assert body["population_sha256"] == _sha(out / "population.parquet")
     assert body["sources"]["EXP-191_model_x_width_short_vol/run.py"] == _sha(RUN)
@@ -148,6 +175,7 @@ def test_an_empty_population_refuses_and_writes_nothing(tmp_path, monkeypatch):
 
 def test_a_table_with_no_2025_forecast_refuses_outer_predictions_unbound(tmp_path, monkeypatch):
     _set_table(monkeypatch, _table(ids=("E1", "E2")))
+    OTHERS.update({arm: (lambda t: _table()) for arm in ("M3", "E-log", "N-log")})  # the other arms do have 2025 rows: only M0's common population lacks them
     out = tmp_path / "out"
     with pytest.raises(Refusal) as caught:
         prepare.run(sources(), out, prereg=lambda: RECEIPT)
@@ -166,9 +194,9 @@ def test_a_planned_event_missing_from_the_plan_is_not_in_the_population(tmp_path
     summary = prepare.run(src, out, prereg=lambda: RECEIPT)
     frame = pd.read_parquet(out / "population.parquet")
     assert frame["event_id"].tolist() == ["E2", "E3", "E4"]
-    assert summary["coverage"]["2023"] == {"admitted": 1, "common": 0}
+    assert summary["coverage"]["2023"] == {"admitted": 1, "common": 0, "own": _per_arm(0), "lost_only": _per_arm(0)}
     body = json.loads((out / "receipts" / "population.json").read_text(encoding="utf-8"))
-    assert body["coverage"]["2023"] == {"admitted": 1, "common": 0} and body["events"] == 3
+    assert body["coverage"]["2023"] == {"admitted": 1, "common": 0, "own": _per_arm(0), "lost_only": _per_arm(0)} and body["events"] == 3
 
 
 def test_a_plan_without_a_2025_event_refuses_outer_predictions_unbound_and_writes_nothing(tmp_path, monkeypatch):

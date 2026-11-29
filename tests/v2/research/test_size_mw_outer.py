@@ -19,6 +19,8 @@ from tests.v2.research.test_size_width_a_run import _a_oracle
 from tests.v2.research.test_size_width_f_run import _outer_chunk, _quote, _traded, m0, stubbed  # noqa: F401
 
 FRONT = ["model_id", "book", "arm_or_rule", "structure", "event_id", "event_date", "status", "reason"]
+# M0's roster model id: the content hash of its production candidate spec, computed here as an independent oracle
+M0_ID = content_hash({"source": "production", "candidate_id": "size_v1_4", "target_transform": "none"})
 
 
 @pytest.fixture(autouse=True)
@@ -35,10 +37,10 @@ def _outer(src, out, frames, pins, receipt, *, model="M0", calls=None, f=True):
 
 
 def _inner_done(tmp_path, monkeypatch, m0):
-    """The prepared population and the committed M0 inner stage: the outer stage's input."""
+    """The prepared population and the committed inner stage of every arm (M0 first): the outer stage's input."""
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
-    _inner(src, out, frames, pins, receipt)
+    for arm in ("M0", "M3", "E-log", "N-log"): _inner(src, out, frames, pins, receipt, model=arm)
     return frames, pins, src, out, receipt
 
 
@@ -72,7 +74,7 @@ def test_the_happy_run_freezes_scores_and_labels_the_2025_month_and_binds_its_su
     legs = pd.read_parquet(mdir / "report_inputs" / "outer" / "legs_0000.parquet")
     assert len(legs) > 0 and (legs["variant"] == "primary").all() and (legs["constants_id"] == receipt["fill_model"]["constants_id"]).all()  # a model A store
     frozen = pd.read_parquet(mdir / "months" / "2025-02.parquet")
-    assert list(frozen.columns[:len(FRONT)]) == FRONT and set(frozen["model_id"]) == {"M0"} and set(frozen["book"]) == {"short_vol"}
+    assert list(frozen.columns[:len(FRONT)]) == FRONT and set(frozen["model_id"]) == {M0_ID} and set(frozen["book"]) == {"short_vol"}
     chunk, pos = _outer_chunk()
     scored = pd.read_parquet(mdir / "scored" / "2025-02.parquet")
     taken = scored[scored["status"] == "taken"]
@@ -259,7 +261,7 @@ def test_outer_periods_that_do_not_name_the_shared_outer_window_refuse_windows_i
     assert not out.exists() and calls == []
 
 
-@pytest.mark.parametrize("model", ["BC", None])
+@pytest.mark.parametrize("model", ["BC", "Q_raw", None])
 def test_an_unknown_model_refuses_model_unknown_before_any_input(tmp_path, monkeypatch, m0, stubbed, model):
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
     calls = []
