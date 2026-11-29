@@ -1,5 +1,5 @@
-"""Tier-4 out-of-sample check, part 1 of W0b (guides/experiment_widening_design.md). Each row's fold_start must not be after its event;
-training-row dates need the refit. A clean run is "incomplete" (exit 3), never a pass. 2015 is checked. Manual CLI under bounded_run."""
+"""Tier-4 out-of-sample check, part 1 of W0b (guides/experiment_widening_design.md). Each row needs fold_start = event month's first day
+Never after event; champion model id; training dates need refit. 2015 checked. Exit 3 = incomplete, never pass. Manual CLI, bounded_run."""
 import argparse, contextlib, hashlib, json, os, resource, sqlite3, sys, tempfile, time
 from pathlib import Path
 
@@ -9,13 +9,14 @@ from engine.models import registry
 from engine.v2.contracts.data import TimeInterval
 from engine.v2.data.repository import Repository
 from engine.v2.foundation import ArtifactStore
+from engine.v2.models.frozen_state_io import read_bounded_state
 from engine.v2.research._scan import _scan_interval
 
 SCHEMA, YEARS, TABLE, KEY = "tier4_oos.v1", (2015, 2025), "tier4_forecasts", ["ticker", "event_date"]
 PRODUCERS = {"pred_abs_move": "size", "pred_iv_crush_30": "iv_crush"}
 COLUMNS = [*KEY, *PRODUCERS, *(f"{p}_{s}" for p in PRODUCERS for s in ("model_id", "fold_start"))]
 ALL_TIME = TimeInterval(column="event_date", start_inclusive="1900-01-01", end_exclusive="2100-01-01")
-NOT_RUN = ["v2_equality", "refit"]
+MAX_REGISTRY_BYTES, MAX_OBJECT_BYTES, MAX_TABLE_ROWS = 16 << 20, 512 << 20, 2_000_000
 
 
 class Failed(Exception):
@@ -27,7 +28,6 @@ def _log(msg):
 
 
 def champion_ids(registry_bytes):
-    """One champion row per role with strategy "*"; returns {producer: model_id}."""
     models = json.loads(registry_bytes)["models"]
     rows = list(models.values()) if isinstance(models, dict) else models
     out = {}
@@ -40,7 +40,7 @@ def champion_ids(registry_bytes):
 
 
 def _load(args, inputs):
-    raw = Path(registry.REGISTRY_PATH).read_bytes()
+    raw = read_bounded_state(Path(registry.REGISTRY_PATH), MAX_REGISTRY_BYTES)
     inputs["registry_sha256"], inputs["champions"] = hashlib.sha256(raw).hexdigest(), champion_ids(raw)
     if not Path(args.store_root).is_dir():
         raise Failed("store_missing", args.store_root)
@@ -54,11 +54,13 @@ def _load(args, inputs):
         contract = repo.table_contract(snap, TABLE)
         if absent := [c for c in COLUMNS if c not in {x.name for x in contract.columns}]:
             raise Failed("column_missing", json.dumps(absent))
+        expected = sum(r.row_count for r in repo.fragment_records(snap, TABLE))
+        if expected > MAX_TABLE_ROWS:
+            raise Failed("table_too_large", f"{expected} manifest rows exceed {MAX_TABLE_ROWS}")
         # No partition column, and key filters only take eq/in over a ticker list we would have to get elsewhere.
-        frames = _scan_interval(repo, snap, TABLE, contract, COLUMNS, (), ALL_TIME)
+        frames = _scan_interval(repo, snap, TABLE, contract, COLUMNS, (), ALL_TIME, max_object_bytes=MAX_OBJECT_BYTES)
         t4 = pd.concat(frames or [pd.DataFrame(columns=COLUMNS)], ignore_index=True)
         t4 = t4.assign(ticker=t4["ticker"].astype(str), event_date=pd.to_datetime(t4["event_date"]).dt.normalize())
-        expected = sum(r.row_count for r in repo.fragment_records(snap, TABLE))
         if len(t4) != expected:
             raise Failed("incomplete_read", f"read {len(t4)} of {expected} manifest rows")
         inputs["table_rows"] = len(t4)
@@ -89,7 +91,6 @@ def _fold_rows(t4, champions, rec):
 
 
 def _run(args, rec):
-    """Runs the stages in order, logging each start and end. The first failure is recorded on rec and stops the run."""
     state, failure = [], None
     stages = (("inputs", lambda: state.extend(_load(args, rec["inputs"]))), ("fold_rows", lambda: _fold_rows(*state, rec)))
     for stage, run in stages:
@@ -98,7 +99,7 @@ def _run(args, rec):
         try:
             run()
         except Exception as exc:
-            reason, detail = exc.args if isinstance(exc, Failed) else (type(exc).__name__, str(exc)[:500])
+            reason, detail = exc.args if isinstance(exc, Failed) else (getattr(exc, "code", type(exc).__name__), str(exc)[:500])
             failure = {"stage": stage, "reason": reason, "detail": detail}
         finally:
             rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
@@ -107,12 +108,11 @@ def _run(args, rec):
             _log(f"failed at stage {stage}: {failure['reason']}")
             break
     else:
-        _log(f"not implemented: {', '.join(NOT_RUN)}")
+        _log(f"not implemented: {', '.join(rec['stages_not_run'])}")
     rec["failure"], rec["status"] = failure, ("fail" if failure else "incomplete")
 
 
 def _publish(out, doc):
-    """Temp file beside out, fsync, hard link to out (fails if out appeared meanwhile), temp removed."""
     fd, tmp = tempfile.mkstemp(dir=out.parent, prefix=".tier4_oos.", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as handle:
@@ -133,8 +133,8 @@ def main(argv=None) -> int:
     if out.exists() or not out.parent.is_dir():
         _log(f"refused: {out} exists or its parent is not a directory. Nothing read or written.")
         return 2
-    rec = {"schema": SCHEMA, "status": None, "failure": None, "stages_not_run": NOT_RUN, "years": list(YEARS), "row_checks": None,
-           "inputs": dict.fromkeys(["snapshot_id", "table_manifest_hashes", "registry_sha256", "champions", "table_rows"])}
+    rec = {"schema": SCHEMA, "status": None, "failure": None, "stages_not_run": ["v2_equality", "refit"], "years": list(YEARS),
+        "row_checks": None, "inputs": dict.fromkeys(["snapshot_id", "table_manifest_hashes", "registry_sha256", "champions", "table_rows"])}
     _run(args, rec)
     try:
         _publish(out, rec)

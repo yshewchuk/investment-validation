@@ -118,8 +118,8 @@ def test_dropped_row_is_incomplete_read(tmp_path, monkeypatch):
     snap = _snapshot(tmp_path, _clean_rows())
     real = tier4._scan_interval
 
-    def drop_last(*args):
-        frame = pd.concat(real(*args), ignore_index=True)
+    def drop_last(*args, **kwargs):
+        frame = pd.concat(real(*args, **kwargs), ignore_index=True)
         return [frame.iloc[:-1]]
 
     monkeypatch.setattr(tier4, "_scan_interval", drop_last)
@@ -244,3 +244,44 @@ def test_publish_failure_leaves_nothing(tmp_path, monkeypatch):
         tier4.main(_argv(tmp_path, snap))
     assert not (tmp_path / "tier4_oos.json").exists()
     assert not any(p.suffix == ".tmp" for p in tmp_path.iterdir())
+
+
+def test_registry_over_cap_refused_at_inputs(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, _clean_rows())
+    monkeypatch.setattr(tier4, "MAX_REGISTRY_BYTES", 10)
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", "SIZE_LIMIT")
+    assert doc["inputs"]["registry_sha256"] is None
+    assert doc["row_checks"] is None
+
+
+def test_row_budget_refused_before_scan(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, _clean_rows())
+
+    def must_not_scan(*args, **kwargs):
+        raise AssertionError("scan must not run")
+
+    monkeypatch.setattr(tier4, "MAX_TABLE_ROWS", 10)
+    monkeypatch.setattr(tier4, "_scan_interval", must_not_scan)
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", "table_too_large")
+    assert doc["failure"]["detail"] == "11 manifest rows exceed 10"
+    assert doc["inputs"]["table_rows"] is None
+    assert doc["row_checks"] is None
+
+
+def test_row_budget_at_cap_is_clean(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, _clean_rows())
+    monkeypatch.setattr(tier4, "MAX_TABLE_ROWS", 11)
+    assert tier4.main(_argv(tmp_path, snap)) == 3
+
+
+def test_object_cap_refused_through_repository(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, _clean_rows())
+    monkeypatch.setattr(tier4, "MAX_OBJECT_BYTES", 10)
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", "RESULT_LIMIT_EXCEEDED")
+    assert doc["row_checks"] is None
