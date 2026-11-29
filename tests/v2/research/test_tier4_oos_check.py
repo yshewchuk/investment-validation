@@ -155,7 +155,7 @@ def _world(stored, *, extra_panel=(), edits=None, skip=()):
     panel, events, daily = [], [], []
     for i in range(600):
         ticker = f"B{i:03d}"
-        over = {"or_implied": 0.0, "dist_ema": -3.0} if i == 0 else {}
+        over = {"or_implied": 0.0, "dist_ema": -3.0, "dist_high": -7.0} if i == 0 else {}
         panel.append(_panel(ticker, BASE, 4.0, mcap_log=float(i), **over))
         events.append(_earnings(ticker, BASE, "BMO"))
         daily += [_daily(ticker, BASE - ONE_DAY, 100.0), _daily(ticker, BASE, 90.0)]
@@ -163,7 +163,7 @@ def _world(stored, *, extra_panel=(), edits=None, skip=()):
         day, ticker = row["event_date"], row["ticker"]
         if pd.isna(row["pred_abs_move"]) or not 2015 <= day.year <= 2025:
             continue
-        panel.append(_panel(ticker, day, 100.0, **(edits or {}).get(ticker, {})))
+        panel.append(_panel(ticker, day, 100.0) | (edits or {}).get(ticker, {}))
         if ticker not in skip:
             events.append(_earnings(ticker, day, "AMC"))
             daily += [_daily(ticker, day, 100.0), _daily(ticker, day + ONE_DAY, 150.0)]
@@ -295,6 +295,18 @@ def test_nan_panel_features_are_no_features_mismatch(tmp_path):
         assert (last["no_features"], last["mismatches"], last["max_abs_diff"]) == (1, 1, None)
 
 
+def test_missing_size_label_is_not_a_no_features_row(tmp_path):
+    # The stored event's abs_move is missing, features complete: the row stays scorable, its label is simply not trained on.
+    # 2025 is the last fold, so no later fold sees the missing label. Expected: 610 training rows (600 base + 2015-2024).
+    snap = _snapshot(tmp_path, _clean_rows(), edits={"EVT2025": {"abs_move": np.nan}})
+    assert tier4.main(_argv(tmp_path, snap)) == 3
+    doc = _receipt(tmp_path)
+    last = doc["refit"]["pred_abs_move"]["folds"][-1]
+    assert _strip(last) == {"fold_start": "2025-03-01", "rows": 1, "train_rows": 610, "latest_train_date": "2024-03-01",
+                            "no_features": 0, "mismatches": 0}
+    assert last["max_abs_diff"] == pytest.approx(0.0, abs=1e-9)
+
+
 def test_missing_daily_pair_is_crush_no_features(tmp_path):
     snap = _snapshot(tmp_path, _clean_rows(), skip={"EVT2025"})
     assert tier4.main(_argv(tmp_path, snap)) == 1
@@ -318,6 +330,24 @@ def test_fewer_than_min_rows_is_mismatch_without_fit(tmp_path, monkeypatch, mode
         assert first["max_abs_diff"] is None
         assert len(doc["refit"][p]["folds"]) == 11 and doc["refit"][p]["failed_years"] == [2015]
     assert len(models["size"]) == 10 and len(models["crush"]) == 10
+
+
+def test_training_floor_and_tolerance_constants():
+    assert refit.MIN_TRAIN_ROWS == 500
+    assert refit.TOLERANCE == 1e-6
+
+
+def test_exactly_min_train_rows_is_fitted(tmp_path, monkeypatch, models):
+    monkeypatch.setattr(refit, "MIN_TRAIN_ROWS", 600)
+    snap = _snapshot(tmp_path, _clean_rows())
+    assert tier4.main(_argv(tmp_path, snap)) == 3
+    doc = _receipt(tmp_path)
+    first = doc["refit"]["pred_abs_move"]["folds"][0]
+    assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
+                             "no_features": 0, "mismatches": 0}
+    assert models["size"][0][0].shape == (600, len(SIZE_F))
+    assert len(models["size"]) == 11 and len(models["crush"]) == 11
+    assert doc["refit"]["pred_abs_move"]["failed_years"] == [] and doc["refit"]["pred_iv_crush_30"]["failed_years"] == []
 
 
 def test_nan_prediction_is_mismatch(tmp_path, monkeypatch):
@@ -410,11 +440,26 @@ def test_panel_rows_reach_fit_in_ticker_date_order(tmp_path, monkeypatch, models
 def test_derived_features_in_fit_inputs(tmp_path, models):
     snap = _snapshot(tmp_path, _clean_rows())
     assert tier4.main(_argv(tmp_path, snap)) == 3
-    row = models["size"][0][0][0]  # B000 sorts first; it carries or_implied 0 and dist_ema -3
-    assert row[SIZE_F.index("mcap_log")] == 0.0
-    assert row[SIZE_F.index("has_implied_quote")] == 0.0
-    assert row[SIZE_F.index("dist_ema")] == -3.0
-    assert row[SIZE_F.index("abs_dist_ema")] == 3.0
+    crush_F = list(iv_crush.FEATURES)
+
+    def cell(X, features, mcap, column):
+        # Row located by mcap_log (= i in _world); column located by the model's FEATURES index.
+        return X[X[:, features.index("mcap_log")] == mcap, features.index(column)][0]
+
+    # B000: or_implied 0, dist_ema -3, dist_high -7. B001: the _panel defaults (or_implied 5, dist_ema 1, dist_high 1).
+    size_X, crush_X = models["size"][0][0], models["crush"][0][0]
+    assert cell(size_X, SIZE_F, 0.0, "mcap_log") == 0.0
+    assert cell(size_X, SIZE_F, 0.0, "has_implied_quote") == 0.0
+    assert cell(size_X, SIZE_F, 0.0, "dist_ema") == -3.0
+    assert cell(size_X, SIZE_F, 0.0, "abs_dist_ema") == 3.0
+    assert cell(size_X, SIZE_F, 1.0, "has_implied_quote") == 1.0
+    assert cell(size_X, SIZE_F, 1.0, "abs_dist_ema") == 1.0
+    assert cell(crush_X, crush_F, 0.0, "has_implied_quote") == 0.0
+    assert cell(crush_X, crush_F, 0.0, "abs_dist_ema") == 3.0
+    assert cell(crush_X, crush_F, 0.0, "abs_dist_high") == 7.0
+    assert cell(crush_X, crush_F, 1.0, "has_implied_quote") == 1.0
+    assert cell(crush_X, crush_F, 1.0, "abs_dist_ema") == 1.0
+    assert cell(crush_X, crush_F, 1.0, "abs_dist_high") == 1.0
 
 
 def test_cutoff_equal_to_event_on_first_day_is_clean(tmp_path):
@@ -500,6 +545,48 @@ def test_contract_without_provenance_columns_refuses_at_inputs(tmp_path, monkeyp
     assert doc["row_checks"] is None
 
 
+def test_refit_column_missing_refused_at_inputs(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, _clean_rows())
+    real = Repository.table_contract
+
+    def narrowed(self, snapshot, table):
+        contract = real(self, snapshot, table)
+        if table != DAILY:
+            return contract
+        return dataclasses.replace(contract, columns=tuple(c for c in contract.columns if c.name != "iv10"))
+
+    monkeypatch.setattr(Repository, "table_contract", narrowed)
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"], doc["failure"]["detail"]) == ("inputs", "column_missing", '["iv10"]')
+    assert doc["row_checks"] is None and doc["refit"] is None
+
+
+def test_refit_duplicate_panel_key_refused_at_inputs(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, _clean_rows())
+    real = refit._scan_interval
+
+    def repeat_second_over_first(*args, **kwargs):
+        frame = pd.concat(real(*args, **kwargs), ignore_index=True)
+        return [pd.concat([frame.iloc[[1]], frame.iloc[1:]], ignore_index=True)]
+
+    monkeypatch.setattr(refit, "_scan_interval", repeat_second_over_first)
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"], doc["failure"]["detail"]) == (
+        "inputs", "duplicate_keys", "a feature_panel key repeats")
+    assert doc["row_checks"] is None and doc["refit"] is None
+
+
+def test_refit_object_cap_refused_at_inputs(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, _clean_rows())
+    monkeypatch.setattr(refit, "MAX_OBJECT_BYTES", 10)
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", "RESULT_LIMIT_EXCEEDED")
+    assert doc["row_checks"] is None and doc["refit"] is None
+
+
 def test_empty_year_is_refused_at_inputs(tmp_path):
     snap = _snapshot(tmp_path, _clean_rows({2020: {"pred_abs_move": np.nan}}))
     assert tier4.main(_argv(tmp_path, snap)) == 1
@@ -572,7 +659,10 @@ def test_registry_over_cap_refused_at_inputs(tmp_path, monkeypatch):
 def test_producer_fold_months_are_its_own_event_months(tmp_path, capsys):
     extra = _forecast("ONE", "2020-07-01", {"pred_abs_move": 4.5, "pred_iv_crush_30": np.nan}, pd.Timestamp("2020-07-01"))
     snap = _snapshot(tmp_path, _clean_rows() + [extra])
-    assert tier4.main(_argv(tmp_path, snap)) in (1, 3)
+    # Exit 1, by hand. ONE's own size fold (2020-07) trains on 606 rows, mean (2400 + 600) / 606 = 4.9505, against stored 4.5: mismatch.
+    # ONE's size label (100) and crush label (pre 100 / post 150 => +50) enter every later fold, so each later stored clean value
+    # (built on 2015-2020 only) mismatches: size 2021-2025, crush 2021-2025. Crush has no 2020-07 fold (its stored value is NaN).
+    assert tier4.main(_argv(tmp_path, snap)) == 1
     assert "folds done 23/23" in capsys.readouterr().err
     doc = _receipt(tmp_path)
     size, crush = doc["refit"]["pred_abs_move"]["folds"], doc["refit"]["pred_iv_crush_30"]["folds"]
@@ -580,6 +670,10 @@ def test_producer_fold_months_are_its_own_event_months(tmp_path, capsys):
     assert [f["rows"] for f in size if f["fold_start"] == "2020-07-01"] == [1]
     assert len(crush) == 11
     assert all(f["fold_start"] != "2020-07-01" for f in crush)
+    assert doc["refit"]["pred_abs_move"]["failed_years"] == [2020, 2021, 2022, 2023, 2024, 2025]
+    assert doc["refit"]["pred_iv_crush_30"]["failed_years"] == [2021, 2022, 2023, 2024, 2025]
+    assert json.loads(doc["failure"]["detail"]) == {
+        "pred_abs_move": [2020, 2021, 2022, 2023, 2024, 2025], "pred_iv_crush_30": [2021, 2022, 2023, 2024, 2025]}
 
 
 def test_row_budget_refused_before_scan(tmp_path, monkeypatch):

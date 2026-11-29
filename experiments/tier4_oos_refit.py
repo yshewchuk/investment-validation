@@ -89,6 +89,7 @@ def refit(t4, champions, rows, panel, events, daily, rec):
             if latest is not None and not latest < start:
                 raise Failed("training_after_fold_start", f"{p}: trains through {latest:%Y-%m-%d} for fold {start:%Y-%m-%d}")
             fold = stored[p][stored[p]["event_date"].dt.to_period("M") == month]
+            # The tier-4 build predicts scorable rows only, so a stored forecast without features is a mismatch (#3219). A missing label does not unscore a row.
             m = fold.merge(matches, left_on=["ticker", "event_date"], right_on=["ticker", "date"], how="left")
             hit, diff = m["date"].notna().to_numpy(), np.full(len(m), np.nan)
             if len(train) >= MIN_TRAIN_ROWS and hit.any():
