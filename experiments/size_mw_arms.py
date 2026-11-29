@@ -23,8 +23,9 @@ def _model_id(roster, arm):
     return mid
 
 def bind(src, year):
-    """Each arm's model, run name, binding and outer table. Every arm resolves before any inputs are checked; an arm whose inputs are not ready, or (not M0) has no ``year`` forecast, refuses model_inputs_missing."""
+    """Each arm's model, run name, bindings (inner and outer) and outer table. Every arm resolves before any inputs are checked; an arm whose inputs are not ready, or (not M0) has no ``year`` forecast, refuses model_inputs_missing."""
     roster, bound, _ = base._prepare(src, "outer", None)
+    _, inner_bound, _ = base._prepare(src, "inner", None)
     ids = {arm: _model_id(roster, arm) for arm in ARMS}
     for arm in ARMS:
         entry = bound["tables"].get(ids[arm])
@@ -32,13 +33,13 @@ def bind(src, year):
         dates = pd.to_datetime(entry["table"]["event_date"])
         if arm != "M0" and not ((dates >= pd.Timestamp(f"{year}-01-01")) & (dates < pd.Timestamp(f"{year + 1}-01-01"))).any(): raise fail(_CONFLICT, f"{arm} has no {year} forecast", details={"reason": "model_inputs_missing"})
     group = {arm: [a for a in ARMS if ids[a] == ids[arm]] for arm in ARMS}
-    return {arm: {"model_id": ids[arm], "run_as": group[arm][0], "names": group[arm], "binding": bound["tables"][ids[arm]]["binding"], "table": bound["tables"][ids[arm]]["table"]} for arm in ARMS}
+    return {arm: {"model_id": ids[arm], "run_as": group[arm][0], "names": group[arm], "bindings": {"inner": inner_bound["tables"][ids[arm]]["binding"], "outer": bound["tables"][ids[arm]]["binding"]}, "table": bound["tables"][ids[arm]]["table"]} for arm in ARMS}
 
-def stage_table(src, stage, pop, arm, m0_table):
-    """The arm's table in ``stage`` (M0's is ``m0_table``); population_changed when the arm's model or inputs differ from the prepared population's."""
-    if arm == "M0": return m0_table
+def stage_table(src, stage, pop, arm, m0_table, m0_binding):
+    """The arm's (table, binding) in ``stage`` (M0's is ``m0_table``, ``m0_binding``); population_changed when the arm's model, inputs or binding differ from the prepared population's."""
+    if arm == "M0": return m0_table, m0_binding
     roster, bound, _ = base._prepare(src, stage, None)
     mid = _model_id(roster, arm)
     entry = bound["tables"].get(mid)
-    if mid != pop["arms"][arm]["model_id"] or entry is None or entry["status"] != "ready": raise base.Refusal(_CONFLICT, f"{arm} inputs differ from the prepared population's", {"reason": "population_changed"})
-    return entry["table"]
+    if mid != pop["arms"][arm]["model_id"] or entry is None or entry["status"] != "ready" or entry["binding"] != pop["arms"][arm]["bindings"][stage]: raise base.Refusal(_CONFLICT, f"{arm} inputs differ from the prepared population's", {"reason": "population_changed"})
+    return entry["table"], entry["binding"]

@@ -32,12 +32,13 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     loaded = driver._load(src, "outer", None, receipt)
     if loaded["inputs_hash"] != pop["inputs"]["inputs_hash"]: raise inner._refuse("population_changed", "the M0 inputs differ from the prepared population's")
     ids = set(src.plan_frame["event_id"].astype(str)) & set(stored["event_id"].astype(str))  # the population E
-    table = arms.stage_table(src, "outer", pop, model, loaded["table"])
+    table, arm_binding = arms.stage_table(src, "outer", pop, model, loaded["table"], loaded["inputs"]["table"])
     table = table[table.index.astype(str).isin(ids)]
     inner._check_forecasts(table, stored, model)  # the whole table, 2025 forecasts included
+    if model != "M0": inner._check_forecasts(loaded["table"][loaded["table"].index.astype(str).isin(ids)], stored, "M0")  # M0's table still holds the common rows
     bound = {"population_receipt": pop["content_hash"], "population_sha256": pop["population_sha256"], "fill_model": f.binding}
     inputs_hash = content_hash({**bound, "load": loaded["inputs_hash"]})
-    arm_info = {"model_id": pop["arms"][model]["model_id"], "arms": pop["arms"][model]["names"]}
+    arm_info = {"model_id": pop["arms"][model]["model_id"], "arms": pop["arms"][model]["names"], "arm_binding": arm_binding}
     ref = None if model == "M0" else inner.summary_of(out, "M0", "outer", inputs_hash, "reference_missing")
     inners = {a: inner.summary_of(out, a, "inner", inputs_hash, "inner_incomplete") for a in dict.fromkeys(pop["arms"][x]["run_as"] for x in arms.ARMS)}
     inner_summary = inners[model]

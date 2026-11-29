@@ -120,7 +120,14 @@ def test_the_2025_pool_holds_only_the_rows_and_labels_before_its_cutoff(tmp_path
 
 def test_a_2024_warm_up_month_is_history_only_and_the_gap_label_read_still_runs(tmp_path, monkeypatch, m0, stubbed):
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
-    monkeypatch.setattr(base, "WARMUP_START", "2024-01-01")  # the outer plan now starts in 2024: 2024-02 is warm-up history
+    # The outer window now starts in 2024: 2024-02 is warm-up history. The driver's _window reads windows.warmup_start from the
+    # registered experiment windows (WARMUP_START is no longer consulted), so patch _window itself: only the outer start moves.
+    real_window = base._window
+
+    def window(stage, *args, **kw):
+        real = real_window(stage, *args, **kw)
+        return ("2024-01-01", real[1]) if stage == "outer" else real
+    monkeypatch.setattr(base, "_window", window)
     windows, real_read = [], readers.read_labels
 
     def read_labels(fetch_, admitted, *, start=None, end=None, event_ids=None):

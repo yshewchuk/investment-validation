@@ -116,7 +116,7 @@ def test_the_population_receipt_and_logs_of_a_happy_run(tmp_path, monkeypatch, c
     assert summary == {"stage": "prepare", "events": 4, "coverage": coverage}
     body = json.loads((out / "receipts" / "population.json").read_text(encoding="utf-8"))
     assert body["stage"] == "prepare" and body["events"] == 4 and body["coverage"] == coverage
-    assert body["arms"]["M3"] == {"model_id": "id-M3", "run_as": "M3", "names": ["M3"], "binding": {"model": "M3"}}
+    assert body["arms"]["M3"] == {"model_id": "id-M3", "run_as": "M3", "names": ["M3"], "bindings": {"inner": {"model": "M3"}, "outer": {"model": "M3"}}}
     assert body["arms"]["M0"]["run_as"] == "M0" and body["arms"]["M0"]["names"] == ["M0"]
     assert body["fill_model"] == FILL and body["inputs"]["spec_hash"] == "SPEC"
     assert body["population_sha256"] == _sha(out / "population.parquet")

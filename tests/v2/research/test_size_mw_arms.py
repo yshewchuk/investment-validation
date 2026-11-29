@@ -52,7 +52,7 @@ def test_the_population_is_the_intersection_of_every_arms_own_coverage(tmp_path,
     assert "[size_mw] coverage 2025 admitted=2 common=1 excluded=1 own={'M0': 2, 'M3': 2, 'E-log': 1, 'N-log': 2} lost_only={'M0': 0, 'M3': 0, 'E-log': 1, 'N-log': 0}" in capsys.readouterr().err
     body = receipts.load_receipt(out / "receipts" / "population.json")
     assert body["coverage"] == coverage
-    assert body["arms"]["M3"] == {"model_id": "id-M3", "run_as": "M3", "names": ["M3"], "binding": {"model": "M3"}}
+    assert body["arms"]["M3"] == {"model_id": "id-M3", "run_as": "M3", "names": ["M3"], "bindings": {"inner": {"model": "M3"}, "outer": {"model": "M3"}}}
     assert body["arms"]["M0"]["run_as"] == "M0" and body["arms"]["M0"]["names"] == ["M0"]
 
 
@@ -69,7 +69,7 @@ def test_arms_sharing_a_model_id_run_once_under_the_first_name(tmp_path, monkeyp
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
     arms = receipts.load_receipt(out / "receipts" / "population.json")["arms"]
-    expected = {"model_id": "id-E-log", "run_as": "E-log", "names": ["E-log", "N-log"], "binding": {"model": "E-log"}}
+    expected = {"model_id": "id-E-log", "run_as": "E-log", "names": ["E-log", "N-log"], "bindings": {"inner": {"model": "E-log"}, "outer": {"model": "E-log"}}}
     assert arms["E-log"] == expected and arms["N-log"] == expected
     _inner(src, out, frames, pins, receipt)  # M0's reference first
     summary = _inner(src, out, frames, pins, receipt, model="N-log")  # the alias runs as E-log
@@ -147,8 +147,9 @@ def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts
     assert "f_M3" in scored.columns and "f_M0" not in scored.columns
     assert (scored["f_M3"] == 5.5).all() and set(scored["event_id"]) <= {"E1", "E2"}
     body = receipts.load_receipt(mdir / "receipts" / "inner_summary.json")
-    assert body["model"] == "M3" and body["model_id"] == "id-M3" and body["arms"] == ["M3"]
-    assert receipts.load_receipt(mdir / "receipts" / "inputs_inner.json")["model"] == "M3"
+    assert body["model"] == "M3" and body["model_id"] == "id-M3" and body["arms"] == ["M3"] and body["arm_binding"] == {"model": "M3"}
+    inputs = receipts.load_receipt(mdir / "receipts" / "inputs_inner.json")
+    assert inputs["model"] == "M3" and inputs["arm_binding"] == {"model": "M3"}
 
 
 # ---- reference_missing: an arm before M0's stage writes nothing ----------------------------
@@ -223,13 +224,60 @@ def test_an_arm_table_that_moved_after_prepare_refuses_population_changed(tmp_pa
     assert not (out / "models" / "M3").exists()
 
 
+def _rebound_m3(real, binding):
+    """``real`` (base._prepare) with the id-M3 table's binding replaced by ``binding``; its rows and forecasts stay."""
+    def rebound(src, stage, ids=None):
+        roster, bound, production = real(src, stage, ids)
+        return roster, {**bound, "tables": {**bound["tables"], "id-M3": {**bound["tables"]["id-M3"], "binding": binding}}}, production
+    return rebound
+
+
+def test_an_m3_binding_that_moved_after_prepare_refuses_population_changed_at_inner(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=5.5))
+    _prepare(src, out, receipt)
+    _inner(src, out, frames, pins, receipt)  # M0 first
+    monkeypatch.setattr(base, "_prepare", _rebound_m3(base._prepare, {"model": "M3", "moved": True}))  # the binding moves; the values do not
+    _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    assert not (out / "models" / "M3").exists()
+
+
+def test_an_m3_binding_that_moved_after_prepare_refuses_population_changed_at_outer(tmp_path, monkeypatch, m0, stubbed):
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=5.5))
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)  # every inner and M0's outer run before the binding moves
+    _outer(src, out, frames, pins, receipt, model="M0")
+    monkeypatch.setattr(base, "_prepare", _rebound_m3(base._prepare, {"model": "M3", "moved": True}))
+    m3 = out / "models" / "M3"
+    files_before = {p for p in m3.rglob("*") if p.is_file()}
+    calls = []
+    _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, model="M3", calls=calls))
+    assert calls == [] and not (m3 / "months").exists()
+    assert not (m3 / "receipts" / "inputs_outer.json").exists() and not (m3 / "receipts" / "outer_summary.json").exists()
+    assert {p for p in m3.rglob("*") if p.is_file()} == files_before
+
+
+def test_an_m0_table_that_lost_a_common_event_refuses_an_m3_outer_population_changed(tmp_path, monkeypatch, m0, stubbed):
+    full = m0.copy()  # M3 keeps the full table, so only M0's reloaded table differs at the outer stage
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: full.copy())
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
+    _outer(src, out, frames, pins, receipt, model="M0")
+    m0.drop("E4", inplace=True)  # a 2025 common-set event leaves M0's table after prepare, every inner and M0's outer
+    m3 = out / "models" / "M3"
+    files_before = {p for p in m3.rglob("*") if p.is_file()}
+    calls = []
+    exc = _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, model="M3", calls=calls))
+    assert "the M0 forecasts differ" in str(exc) and calls == []
+    assert not (m3 / "months").exists() and not (m3 / "receipts" / "inputs_outer.json").exists() and not (m3 / "receipts" / "outer_summary.json").exists()
+    assert {p for p in m3.rglob("*") if p.is_file()} == files_before
+
+
 # ---- arm events that M0 lacks ---------------------------------------------------------------
 
 def _simulated_during(seen, run):
-    """The event ids the simulate stub was handed while ``run`` ran (``seen`` is the stub's running log)."""
+    """The stub's records (event id, pre_iv30, mcap_usd, implied_move) for the events it was handed while ``run`` ran (``seen`` is its running log)."""
     mark = len(seen)
     run()
-    return set(seen[mark:])
+    return seen[mark:]
 
 
 def test_an_arm_event_m0_lacks_is_never_simulated_pooled_or_scored(tmp_path, monkeypatch, m0, stubbed, pools):  # noqa: ARG001
@@ -241,10 +289,10 @@ def test_an_arm_event_m0_lacks_is_never_simulated_pooled_or_scored(tmp_path, mon
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
     assert pd.read_parquet(out / "population.parquet")["event_id"].tolist() == ["E2", "E4"]
-    seen, real_sim = [], f_run._sim  # every event id the simulate stub is handed, in order
+    seen, real_sim = [], f_run._sim  # every event the simulate stub is handed, in order: (id, pre_iv30, mcap_usd, implied_move)
 
     def recording(chunk, events, pool, **kw):
-        seen.extend(str(e) for e in events["event_id"])
+        seen.extend(zip(events["event_id"].astype(str), events["pre_iv30"], events["mcap_usd"], events["implied_move"]))
         return real_sim(chunk, events, pool, **kw)
     monkeypatch.setattr(f_run, "_sim", recording)
     inner_pools = []
@@ -259,7 +307,8 @@ def test_an_arm_event_m0_lacks_is_never_simulated_pooled_or_scored(tmp_path, mon
     pool_mark = len(pools)  # the autouse pools fixture records each outer month's (rows, labels)
     m3_outer = _simulated_during(seen, lambda: _outer(src, out, frames, pins, receipt, model="M3"))
     m3_outer_pools = pools[pool_mark:]
-    assert m3_inner == {"E2"} and m3_outer == {"E4"}
+    assert {rec[0] for rec in m3_inner} == {"E2"} and {rec[0] for rec in m3_outer} == {"E4"}
+    assert [rec[1:] for rec in m3_inner + m3_outer] == [(40.0, 2e10, 5.0), (40.0, 2e10, 5.0)]  # the two M3 events' facts, none NaN
     assert [set(rows.index.astype(str)) for rows in m3_inner_pools] == [set()]  # E2 is dated 2024-02-05, after the 2024-02 month start
     assert [set(rows.index.astype(str)) for rows, _labels in m3_outer_pools] == [{"E2"}]  # the 2025-02 pool rows: E2 only
     mdir = out / "models" / "M3"
@@ -282,7 +331,7 @@ def test_an_arm_only_event_obeys_the_facts_and_label_rules_in_coverage(tmp_path,
     facts.loc["E3", "pre_iv30"] = np.nan  # the arm-only 2025 event E3 has a NaN fact
     label_rows = f_run.LABELS
 
-    def fetch(columns, ids):  # E1, a pre-2025 event that M0 keeps, has no label row
+    def fetch(columns, ids):  # E1 has no label row, so the shared loader drops it from M0's table too: M0 does not keep it
         return label_rows[label_rows["event_id"].isin(list(ids)) & (label_rows["event_id"] != "E1")].copy()
     src = dataclasses.replace(src, facts=lambda ids: facts.reindex(list(ids)), fetch=fetch)
     summary = prepare.run(src, out, prereg=lambda: receipt)

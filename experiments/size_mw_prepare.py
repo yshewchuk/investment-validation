@@ -1,4 +1,4 @@
-"""EXP-191 S1a prepare stage: the M0 population (2023-2025 events), then its receipt as the stage commit."""
+"""EXP-191 S1a prepare stage: the population (2023-2025 events, the common event set of the stored arms: M0, M3, E-log, N-log), then its receipt as the stage commit."""
 import os
 import sys
 import time
@@ -25,13 +25,8 @@ def source_hashes() -> dict:
     return {name: decisions._file_sha256(HERE / name) for name in sorted(names)}
 
 
-def _forecast(table, ids):
-    """``table``'s pred_move on the event ids ``ids`` (the population's rows), as floats."""
-    return table["pred_move"].set_axis(table.index.astype(str)).reindex(ids).to_numpy(dtype=float)
-
-
 def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
-    """Load the outer-stage M0 inputs, publish the population, then receipt it; returns a JSON-safe summary."""
+    """Load the outer-stage M0 inputs, publish the population (the common event set of the stored arms: M0, M3, E-log, N-log), then receipt it; returns a JSON-safe summary."""
     receipt = prereg(); year = arms.outer_window(receipt)
     if os.environ.get("BOUNDED_RUN_NESTED") != "1": raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     base.check_sources(src)
@@ -58,7 +53,7 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
     if not (pd.to_datetime(table["event_date"]) >= pd.Timestamp(base.OUTER[0])).any(): raise fail("EXPERIMENT_IDENTITY_CONFLICT", "the planned population is empty or has no 2025 event", details={"reason": "empty_population" if table.empty else "outer_predictions_unbound"})
     eids = table.index.astype(str)
     population = pd.DataFrame({"event_id": eids, "event_date": pd.to_datetime(table["event_date"]).to_numpy(), "f_M0": table["pred_move"].to_numpy(dtype=float),
-                               **{f"f_{a}": _forecast(bound_arms[a]["table"], eids) for a in arms.ARMS[1:]}, "pred_crush": table["pred_crush"].to_numpy(dtype=float)})
+                               **{f"f_{a}": bound_arms[a]["table"]["pred_move"].set_axis(bound_arms[a]["table"].index.astype(str)).reindex(eids).to_numpy(dtype=float) for a in arms.ARMS[1:]}, "pred_crush": table["pred_crush"].to_numpy(dtype=float)})
     population = population.sort_values("event_id", kind="mergesort", ignore_index=True)
     out = Path(out_dir)
     ensure_directory(out / "receipts")
@@ -76,7 +71,7 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
         print(f"[size_mw] coverage {y} admitted={row['admitted']} common={row['common']} excluded={row['admitted'] - row['common']} own={row['own']} lost_only={row['lost_only']}", file=sys.stderr)
     body = {"stage": "prepare", "inputs": loaded["inputs"], "fill_model": receipt["fill_model"], "coverage": coverage,
             "events": len(population), "population_sha256": digest, "sources": source_hashes(),
-            "arms": {a: {k: bound_arms[a][k] for k in ("model_id", "run_as", "names", "binding")} for a in arms.ARMS}}
+            "arms": {a: {k: bound_arms[a][k] for k in ("model_id", "run_as", "names", "bindings")} for a in arms.ARMS}}
     base._receipt(out / "receipts" / "population.json", body, "population_changed")
     print(f"[size_mw] stage=prepare end elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
     return {"stage": "prepare", "events": len(population), "coverage": coverage}
