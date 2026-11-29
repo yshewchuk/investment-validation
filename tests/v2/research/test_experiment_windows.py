@@ -86,8 +86,19 @@ def _emit_at_inner_end(block):
 
 
 def _data_start_after_warmup(block):
-    block["data_start"] = "2020-08-01"
+    block["data_start"] = "2020-08-01"  # after warmup_start 2020-07-01, so rule 5 fails; emit_from and periods stay contiguous
     block["emit_from"] = "2020-09-01"
+    block["periods"] = [{"name": "2020Sep-Dec", "start": "2020-09-01", "end": "2021-01-01"},
+                        {"name": "2021", "start": "2021-01-01", "end": "2022-01-01"}]
+
+
+def _year_out_of_range(block):
+    block["outer_year"] = 2201  # above 2200, so rule 3 fails; every other field is consistent with 2201
+    block["data_start"] = "2199-01-01"
+    block["emit_from"] = "2199-07-01"
+    block["inner_end"] = "2201-01-01"
+    block["periods"] = [{"name": "2199H2-2200", "start": "2199-07-01", "end": "2201-01-01"},
+                        {"name": "2201", "start": "2201-01-01", "end": "2202-01-01"}]
 
 
 def _empty_periods(block):
@@ -131,6 +142,7 @@ REFUSALS = [
     ("compact-date", _compact_date),
     ("day-not-one", _day_not_one),
     ("bool-outer-year", _bool_year),
+    ("year-out-of-range", _year_out_of_range),
     ("inner-end-mismatch", _inner_end_mismatch),
     ("emit-from-equal-data-start", _emit_equal_to_data_start),
     ("emit-from-at-inner-end", _emit_at_inner_end),
@@ -162,4 +174,22 @@ def test_every_failed_rule_refuses_as_windows_invalid(edit):
 def test_a_spec_or_windows_that_is_not_an_object_refuses(spec):
     with pytest.raises(OpsError) as caught:
         ew.parse_windows(spec)
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.details["reason"] == "windows_invalid"
+
+
+@pytest.mark.parametrize("edit", [_bool_year, _year_out_of_range], ids=["bool-outer-year", "year-out-of-range"])
+def test_outer_year_outside_the_int_range_fails_rule_3(edit):
+    with pytest.raises(OpsError) as caught:
+        ew.parse_windows(_spec(edit))
+    assert "rule 3" in str(caught.value)
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.details["reason"] == "windows_invalid"
+
+
+def test_data_start_after_warmup_fails_rule_5():
+    with pytest.raises(OpsError) as caught:
+        ew.parse_windows(_spec(_data_start_after_warmup))
+    assert "rule 5" in str(caught.value)
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
     assert caught.value.problem.details["reason"] == "windows_invalid"

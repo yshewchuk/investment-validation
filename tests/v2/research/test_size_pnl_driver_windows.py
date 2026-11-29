@@ -29,7 +29,9 @@ SHIFTED = {"data_start": "2019-01-01", "emit_from": "2019-07-01", "inner_end": "
                        {"name": "2020", "start": "2020-01-01", "end": "2021-01-01"},
                        {"name": "2021", "start": "2021-01-01", "end": "2022-01-01"}]}
 # The month each build_pool call is made for, in call order: the inner run (chunk pass, then decisions pass), then the outer run.
-INNER_MONTHS = ["2019-06-01", "2020-08-01", "2019-06-01", "2020-08-01"]
+# Inner chunk pass: chunk 1 builds _sims' 2019-06 pool, then _equivalence's 2019-06 pool (M0 is pending, first simulable E1);
+# chunk 2 builds _sims' 2020-08 pool (M0 is no longer pending). Then the decisions pass builds 2019-06 and 2020-08.
+INNER_MONTHS = ["2019-06-01", "2019-06-01", "2020-08-01", "2019-06-01", "2020-08-01"]
 OUTER_MONTHS = ["2020-08-01", "2021-01-01", "2021-02-01"]
 
 
@@ -103,7 +105,7 @@ def probe(monkeypatch):
     monkeypatch.setattr(driver, "build_pool", recording_pool)
     monkeypatch.setattr(readers, "read_labels", recording_labels)
     monkeypatch.setattr(inputs, "resolve_roster", recording_roster)
-    monkeypatch.setattr(driver, "_equivalence", lambda *args, **kwargs: {"checked": 1, "skipped": 0, "max_abs_diff": 0.0})
+    monkeypatch.setattr(driver.equivalence, "check_chunk", lambda *args, **kwargs: {"checked": 1, "skipped": 0, "max_abs_diff": 0.0})
     monkeypatch.setattr(driver.shortvol, "simulate", lambda chunk_, events, pool, **kw: {e: "sim" for e in events["event_id"]})
     monkeypatch.setattr(driver.shortvol, "score_events", fake_scored)
     monkeypatch.setattr(driver.shortvol, "decide", lambda scored: scored.assign(cutoff=np.nan))
@@ -128,8 +130,8 @@ def test_walking_skeleton_runs_inner_then_outer_on_the_shifted_window(tmp_path, 
     inner_rows = pd.read_parquet(tmp_path / "decisions_inner.parquet")
     assert _months(inner_rows) == ["2020-08"]  # 2019-06 is warm-up history: no rows before emit_from
     assert set(inner_rows["model_id"]) == {m0}
-    assert [p["floor"] for p in probe.pools] == ["2019-01-01"] * 4
-    assert [p["dates"] for p in probe.pools] == [[], ["2019-06-10"], [], ["2019-06-10"]]
+    assert [p["floor"] for p in probe.pools] == ["2019-01-01"] * 5
+    assert [p["dates"] for p in probe.pools] == [[], [], ["2019-06-10"], [], ["2019-06-10"]]
     assert all(d < month for p, month in zip(probe.pools, INNER_MONTHS) for d in p["dates"])
     assert probe.reads == [("2019-01-01", "2021-01-01")]
     assert probe.years == [2021]
@@ -160,6 +162,7 @@ def test_a_bad_windows_block_refuses_before_any_source_call_or_write_even_when_u
     monkeypatch.setattr(driver.size_pnl_prereg, "load_spec", lambda spec_path=None: ({"windows": bad}, "SPEC"))
     with pytest.raises(OpsError) as caught:
         driver.run(src, "inner", tmp_path / "out", prereg=OK)
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
     assert caught.value.problem.details["reason"] == "windows_invalid"
     assert touched == [] and not (tmp_path / "out").exists()
 
@@ -179,6 +182,7 @@ def test_a_good_block_without_the_bounded_run_refuses_not_bounded(tmp_path, monk
     monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
     with pytest.raises(OpsError) as caught:
         driver.run(sources(), "inner", tmp_path, prereg=OK)
+    assert caught.value.code == "RESOURCE_UNAVAILABLE"
     assert caught.value.problem.details["reason"] == "not_bounded"
 
 
@@ -191,5 +195,5 @@ def test_outer_under_a_changed_windows_block_refuses_the_inner_inputs_and_writes
     use_chunks(monkeypatch, [("2020Q3", chunk("E2")), ("2021Q1", chunk("E3", "E4"))])
     with pytest.raises(Refusal) as caught:
         driver.run(sources(), "outer", tmp_path, prereg=OK)
-    assert caught.value.details["reason"] == "inner_inputs_mismatch"
+    assert caught.value.code == CONFLICT and caught.value.details["reason"] == "inner_inputs_mismatch"
     assert not (tmp_path / "receipts" / "inputs_outer.json").exists()
