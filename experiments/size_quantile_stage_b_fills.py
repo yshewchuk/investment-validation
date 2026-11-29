@@ -97,7 +97,7 @@ def load_sources(sources_config):
         admitted = size_pnl_readers.admit_events(repo, snap, sealed["as_of_month"], max_object_bytes=cap)
         tables = size_pnl_tables.tables(repo, snap, admitted, crush_snapshot=crush, max_object_bytes=cap,
                                         expected_hash=cfg["production_hash"])
-        read = size_width_f_chains.option_chain_reader(repo, snap, max_object_bytes=cap)
+        read = size_width_f_chains.option_chain_reader(repo, snap, max_object_bytes=size_width_f_chains.MAX_OBJECT_BYTES)
     except BaseException:
         conn.close()
         raise

@@ -80,7 +80,7 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", **spec_kw):
     calls = []
     reader = qt._reader(qt._base(frames), calls)
     w = types.SimpleNamespace(fx=fx, root=root, pins=pins, f_pins=f_pins, constants=constants, calls=calls, closed=[],
-                              opened=[], plan=tfr.PLAN, reader=reader, sealed="sealed-1")
+                              opened=[], plan=tfr.PLAN, reader=reader, sealed="sealed-1", order=[])
 
     def load_sources(config):
         w.opened.append(config)
@@ -90,6 +90,7 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", **spec_kw):
 
     monkeypatch.setattr(fills, "load_sources", load_sources)
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *a, **k: w.order.append("rebuild_quantiles"))
     return w
 
 
@@ -99,8 +100,16 @@ def _drive(w, out, pins):
 
 def test_the_driver_fill_stage_publishes_the_model_a_receipt_and_reads_no_quote(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch)
+    real_open_fill_stage = run_module.open_fill_stage
+
+    def recording_open_fill_stage(*args, **kwargs):
+        w.order.append("open_fill_stage")
+        return real_open_fill_stage(*args, **kwargs)
+
+    monkeypatch.setattr(run_module, "open_fill_stage", recording_open_fill_stage)
     out = tmp_path / "out"
     assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "stage_b_stage_not_built"
+    assert w.order == ["rebuild_quantiles", "open_fill_stage"]
     assert sorted(p.name for p in out.iterdir()) == [NAME, "stage_b_run_inputs.json"]
     run_doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
     doc = json.loads((out / NAME).read_text(encoding="utf-8"))
@@ -350,8 +359,15 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     monkeypatch.setattr(size_pnl_readers, "admit_events", lambda repo, snap, month, **kw: "ADMITTED")
     monkeypatch.setattr(size_pnl_tables, "tables",
                         lambda repo, snap, admitted, **kw: types.SimpleNamespace(plan_frame=tfr.PLAN))
-    monkeypatch.setattr(size_width_f_chains, "option_chain_reader", lambda repo, snap, **kw: "READ")
+    chain_reads = {}
+
+    def chain_reader(repo, snap, **kw):
+        chain_reads["max_object_bytes"] = kw["max_object_bytes"]
+        return "READ"
+
+    monkeypatch.setattr(size_width_f_chains, "option_chain_reader", chain_reader)
     out = fills.load_sources("cfg")
+    assert chain_reads["max_object_bytes"] == 805306368
     assert out.plan is tfr.PLAN and out.read_quotes == "READ"
     assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-sealed"
     assert out.sealed_binding == "sealed-hash"

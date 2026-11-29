@@ -1,6 +1,6 @@
 """EXP-189 Amendment 1 W7a1b (design A1.3): the `option_chains` reader for `FQuotes`.
 
-CLI value: `--f-quotes experiments.size_width_f_chains:build_f_quotes`. It reads only the snapshot that `--sources-config` pins (`snapshot_id`); `size_width_f_select.open_run` then refuses `snapshot_binding` if that differs from the sources' snapshot. Failure order: the cap is validated first, then the sources config, the catalog open, the pinned snapshot bounds and resolve, and the F columns (`required_column`). The cap bounds each fragment's file bytes and uncompressed row-group bytes, not the size of the returned frame (`FQuotes` caps rows with `MAX_QUOTE_ROWS`).
+CLI value: `--f-quotes experiments.size_width_f_chains:build_f_quotes`. It reads only the snapshot that `--sources-config` pins (`snapshot_id`); `size_width_f_select.open_run` then refuses `snapshot_binding` if that differs from the sources' snapshot. Failure order: the cap is validated first, then the sources config, the catalog open, the pinned snapshot bounds and resolve, and the F columns (`required_column`). The cap bounds each fragment's file bytes and uncompressed row-group bytes, not the size of the returned frame (`FQuotes` caps rows with `MAX_QUOTE_ROWS`). An over-cap fragment refuses `RESOURCE_LIMIT_EXCEEDED` (`decode_cap_exceeded`).
 """
 import logging
 import sqlite3
@@ -16,7 +16,7 @@ from experiments import fair_value_inputs as fvi
 from experiments import size_pnl_sources as src
 from experiments.size_pnl_ladder import _rss_mib
 
-MAX_OBJECT_BYTES = src.MAX_OBJECT_BYTES  # default cap per fragment; `--f-max-object-bytes` overrides it
+MAX_OBJECT_BYTES = src.CHAIN_MAX_OBJECT_BYTES  # default cap per fragment; `--f-max-object-bytes` overrides it
 _LOG = logging.getLogger("size_width_f_chains")
 
 
@@ -43,14 +43,15 @@ def option_chain_reader(repository, snapshot, *, max_object_bytes):
         def batch_filter(frame):
             return frame if frame.empty else frame[_triples(frame).isin(triples)]
 
-        _LOG.info("option_chains read: expiries=%d tickers=%d years=%s cap=%d", len(expiries), len(tickers), years,
-                  max_object_bytes)
+        _LOG.info("option_chains read: expiries=%d tickers=%d partitions=%s cap=%d rss=%.0fMiB", len(expiries), len(tickers),
+                  years, max_object_bytes, _rss_mib())
         started = time.perf_counter()
         # `_scan.read_table` visits partitions in manifest first-seen order, as `load_chain_index` does.
-        frame = _scan.read_table(repository, snapshot, "option_chains", fvi.QUOTE_COLUMNS,
-                                 partition_keys=[str(y) for y in years],
-                                 key_filter=_chains._chain_key_filter(tickers, wanted), batch_filter=batch_filter,
-                                 max_object_bytes=max_object_bytes)
+        with src.chain_decode_cap(max_object_bytes):
+            frame = _scan.read_table(repository, snapshot, "option_chains", fvi.QUOTE_COLUMNS,
+                                     partition_keys=[str(y) for y in years],
+                                     key_filter=_chains._chain_key_filter(tickers, wanted), batch_filter=batch_filter,
+                                     max_object_bytes=max_object_bytes)
         _LOG.info("option_chains read: rows=%d elapsed=%.1fs rss=%.0fMiB", len(frame), time.perf_counter() - started,
                   _rss_mib())
         return frame

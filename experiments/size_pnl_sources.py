@@ -10,6 +10,7 @@ import os
 import sqlite3
 import stat
 import sys
+from contextlib import contextmanager
 from pathlib import Path
 
 from engine.v2.contracts import ArtifactRef
@@ -27,6 +28,7 @@ _KEYS = ("catalog", "store_root", "spec", "plan_ref", "snapshot_id", "crush_snap
 _GATE_KEYS = ("gate_fold", "gate_inputs")
 _LIMIT = 1 << 20
 MAX_OBJECT_BYTES = 1 << 28
+CHAIN_MAX_OBJECT_BYTES = 3 << 28  # 768 MiB: option_chains decode cap; gen-106 '2026' is one object, 467 MiB on disk, 519 MiB uncompressed
 MAX_PLAN_BYTES = 64 * 1024 * 1024
 _PLAN_SCHEMAS = (PLAN_V2, PLAN_V3)
 # Measured on the real v14 snapshot (11 tables): 256,680 fragments (computed_moves 249,177), about 120 MB of data_fragments rows
@@ -43,6 +45,19 @@ _INVALID, _CONFLICT = "INVALID_EXPERIMENT_SPEC", "EXPERIMENT_IDENTITY_CONFLICT"
 
 def _refuse(reason, message):
     return fail(_INVALID, message, details={"reason": reason})
+
+
+@contextmanager
+def chain_decode_cap(cap):
+    """Re-raise the repository's per-object decode-cap refusal as RESOURCE_LIMIT_EXCEEDED; every other error propagates unchanged."""
+    try:
+        yield
+    except DataError as exc:
+        if exc.code != "RESULT_LIMIT_EXCEEDED" or "max_object_bytes" not in exc.problem.message:
+            raise
+        print(f"[chain_cap] refused: an option_chains object exceeds max_object_bytes={cap}", file=sys.stderr)
+        raise fail("RESOURCE_LIMIT_EXCEEDED", "an option_chains object exceeds the decode cap",
+                   details={"reason": "decode_cap_exceeded", "max_object_bytes": cap}) from exc
 
 
 def _read_json(path, reason):
