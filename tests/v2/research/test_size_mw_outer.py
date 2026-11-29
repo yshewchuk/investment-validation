@@ -59,7 +59,7 @@ def test_the_happy_run_freezes_scores_and_labels_the_2025_month_and_binds_its_su
     assert summary == {"stage": "outer", "model": "M0", "months": 1, "output_months": 1}
     mdir = out / "models" / "M0"
     body = receipts.load_receipt(mdir / "receipts" / "outer_summary.json")
-    assert set(body["months"]) == {"2025-02"}  # the outer plan starts at WARMUP_START = 2024-07-01: the 2024 events are not in it
+    assert set(body["months"]) == {"2025-02"}  # the registered outer plan starts at 2024-07-01: the 2024 events are not in it
     month = body["months"]["2025-02"]
     assert month["output"] is True and month["label_cutoff"] == "2025-02-01"
     assert month["decisions_sha256"] == _sha(mdir / "months" / "2025-02.parquet")
@@ -120,7 +120,15 @@ def test_the_2025_pool_holds_only_the_rows_and_labels_before_its_cutoff(tmp_path
 
 def test_a_2024_warm_up_month_is_history_only_and_the_gap_label_read_still_runs(tmp_path, monkeypatch, m0, stubbed):
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
-    monkeypatch.setattr(base, "WARMUP_START", "2024-01-01")  # the outer plan now starts in 2024: 2024-02 is warm-up history
+    real_window = base._window
+
+    def _window_2024(stage, *args):
+        # the outer plan now starts in 2024, so 2024-02 is warm-up history
+        if stage == "outer":
+            return ("2024-01-01", base.OUTER[1])
+        return real_window(stage, *args)
+
+    monkeypatch.setattr(base, "_window", _window_2024)
     windows, real_read = [], readers.read_labels
 
     def read_labels(fetch_, admitted, *, start=None, end=None, event_ids=None):
