@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EXP-191 runner, slices S1a, S1b and S2, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner and outer stages; the inner and outer stages run one arm (M0, M3, E-log or N-log)."""
+"""EXP-191 runner, slices S1a, S1b and S2, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner, outer and report stages; the inner and outer stages run one arm (M0, M3, E-log or N-log)."""
 import argparse
 import contextlib
 import json
@@ -23,7 +23,7 @@ shared = runpy.run_path(str(ROOT / "experiments/EXP-189_short_vol_width_tuning/r
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", required=True, choices=("prepare", "inner", "outer"))
+    parser.add_argument("--stage", required=True, choices=("prepare", "inner", "outer", "report"))
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--expected", required=True, help="JSON with plan_id, registration_id, seal_id, panel_id")
     parser.add_argument("--sources", required=True, help="MODULE:FUNC, called with the parsed args, returns a Sources")
@@ -39,7 +39,7 @@ def main(argv=None) -> int:
         with contextlib.redirect_stdout(sys.stderr):  # library prints go to stderr; stdout is one JSON document
             receipt = size_mw_prereg.require_preregistration()  # refuses first, with or without --no-ledger
             print(json.dumps(receipt), file=sys.stderr)
-            if os.environ.get("BOUNDED_RUN_NESTED") != "1":
+            if args.stage != "report" and os.environ.get("BOUNDED_RUN_NESTED") != "1":  # report reads only bound receipts and files
                 raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
             if args.stage in ("inner", "outer"):
                 from experiments import size_mw_inner  # after the guard and the bounded check
@@ -47,14 +47,17 @@ def main(argv=None) -> int:
                 if args.stage == "outer": from experiments import size_mw_outer  # lazy, after the same checks
             elif args.model is not None or args.f_pins is not None or args.f_quotes is not None or args.fill_variant is not None:
                 raise fail("INVALID_EXPERIMENT_SPEC", "--model, --f-pins, --f-quotes and --fill-variant apply to the inner and outer stages only", details={"reason": "inner_only_flags"})
-            args.expected_identities = expected = shared["_read_json"](args.expected)
-            if not (isinstance(expected, dict) and {"plan_id", "registration_id", "seal_id", "panel_id"} <= set(expected)):
+            args.expected_identities = expected = None if args.stage == "report" else shared["_read_json"](args.expected)
+            if args.stage != "report" and not (isinstance(expected, dict) and {"plan_id", "registration_id", "seal_id", "panel_id"} <= set(expected)):
                 raise fail("INVALID_EXPERIMENT_SPEC", "--expected must be a JSON object with plan_id, registration_id, seal_id, panel_id", details={"reason": "input_unreadable"})
             from experiments import size_mw_prepare, size_pnl_driver  # after the gates
-            sources = size_pnl_driver.check_sources(shared["_factory"](args.sources, args, "--sources", "sources_invalid"))
-            if sources.expected != expected:
+            sources = None if args.stage == "report" else size_pnl_driver.check_sources(shared["_factory"](args.sources, args, "--sources", "sources_invalid"))
+            if sources is not None and sources.expected != expected:
                 raise fail("EXPERIMENT_IDENTITY_CONFLICT", "--expected differs from the sources' expected identities", details={"reason": "expected_mismatch"})
-            if args.stage == "prepare":
+            if args.stage == "report":
+                from experiments import size_mw_report  # after the guard and the flag check; reads nothing of --expected or --sources
+                summary = size_mw_report.run(args.out_dir, prereg=lambda: receipt)
+            elif args.stage == "prepare":
                 summary = size_mw_prepare.run(sources, args.out_dir, prereg=lambda: receipt)
             else:
                 if (args.f_pins is None) != (args.f_quotes is None) or (args.fill_variant is not None and args.f_pins is None): raise fail("INVALID_EXPERIMENT_SPEC", "--f-pins and --f-quotes come together, and --fill-variant needs --f-pins", details={"reason": "f_inputs_incomplete"})
