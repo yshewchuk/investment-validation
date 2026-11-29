@@ -544,3 +544,19 @@ def test_main_without_the_option_passes_no_spec_path(monkeypatch):
     monkeypatch.setattr(run_mod, "run", lambda *args, **kwargs: recorded.append((args, kwargs)) or {"mode": "smoke"})
     assert run_mod.main(["--sources-config", "c.json", "--out-dir", "o"]) == 0
     assert recorded == [(("c.json", "o", None), {})]
+
+
+def test_full_path_whose_sealed_years_do_not_end_in_2025_refuses_before_any_artifact(monkeypatch, tmp_path):
+    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    _env(monkeypatch, world, out, y0=lambda _sealed, _spec: {**YEAR_Y0, "sealed_years": ["2023", "2024"]})
+
+    def no_stage_a_or_fit(*_args, **_kwargs):
+        raise AssertionError("no stage A or fit may run")
+    monkeypatch.setattr(run_mod, "run_stage_a", no_stage_a_or_fit)
+    monkeypatch.setattr(run_mod, "fit_walk_forward", no_stage_a_or_fit)
+    with pytest.raises(OpsError) as exc:
+        run_mod.run("cfg.json", out, **_paths(guard))
+    assert base._refusal(exc) == ("INVALID_EXPERIMENT_SPEC", "stage_a_years_invalid")
+    assert not (out / "run_inputs.json").exists()
+    assert not (out / "fits").exists()
+    assert not (out / base.REPORT).exists()

@@ -92,6 +92,9 @@ def _run(sources_config, out_dir, tickers, **paths):
         inputs = load_inputs(cfg, conn, store)
         y0 = y0_report(inputs["sealed"], spec)
         years = [str(y) for y in range(int(y0["y0"]), int(y0["sealed_years"][-1]) + 1)]
+        # Stage A's periods end in 2025 until W7; refuse before any artifact
+        if tickers is None and y0["sealed_years"][-1] != "2025":
+            raise fail("INVALID_EXPERIMENT_SPEC", "years invalid", details={"reason": "stage_a_years_invalid"})
         sealed, chosen = (inputs["sealed"], None) if tickers is None else smoke_subset(inputs["sealed"], tickers)
         if tickers is not None:  # the full path runs this in run_stage_a, after run_inputs.json
             check_decision_dates(sealed, years)

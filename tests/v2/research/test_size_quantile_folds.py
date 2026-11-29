@@ -323,10 +323,18 @@ def test_sealed_years_on_a_malformed_plan_refuses_sealed_malformed_when_called_d
     assert "KeyError" in exc.value.problem.message
 
 
-def test_non_str_sealed_year_refuses_with_the_year_message_or_as_malformed():
+def test_mixed_int_and_str_sealed_years_refuse_as_malformed():
+    # sorting a mix of int and str years raises TypeError, so the refusal is sealed_malformed
     plan = [{"outer": _fold("2025", T25), "inner": [_fold(2023, T23), _fold("2024", T24)]}]
     with pytest.raises(OpsError) as exc:
         annual_folds(_sealed(plan=plan), ["2024"])
-    assert exc.value.problem.code == "EXPERIMENT_IDENTITY_CONFLICT"
-    assert exc.value.problem.message in (
-        YEAR_MESSAGE, "sealed_malformed: a sealed document is malformed (TypeError)")
+    assert _refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "sealed_malformed")
+    assert exc.value.problem.message.startswith("sealed_malformed: ")
+
+
+def test_all_int_sealed_years_are_sortable_and_refuse_as_fold_parity_mismatch():
+    plan = [{"outer": _fold(2025, T25), "inner": [_fold(2023, T23), _fold(2024, T24)]}]
+    with pytest.raises(OpsError) as exc:
+        annual_folds(_sealed(plan=plan), ["2024"])
+    assert _refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "fold_parity_mismatch")
+    assert exc.value.problem.message == YEAR_MESSAGE

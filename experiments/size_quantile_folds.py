@@ -14,6 +14,7 @@ from engine.v2.research.progress import stage
 from experiments.label_availability import available_before, label_cutoff_reason
 from experiments.size_quantile_sources import _MALFORMED, _refuse
 
+
 def sealed_years(sealed):
     """The sealed fold years, ascending, read from the plan (every group's inner folds and its outer fold). Refuses
     unless they are a gapless run of 4-digit years, each once; a malformed plan refuses sealed_malformed."""

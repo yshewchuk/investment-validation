@@ -534,3 +534,36 @@ def test_main_check_without_the_option_uses_the_registered_spec(monkeypatch):
                         lambda **kwargs: recorded.append(kwargs) or {"spec_hash_checked": True})
     assert size_quantile_prereg.main(["--check"]) == 0
     assert recorded == [{"spec_path": REAL_SPEC}]
+
+
+# --------------------------------------------------------------------------
+# near-miss ids and an unparseable sibling
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("spec_id", ["EXP-19", "EXP-1920", "exp-192", "EXP-192 ", "EXP-19A", 192],
+                         ids=["two_digits", "four_digits", "lowercase", "trailing_space", "letter_suffix", "int"])
+def test_near_miss_spec_ids_in_their_own_directory_refuse_spec_id_mismatch(tmp_path, spec_id):
+    case = tmp_path / f"{spec_id}_x"
+    case.mkdir()
+    spec = _write_spec(case, id=spec_id)
+    assert refusal(lambda: load_spec(spec)) == "spec_id_mismatch"
+
+
+def test_unparseable_sibling_that_mentions_the_new_id_refuses(tmp_path):
+    exps = tmp_path / "exps"
+    (exps / "EXP-192_x").mkdir(parents=True)
+    sibling = exps / "EXP-191_z"
+    sibling.mkdir()
+    (sibling / "spec.yaml").write_text("id: EXP-192\n: [unclosed")
+    assert refusal(lambda: check_id_free(exps, "EXP-192")) == "experiment_id_conflict"
+
+
+def test_unparseable_sibling_that_mentions_only_exp_190_does_not_refuse_the_new_id(tmp_path):
+    exps = tmp_path / "exps"
+    own = exps / "EXP-192_x"
+    own.mkdir(parents=True)
+    sibling = exps / "EXP-191_z"
+    sibling.mkdir()
+    (sibling / "spec.yaml").write_text("id: EXP-190\n: [unclosed")
+    assert check_id_free(exps, "EXP-192") == own
