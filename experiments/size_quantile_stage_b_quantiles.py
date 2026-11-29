@@ -1,6 +1,6 @@
-"""EXP-190 Stage B slice K2: rebuilds Stage A's Q and Q_raw calibrated quantiles and tail pools for all admitted events
-from the stored fit receipts and bound labels, nothing refit. No tickers argument: donor pools are cross-ticker, so
-`--tickers` never narrows this stage. Artifact stage_b_quantiles.json (stage_b_quantiles.v1); refusals in order."""
+"""EXP-190 Stage B K2: rebuilds Stage A's Q, Q_raw quantiles and tail pools from stored fit receipts and bound labels;
+nothing is refit. Manual-only: no production caller (only the manual Stage B CLI). `--tickers` never narrows this
+stage (donor pools are cross-ticker). Artifact stage_b_quantiles.json (stage_b_quantiles.v1); refusals in order."""
 import sqlite3
 from collections import Counter
 from contextlib import contextmanager

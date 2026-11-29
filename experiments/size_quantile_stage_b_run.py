@@ -48,10 +48,10 @@ def run(sources_config, stage_a_dir, out_dir, tickers=None, *, cap_bytes=CAP_BYT
         raise fail("RESOURCE_LIMIT_EXCEEDED", "stage B ran out of memory") from None
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="EXP-190 Stage B driver, slice K1 (pass receipt binder).")
+    parser = argparse.ArgumentParser(description="EXP-190 Stage B driver (manual-only; no production caller).")
     for flag in ("--sources-config", "--stage-a-dir", "--out-dir"):
         parser.add_argument(flag, required=True)
-    parser.add_argument("--tickers", type=int, default=None, help="requested ticker count; K1 loads no panel")
+    parser.add_argument("--tickers", type=int, default=None, help="requested ticker count; recorded in run inputs, never narrows quantiles")
     parser.add_argument("--no-ledger", action="store_true", help="accepted no-op: this runner writes no ledger")
     args = parser.parse_args(argv)
     try:

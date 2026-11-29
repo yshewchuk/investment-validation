@@ -316,7 +316,7 @@ def test_open_sealed_refuses_a_snapshot_mismatch_and_closes_the_connection(monke
     with pytest.raises(OpsError) as exc:
         with quantiles_module.open_sealed(CFG):
             pass
-    assert exc.value.problem.details["reason"] == "snapshot_mismatch" and conn.closed
+    assert exc.value.code == "EXPERIMENT_IDENTITY_CONFLICT" and exc.value.problem.details["reason"] == "snapshot_mismatch" and conn.closed
 
 
 def test_open_sealed_maps_a_catalog_error_to_unavailable_and_closes_the_connection(monkeypatch):
