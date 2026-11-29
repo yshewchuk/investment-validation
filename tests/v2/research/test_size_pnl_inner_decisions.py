@@ -9,8 +9,8 @@ import pytest
 
 from experiments import size_pnl_driver as driver, size_pnl_receipts as tuning
 from experiments.size_pnl_shortvol import Refusal
-from tests.v2.research.test_size_pnl_driver import (  # noqa: F401  (bounded, stubs, structure_gate_passes, equivalence_passes are fixtures)
-    CONFLICT, OK, bounded, chunk, sources, stubs, structure_gate_passes, equivalence_passes)
+from tests.v2.research.test_size_pnl_driver import (  # noqa: F401  (bounded, stubs, structure_gate_passes, equivalence_passes, registered_spec are fixtures)
+    CONFLICT, OK, bounded, chunk, sources, stubs, structure_gate_passes, equivalence_passes, registered_spec)
 from tests.v2.research.test_size_pnl_driver_outer import outer_stubs, use_chunks  # noqa: F401
 
 FRONT = ["model_id", "book", "arm_or_rule", "structure", "event_id", "event_date", "status", "reason"]

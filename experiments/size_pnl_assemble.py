@@ -15,7 +15,7 @@ import pandas as pd
 import pyarrow.parquet as pq
 
 from experiments import size_pnl_decisions as decisions, size_pnl_receipts as receipts, size_pnl_report as report, size_pnl_contrast as contrast
-from experiments import size_pnl_account, size_pnl_driver, size_pnl_gate_agreement, size_pnl_ladder
+from experiments import experiment_windows, size_pnl_account, size_pnl_driver, size_pnl_gate_agreement, size_pnl_ladder
 from experiments import size_pnl_synthetic_eval as synthetic_eval
 from experiments import size_pnl_gprod_report as gprod_report
 from experiments import size_pnl_breakeven as breakeven
@@ -518,9 +518,13 @@ def assemble(out_dir, plan, *, admitted, expected=None, spec_hash=None, snapshot
         mismatched = [key for key, want in requested.items() if want is not None and inputs[key] != want]
         with _admit("report_tickers_invalid", "the plan frame cannot be bound"):
             binding = size_pnl_driver.plan_binding(plan)
+        registered = experiment_windows.REGISTERED.block()
+        windows_bad = inputs.get("windows", registered) != registered  # a receipt with no windows key predates the block and stays accepted
         plan_bad = inputs.get("plan") != binding
     if mismatched:
         raise _refuse("report_inputs_mismatch", f"inputs_outer.json differs from the requested {', '.join(mismatched)}")
+    if windows_bad:
+        raise _refuse("report_windows_unsupported", "the report covers the registered windows only until it is widened (slice W4); inputs_outer.json binds other windows")
     if plan_bad:
         raise _refuse("report_inputs_mismatch", "the plan's tickers do not match the receipted plan")
     if (out / "receipts" / "inner_decisions.json").exists():  # the inner window's tickers feed the pooled T10 bootstrap: bind them too
