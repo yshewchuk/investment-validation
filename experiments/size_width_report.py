@@ -1,9 +1,12 @@
 """EXP-189 report (W6b): REPORT.md and proposed_rule.json assembled read-only from the receipts (design sections 6-7)."""
 import json
 import os
+import sys
+import time
 from pathlib import Path
 
 from engine.v2.foundation import content_hash
+from experiments import experiment_windows, size_width_sweep as sweep
 from experiments import size_pnl_receipts as receipts
 from experiments import size_width_band as band
 from experiments import size_width_choices as choices
@@ -15,6 +18,7 @@ from experiments import size_width_f_views as f_views
 from experiments import size_width_flex as flex
 from experiments import size_width_success as success
 from experiments import size_width_tuning as tuning
+from experiments.size_pnl_ladder import _rss_mib
 from experiments.size_pnl_report import md_table
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from experiments.size_width_f_fills import ENTRY_REASONS
@@ -23,7 +27,6 @@ from experiments.size_width_sizing import GRID
 _CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
 IDENTITY_KEYS = ("plan_id", "registration_id", "seal_id", "panel_id")
 ARMS = ("A", "B", "C", "D", "E")
-PERIODS = ("2025", "2023H2", "2024")
 TUNED = ("A", "B", "C", "D")
 FLAT_KS = (0.75, 1.0, 1.25)
 TITLE = "# EXP-189 report: production short-vol width tuning (M0)"
@@ -177,19 +180,19 @@ def _flat_note(bodies, rec):
     return text + "." if source == rec else text + f"; it is not arm {rec}'s own tuning curve."
 
 
-def _t5(labels, merged, stats):
+def _t5(labels, merged, stats, periods):
     """T5 production versus the arms, per period."""
     rows = [[label, p, merged[label][p]["account"]["trades"], _pct(merged[label][p]["account"]["total_return"]),
              _pct(stats[label][p]["mid"]), _f3(stats[label][p]["x"]), _pct(stats[label][p]["alpha0"])]
-            for label in labels for p in PERIODS]
+            for label in labels for p in periods]
     return ("### T5 production versus arms ($200,000 account at marks_mid; 2025 NOT blind for widths)\n\n"
             + md_table(T5_HEADERS, rows))
 
 
-def _t6(labels, merged):
+def _t6(labels, merged, outer_name):
     """T6 per-structure stand-alone accounts in 2025."""
-    rows = [[n, *(_pct(merged[label]["2025"]["structures"][n]["total_return"]) for label in labels)] for n in NAMES]
-    return ("### T6 per-structure stand-alone accounts (2025, return % at marks_mid; 2025 NOT blind for widths)\n\n"
+    rows = [[n, *(_pct(merged[label][outer_name]["structures"][n]["total_return"]) for label in labels)] for n in NAMES]
+    return (f"### T6 per-structure stand-alone accounts ({outer_name}, return % at marks_mid; 2025 NOT blind for widths)\n\n"
             + md_table(["structure", *labels], rows))
 
 
@@ -205,7 +208,18 @@ def _binds(fill):
                                        and fill.get("variant") in f_views.A_VARIANTS))
 
 
-def _bound(out, expected):
+def _check_periods(labels, inner, outer, win):
+    want, bad = {"inner": sweep.inner_names(win), "outer": [win.periods[-1][0]]}, []
+    for stage, summary in (("inner", inner), ("outer", outer)):
+        for section in ("results", "stats"):
+            for label in labels:
+                cell = success._get(summary, section, label)
+                bad += [f"{stage}.{section}.{label}"] if not isinstance(cell, dict) else [f"{stage}.{section}.{label}:{p}" for p in want[stage] if not isinstance(cell.get(p), dict)] + [f"{stage}.{section}.{label}:+{p}" for p in cell if p not in want[stage]]
+    print(f"[width_report] periods={','.join(sweep.report_names(win))} missing={','.join(bad) or 'none'}", file=sys.stderr)
+    if bad: raise Refusal(_CONFLICT, f"report periods do not match the windows: {bad[:10]}", {"reason": "report_period_missing", "missing": bad})
+
+
+def _bound(out, expected, windows):
     """(inner, outer, bodies, fill): the summaries and inputs receipts checked to belong to one driver run, every arm's tuning receipt
     validated and bound (tuning.frozen), the bodies by arm, and the fill_model the inputs bind (None when they bind none; see _binds).
     Any mismatch refuses before anything is built or written."""
@@ -225,15 +239,18 @@ def _bound(out, expected):
     if has_in != has_out or inputs_inner.get("fill_model") != inputs_outer.get("fill_model"): raise _conflict("fill_model differs between the inputs receipts")
     fill = inputs_inner["fill_model"] if has_in else None
     if has_in and not _binds(fill): raise _conflict("fill_model does not bind F or model A")
+    if inputs_inner.get("windows") != inputs_outer.get("windows"): raise _conflict("windows differ between the inputs receipts")
+    win = experiment_windows.parse_windows({"windows": inputs_inner["windows"]}) if "windows" in inputs_inner else experiment_windows.REGISTERED
+    if windows is not None and windows != win: raise Refusal("INVALID_EXPERIMENT_SPEC", "the spec's windows differ from the windows the inputs receipts bind", {"reason": "report_windows_mismatch"})
     bodies = {}
     for arm in outer["arms"]:
-        tuning.frozen(out, arm, inner["inputs_hash"])
+        tuning.frozen(out, arm, inner["inputs_hash"], win)
         bodies[arm] = _load(out, f"tuning_{arm}.json")["body"]
     if expected is not None:
         for key in IDENTITY_KEYS:
             if inputs_inner["identity"].get(key) != expected.get(key):
                 raise _conflict(f"--expected {key} differs from the identity bound in the inputs receipts", "expected_mismatch")
-    return inner, outer, bodies, fill
+    return inner, outer, bodies, fill, win
 
 
 def _choices(out, inner):
@@ -259,25 +276,30 @@ def _check_args(out_dir, expected, w5_tables):
     if w5_tables is not None and not isinstance(w5_tables, str): raise bad(f"w5_tables must be None or a str, got {type(w5_tables).__name__}")
 
 
-def assemble(out_dir, *, expected=None, w5_tables=None):
+def assemble(out_dir, *, expected=None, w5_tables=None, windows=None):
     """Read the receipts under ``out_dir`` (a missing, tampered, or mismatched one refuses before anything is written; ``expected``
     is the identity dict compared with the inputs receipts), write REPORT.md and proposed_rule.json, and return
     {"report": path, "recommendation": arm or "no_change"}."""
     _check_args(out_dir, expected, w5_tables)
+    started = time.monotonic()
+    print(f"[width_report] start rss={_rss_mib():.0f}MiB", file=sys.stderr)
     out = Path(out_dir)
-    inner, outer, bodies, fill = _bound(out, expected)
+    inner, outer, bodies, fill, win = _bound(out, expected, windows)
     f_run, fid = fill is not None, fill and fill["fill_model_id"]
     reasons = f_report_counts.A_ENTRY_REASONS if fid == "A" else ENTRY_REASONS
     echoes = _choices(out, inner)
+    names = sweep.report_names(win)
+    outer_name, inner_p = names[0], tuple(sweep.inner_names(win))
+    labels = [label for label in ("production", "A", "B", "C", "D", "E") if label == "production" or label in bodies]
+    _check_periods(labels, inner, outer, win)
     has_flex = "flex" in inner or "flex" in outer
     if has_flex:
-        flex.admit(inner, band.frozen_bands(out, inner["inputs_hash"]), {"production": {n: 1.0 for n in NAMES},
-                   **{arm: tuning.frozen(out, arm, inner["inputs_hash"]) for arm in outer["arms"]}}, outer)
-    labels = [label for label in ("production", "A", "B", "C", "D", "E") if label == "production" or label in bodies]
+        flex.admit(inner, band.frozen_bands(out, inner["inputs_hash"], sweep.tuning_label(win)), {"production": {n: 1.0 for n in NAMES},
+                   **{arm: tuning.frozen(out, arm, inner["inputs_hash"], win) for arm in outer["arms"]}}, outer, win)
     if f_run:
-        if not (f_views.admit(inner["results"], labels, ("2023H2", "2024")) and f_views.admit(outer["results"], labels, ("2025",))):
+        if not (f_views.admit(inner["results"], labels, inner_p) and f_views.admit(outer["results"], labels, (outer_name,))):
             raise _conflict("the F views in results are missing, malformed, extra or differ from the deciding values")
-        if not (f_report_counts.admit(inner["results"], labels, ("2023H2", "2024"), reasons) and f_report_counts.admit(outer["results"], labels, ("2025",), reasons)):
+        if not (f_report_counts.admit(inner["results"], labels, inner_p, reasons) and f_report_counts.admit(outer["results"], labels, (outer_name,), reasons)):
             raise _conflict("the F counts in results are missing, malformed or inconsistent")
     elif f_views.has_views(inner["results"]) or f_views.has_views(outer["results"]):
         raise _conflict("F views in a run that does not bind F")
@@ -287,13 +309,13 @@ def assemble(out_dir, *, expected=None, w5_tables=None):
     t2c, t5c = [], []
     if f_run:
         t2c = [f_views.renamed(f_report_counts.counts_markdown("T2c F entry non-trades by reason, arm, year and structure "
-                                                               "(2023-24 tuning years; shares are % of candidates)", labels, ("2023H2", "2024"), merged, reasons), fid)]
+                                                               "(2023-24 tuning years; shares are % of candidates)", labels, inner_p, merged, reasons), fid)]
         t5c = [f_views.renamed(f_report_counts.counts_markdown("T5c F entry non-trades by reason, arm, year and structure "
-                                                               "(2025 NOT blind for widths; shares are % of candidates)", labels, ("2025",), merged, reasons), fid),
-               f_views.renamed(f_report_counts.nonpositive_markdown(labels, PERIODS, merged), fid)]
-    breakevens = {label: {p: stats[label].get(p, {}).get("x") for p in PERIODS} for label in labels}
+                                                               "(2025 NOT blind for widths; shares are % of candidates)", labels, (outer_name,), merged, reasons), fid),
+               f_views.renamed(f_report_counts.nonpositive_markdown(labels, names, merged), fid)]
+    breakevens = {label: {p: stats[label].get(p, {}).get("x") for p in names} for label in labels}
     table = success.success_table(merged["production"], {label: merged[label] for label in labels if label != "production"},
-                                  breakevens, body_E)
+                                  breakevens, body_E, names)
     t3, flat1 = _t3(bodies["B"], bodies.get("C"), body_E, outer)
     rec = success.recommend(table)
     if rec in TUNED:
@@ -305,20 +327,21 @@ def assemble(out_dir, *, expected=None, w5_tables=None):
     if f_run: rule["label"] = f_views.label_for(fill)
     head = "\n\n".join([TITLE, NOT_BLIND, *([SMOKE] if inner["smoke"] else []),
                         *(([F_HEAD] if fid == "F" else [A_HEAD, A_NOTE_A[fill["variant"]], *A_NOTES]) if f_run else [])])
-    t5 = f_views.renamed(f_views.t5_markdown(labels, PERIODS, merged, stats), fid) if f_run else _t5(labels, merged, stats)
-    t6 = _t6(labels, merged) + (f"\n\n{f_views.renamed(f_views.t6_markdown(labels, merged), fid)}" if f_run else "")
+    t5 = f_views.renamed(f_views.t5_markdown(labels, names, merged, stats), fid) if f_run else _t5(labels, merged, stats, names)
+    t6 = _t6(labels, merged, outer_name) + (f"\n\n{f_views.renamed(f_views.t6_markdown(labels, merged, outer_name), fid)}" if f_run else "")
     flat_note = [_flat_note(bodies, rec)] if rec in TUNED else []
     rule_text = "\n\n".join([success.render_rule(rule), *flat_note, EVIDENCE])
-    w5 = w5_tables if w5_tables is not None else flex.render(inner, outer) if has_flex else PLACEHOLDER
+    w5 = w5_tables if w5_tables is not None else flex.render(inner, outer, win) if has_flex else PLACEHOLDER
     factors_by_label = {"production": {n: 1.0 for n in NAMES}, **{arm: tuning.factors(arm, bodies[arm]) for arm in ("A", "B", "D", "E") if arm in bodies}}
-    d1_d2 = [f_views.renamed(diag.section(out, inner, factors_by_label), fid)] if f_run else []  # before any write: a refusal writes nothing
+    d1_d2 = [f_views.renamed(diag.section(out, inner, factors_by_label, win), fid)] if f_run else []  # before any write: a refusal writes nothing
     sections = [head, _t1(inner), *_t2({arm: bodies[arm] for arm in TUNED if arm in bodies}, body_E), *t2c, t3,
                 fake.t4_markdown({n: {float(k): cell for k, cell in row.items()} for n, row in inner["anchor"].items()}).rstrip(),
                 t5, *t5c, *([choices.report_line(*echoes)] if any(e is not None for e in echoes) else []),
-                t6, *d1_d2, success.render_t7(table), rule_text, w5]
+                t6, *d1_d2, success.render_t7(table, names), rule_text, w5]
     report = out / "REPORT.md"
     text = "\n\n".join(s.rstrip() for s in sections) + "\n"
     report.write_text(f_views.label_headings(text.replace("at marks_mid", "at model A fills" if fid == "A" else "at F fills"), f_views.label_for(fill))
                       if f_run else text, encoding="utf-8")
     (out / "proposed_rule.json").write_text(json.dumps(rule, indent=2, sort_keys=True), encoding="utf-8")
+    print(f"[width_report] end elapsed={time.monotonic() - started:.1f}s rss={_rss_mib():.0f}MiB", file=sys.stderr)
     return {"report": str(report), "recommendation": rec or "no_change"}
