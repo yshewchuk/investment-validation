@@ -776,11 +776,11 @@ def run_synthetic(src, out_dir, *, event_ids=None, replay=False, prereg=size_pnl
     return {"stage": "synthetic", "models": sorted(ready), "rows": rows, "stop": result["stop"]}
 
 
-def plan_binding(plan_frame):
-    """The outer input receipt's ``plan`` hash for the full (unsmoked) REGISTERED outer window: what ``run`` receipts only for a registered-window run, so the report can bind its ticker map to it; the report refuses other windows (``report_windows_unsupported``)."""
-    return content_hash(_plan_rows(_plan_window(plan_frame, _window("outer"), None)))
+def plan_binding(plan_frame, windows=experiment_windows.REGISTERED):
+    """The outer input receipt's ``plan`` hash for the full (unsmoked) outer window of ``windows``: what ``run`` receipts for a full run, so the report binds its ticker map under the receipt's windows."""
+    return content_hash(_plan_rows(_plan_window(plan_frame, _window("outer", windows), None)))
 
 
-def inner_plan_binding(plan_frame):
-    """The inner input receipt's ``plan`` hash for the full REGISTERED inner window: what ``run`` receipts only for a registered-window run; the report binds the pooled inner tickers to it and refuses other windows (``report_windows_unsupported``)."""
-    return content_hash(_plan_rows(_plan_window(plan_frame, INNER, None)))
+def inner_plan_binding(plan_frame, windows=experiment_windows.REGISTERED):
+    """The inner input receipt's ``plan`` hash for the full inner window of ``windows``: what ``run`` receipts for a full run; the report binds the pooled inner tickers under the receipt's windows."""
+    return content_hash(_plan_rows(_plan_window(plan_frame, windows.inner, None)))

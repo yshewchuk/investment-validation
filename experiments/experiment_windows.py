@@ -1,5 +1,5 @@
 """EXP-188 widening W1: the study windows the SIZE P&L driver reads from the spec's ``windows`` block. Pure.
-The registered values are for callers not yet widened (slices W3a, W4, W8) and the synthetic arm (left narrow); ``size_pnl_driver.run`` never falls back to them."""
+The registered values are for callers not yet widened (slices W3a, W8) and the synthetic arm (left narrow); ``size_pnl_driver.run`` never falls back to them."""
 from dataclasses import dataclass
 from datetime import date
 
@@ -28,6 +28,7 @@ class Windows:
     inner = property(lambda self: (self.data_start, self.inner_end))
     outer = property(lambda self: (self.inner_end, self.outer_end))
     warmup_start = property(lambda self: f"{self.outer_year - 1}-07-01")  # six months before inner_end
+    full_years = property(lambda self: tuple(range(int(self.emit_from[:4]) + (0 if self.emit_from.endswith("-01-01") else 1), self.outer_year + 1)))  # calendar years wholly in [emit_from, outer_end)
 
     def block(self):
         """A fresh JSON-safe dict equal to the parsed spec block (what receipts store)."""

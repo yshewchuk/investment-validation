@@ -18,7 +18,6 @@ DIRECTIONAL_SHARE = 0.60
 RESAMPLES = 10000
 INTERVAL = 0.90
 SEED = 188
-FULL_YEARS = (2024, 2025)
 _CHUNK = 500
 
 
@@ -108,7 +107,7 @@ def _side(lo, hi, sign):
     return False
 
 
-def pair_status(summary, predicted_sign, *, share, full_years=FULL_YEARS):
+def pair_status(summary, predicted_sign, *, share, full_years):
     """Status of one arm summary against the predicted sign at a given share."""
     qs = list(summary["quarter_signs"].values())
     year_signs = summary["year_signs"]
@@ -150,7 +149,7 @@ def _qualifying(by_pair_summaries_for_one_arm, sign, share, require_intervals, f
     return out
 
 
-def classify(pairs, predicted_sign, *, full_years=FULL_YEARS):
+def classify(pairs, predicted_sign, *, full_years):
     """Classify {pair_id: {arm: summary-or-None}} against predicted_sign.
 
     Returns one of "clear", "directional", "no_difference", "reversed",
