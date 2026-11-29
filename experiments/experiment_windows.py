@@ -13,7 +13,7 @@ def _date(value):
     """A ``str`` in exact YYYY-MM-DD form on the first of a month (a YAML date object or '20190101' refuses)."""
     try: day = date.fromisoformat(value) if isinstance(value, str) else None
     except ValueError: day = None
-    if day is None or day.isoformat() != value or day.day != 1: raise _bad("dates must be YYYY-MM-DD strings on the first of a month")
+    if day is None or day.isoformat() != value or day.day != 1: raise _bad("rule 2: dates must be YYYY-MM-DD strings on the first of a month")
     return value
 
 

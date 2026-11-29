@@ -11,8 +11,10 @@ import pytest
 
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
+from experiments import size_pnl_assemble as assemble_mod
 from experiments import size_pnl_driver as driver
 from experiments import size_pnl_inputs as inputs
+from experiments import size_pnl_ladder as ladder
 from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as tuning
 from experiments.size_pnl_shortvol import Refusal
@@ -149,6 +151,32 @@ def test_walking_skeleton_runs_inner_then_outer_on_the_shifted_window(tmp_path, 
     assert all(d < month for p, month in zip(probe.pools, OUTER_MONTHS) for d in p["dates"])
     assert probe.reads == [("2019-01-01", "2021-01-01"), ("2021-01-01", "2021-02-01"), ("2021-02-01", "2021-03-01")]  # each month's labels, after its rows
     assert probe.years == [2021, 2021]  # the outer roster, and the inner re-bind in the outer preflight
+
+
+def test_the_real_report_refuses_the_shifted_windows_and_writes_no_report(tmp_path, monkeypatch, probe):
+    use_chunks(monkeypatch, [("2019Q2", chunk("E1")), ("2020Q3", chunk("E2"))])
+    driver.run(sources(), "inner", tmp_path, prereg=OK)
+    use_chunks(monkeypatch, [("2020Q3", chunk("E2")), ("2021Q1", chunk("E3", "E4"))])
+    driver.run(sources(), "outer", tmp_path, prereg=OK)
+    monkeypatch.setattr(ladder, "check_plan", lambda admitted, plan: None)  # plan admission is not under test here
+    with pytest.raises(Refusal) as caught:
+        assemble_mod.assemble(tmp_path, PLAN_FRAME, admitted=None)
+    assert caught.value.code == CONFLICT
+    assert caught.value.details["reason"] == "report_windows_unsupported"
+    assert not (tmp_path / "REPORT.md").exists()
+
+
+def test_a_spec_without_a_windows_key_refuses_before_any_source_call_or_write(tmp_path, monkeypatch):
+    monkeypatch.setattr(driver.size_pnl_prereg, "load_spec", lambda spec_path=None: ({}, "SPEC"))
+    touched = []
+    src = sources(read=lambda slot: touched.append(("read", slot)), fetch=lambda columns, ids: touched.append("fetch"),
+                  admit=lambda ids: touched.append("admit"), load_index=lambda keys: touched.append("load_index"),
+                  facts=lambda ids: touched.append("facts"))
+    with pytest.raises(OpsError) as caught:
+        driver.run(src, "inner", tmp_path / "out", prereg=OK)
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.details["reason"] == "windows_invalid"
+    assert touched == [] and not (tmp_path / "out").exists()
 
 
 def test_a_bad_windows_block_refuses_before_any_source_call_or_write_even_when_unbounded(tmp_path, monkeypatch, probe):

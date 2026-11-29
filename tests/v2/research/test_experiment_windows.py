@@ -134,38 +134,40 @@ def _non_dict_period(block):
     block["periods"][0] = "2019H2"
 
 
+# (case id, edit, the one rule the edit violates). Each edit leaves every earlier rule satisfied, so the named rule is the first to fire.
 REFUSALS = [
-    ("windows-missing", _drop_block),
-    ("windows-extra-key", _extra_key),
-    ("windows-missing-key", _missing_key),
-    ("unquoted-date-object", _unquoted_date),
-    ("compact-date", _compact_date),
-    ("day-not-one", _day_not_one),
-    ("bool-outer-year", _bool_year),
-    ("year-out-of-range", _year_out_of_range),
-    ("inner-end-mismatch", _inner_end_mismatch),
-    ("emit-from-equal-data-start", _emit_equal_to_data_start),
-    ("emit-from-at-inner-end", _emit_at_inner_end),
-    ("data-start-after-warmup", _data_start_after_warmup),
-    ("empty-periods", _empty_periods),
-    ("duplicate-period-name", _duplicate_name),
-    ("period-gap", _gap),
-    ("period-overlap", _overlap),
-    ("wrong-first-start", _wrong_first_start),
-    ("wrong-last-end", _wrong_last_end),
-    ("last-period-not-outer-year", _last_period_not_the_outer_year),
-    ("non-dict-period", _non_dict_period),
+    ("windows-missing", _drop_block, 1),
+    ("windows-extra-key", _extra_key, 1),
+    ("windows-missing-key", _missing_key, 1),
+    ("unquoted-date-object", _unquoted_date, 2),
+    ("compact-date", _compact_date, 2),
+    ("day-not-one", _day_not_one, 2),
+    ("bool-outer-year", _bool_year, 3),
+    ("year-out-of-range", _year_out_of_range, 3),
+    ("inner-end-mismatch", _inner_end_mismatch, 4),
+    ("emit-from-equal-data-start", _emit_equal_to_data_start, 5),
+    ("emit-from-at-inner-end", _emit_at_inner_end, 5),
+    ("data-start-after-warmup", _data_start_after_warmup, 5),
+    ("empty-periods", _empty_periods, 6),
+    ("duplicate-period-name", _duplicate_name, 6),
+    ("non-dict-period", _non_dict_period, 6),
+    ("period-gap", _gap, 7),
+    ("period-overlap", _overlap, 7),
+    ("wrong-first-start", _wrong_first_start, 7),
+    ("wrong-last-end", _wrong_last_end, 7),
+    ("last-period-not-outer-year", _last_period_not_the_outer_year, 7),
 ]
 
 
-@pytest.mark.parametrize("edit", [case[1] for case in REFUSALS], ids=[case[0] for case in REFUSALS])
-def test_every_failed_rule_refuses_as_windows_invalid(edit):
+@pytest.mark.parametrize("edit, rule", [(case[1], case[2]) for case in REFUSALS], ids=[case[0] for case in REFUSALS])
+def test_every_failed_rule_refuses_as_windows_invalid(edit, rule):
     if edit is _drop_block:
         spec = {}
     else:
         spec = _spec(edit)
     with pytest.raises(OpsError) as caught:
         ew.parse_windows(spec)
+    assert f"rule {rule}:" in str(caught.value)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
     assert caught.value.problem.details["reason"] == "windows_invalid"
 
@@ -174,22 +176,6 @@ def test_every_failed_rule_refuses_as_windows_invalid(edit):
 def test_a_spec_or_windows_that_is_not_an_object_refuses(spec):
     with pytest.raises(OpsError) as caught:
         ew.parse_windows(spec)
-    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
-    assert caught.value.problem.details["reason"] == "windows_invalid"
-
-
-@pytest.mark.parametrize("edit", [_bool_year, _year_out_of_range], ids=["bool-outer-year", "year-out-of-range"])
-def test_outer_year_outside_the_int_range_fails_rule_3(edit):
-    with pytest.raises(OpsError) as caught:
-        ew.parse_windows(_spec(edit))
-    assert "rule 3" in str(caught.value)
-    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
-    assert caught.value.problem.details["reason"] == "windows_invalid"
-
-
-def test_data_start_after_warmup_fails_rule_5():
-    with pytest.raises(OpsError) as caught:
-        ew.parse_windows(_spec(_data_start_after_warmup))
-    assert "rule 5" in str(caught.value)
+    assert "rule 1:" in str(caught.value)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
     assert caught.value.problem.details["reason"] == "windows_invalid"

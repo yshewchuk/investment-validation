@@ -72,16 +72,16 @@ def _rows(dates, roles=ROLES):
     return rows
 
 
-def build(tmp_path, *, rows_fn=None, pairs=None, dates=None, scope=None, plan_tickers=TICKERS, roles=ROLES):
+def build(tmp_path, *, rows_fn=None, pairs=None, dates=None, scope=None, plan_tickers=TICKERS, roles=ROLES, inputs_extra=None):
     """A complete outer run directory: inner receipt, inputs_outer, outer.json and decisions.parquet.
-    inputs_outer records the real plan binding of ``plan_frame(plan_tickers)``."""
+    inputs_outer records the real plan binding of ``plan_frame(plan_tickers)``; ``inputs_extra`` is merged in before it is written, so the chain holds."""
     out = tmp_path / "out"
     rdir = out / "receipts"
     tuning.write_receipt(rdir / "inner.json", {"stage": "inner", "models": list(roles), "excluded": {}})
     inputs = tuning.write_receipt(rdir / "inputs_outer.json", {
         "stage": "inputs", "roster": _roster(pairs or PAIRS_OK, roles), "models": {mid: {"status": "ready"} for mid in roles},
         "identity": IDENTITY, "spec_hash": SPEC_HASH, "snapshot": SNAPSHOT,
-        "plan": size_pnl_driver.plan_binding(plan_frame(plan_tickers))})
+        "plan": size_pnl_driver.plan_binding(plan_frame(plan_tickers)), **(inputs_extra or {})})
     rows = _rows(dates or EVENT_DATES, roles)
     rows = rows_fn(rows) if rows_fn else rows
     frame = rows if isinstance(rows, pd.DataFrame) else pd.DataFrame(rows)
@@ -360,6 +360,31 @@ def test_t10_straddle_label_is_not_computed_when_m0_is_not_in_the_run(tmp_path):
 
 def test_same_plan_frame_as_the_receipt_succeeds(tmp_path):
     out = build(tmp_path)
+    assemble_mod.assemble(out, plan_frame(), admitted=None)
+    assert (out / "REPORT.md").exists()
+
+
+SHIFTED_WINDOWS = {"data_start": "2019-01-01", "emit_from": "2019-07-01", "inner_end": "2021-01-01", "outer_year": 2021,
+                   "periods": [{"name": "2019H2", "start": "2019-07-01", "end": "2020-01-01"},
+                               {"name": "2020", "start": "2020-01-01", "end": "2021-01-01"},
+                               {"name": "2021", "start": "2021-01-01", "end": "2022-01-01"}]}
+REGISTERED_WINDOWS = {"data_start": "2023-01-01", "emit_from": "2023-07-01", "inner_end": "2025-01-01", "outer_year": 2025,
+                      "periods": [{"name": "2023H2", "start": "2023-07-01", "end": "2024-01-01"},
+                                  {"name": "2024", "start": "2024-01-01", "end": "2025-01-01"},
+                                  {"name": "2025", "start": "2025-01-01", "end": "2026-01-01"}]}
+
+
+def test_non_registered_windows_receipt_refuses_as_unsupported_and_writes_no_report(tmp_path):
+    out = build(tmp_path, inputs_extra={"windows": SHIFTED_WINDOWS})
+    with pytest.raises(Refusal) as caught:
+        assemble_mod.assemble(out, plan_frame(), admitted=None)
+    assert caught.value.code == CONFLICT
+    assert caught.value.details["reason"] == "report_windows_unsupported"
+    assert not (out / "REPORT.md").exists()
+
+
+def test_registered_windows_receipt_succeeds(tmp_path):
+    out = build(tmp_path, inputs_extra={"windows": REGISTERED_WINDOWS})
     assemble_mod.assemble(out, plan_frame(), admitted=None)
     assert (out / "REPORT.md").exists()
 
