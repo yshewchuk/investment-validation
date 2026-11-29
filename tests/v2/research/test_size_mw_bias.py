@@ -24,7 +24,7 @@ from tests.v2.research.test_size_width_f_run import m0, stubbed  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
-SPEC =ROOT / "experiments" / "EXP-191_model_x_width_short_vol" / "spec.yaml"
+SPEC = ROOT / "experiments" / "EXP-191_model_x_width_short_vol" / "spec.yaml"
 MAR = pd.Period("2025-03", "M")
 PLAN_MAR = pd.DataFrame({"event_date": pd.to_datetime(["2025-03-14"]), "entry_date": pd.to_datetime(["2025-03-14"])})  # C = 2025-03-01
 RULE = {"design": "2.1", "read_from": "2022-01-01", "window_months": 12, "min_n": 500, "fallback_ratio": 1.0, "statistic": "sum(abs_move)/sum(f_M0)"}
@@ -141,6 +141,24 @@ def test_the_rows_hash_is_the_hash_of_the_hand_written_sorted_rows(min_n_one):
     entry = bias.ratio(_prod([("B", "2024-05-01", 10.0), ("A", "2024-04-01", 1.0)]), _lab([("B", 5.0, "2024-05-02"), ("A", 2.0, "2024-04-02")]), PLAN_MAR, MAR)
     expected = content_hash([["A", "2024-04-01", 1.0, 2.0, "2024-04-02"], ["B", "2024-05-01", 10.0, 5.0, "2024-05-02"]])
     assert entry["rows_sha256"] == expected
+
+
+def test_bc_rows_are_the_readers_coverage_and_the_facts_rule_is_never_applied(monkeypatch, min_n_one):
+    def no_facts(ids):
+        raise AssertionError("BC applies no facts rule")
+    e0 = pd.DataFrame({"event_id": ["E0"], "pred_abs_move": [3.0], "pred_iv_crush_30": [-12.0], "horizon_sessions": [1],
+                       "abs_move": [4.0], "crush_pct_iv30": [-10.0], "available_as_of_date": ["2022-08-11"]})  # admitted 2022-08-10, not in the plan
+    real = sources().fetch
+
+    def fetch(columns, ids):
+        return pd.concat([real(columns, ids), e0[e0["event_id"].isin(list(ids))]], ignore_index=True)
+    admitted = readers.Admitted({"events": pd.DataFrame({"event_id": ["E0", "E1", "E2", "E3", "E4"],
+                                                         "event_date": pd.to_datetime(["2022-08-10", "2023-06-10", "2024-08-07", "2025-01-15", "2025-02-12"])}),
+                                 "excluded": {}})
+    body, _labels = bias.fixed(sources(admitted=admitted, fetch=fetch, facts=no_facts), 2025)
+    jun = body["months"]["2023-06"]  # window [2022-06-01, 2023-06-01) holds E0 alone; cutoff 2023-06-01
+    assert jun["window_start"] == "2022-06-01" and jun["label_cutoff"] == "2023-06-01"
+    assert jun["n"] == 1 and jun["sum_y"] == 4.0 and jun["sum_f"] == 3.0 and jun["r"] == pytest.approx(4.0 / 3.0) and jun["bias_fallback"] is False
 
 
 # ---- later() and scale() -----------------------------------------------------------------
