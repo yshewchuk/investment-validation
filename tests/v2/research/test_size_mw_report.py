@@ -157,6 +157,46 @@ def test_a_summary_with_only_2024_months_marks_2023h2_unavailable_and_never_read
     assert "2025: not available" in text
 
 
+def test_a_bound_month_with_only_a_declined_row_has_no_rows_and_no_reportable_trade(tmp_path, capsys):
+    months = _months()
+    del months["2024-03"]
+    months["2024-02"] = pd.DataFrame([_row("E5", NAMES[2], ("2024-02-10", None, None), np.nan, ((np.nan, np.nan),) * 3, status="not_taken")])
+    out = _out(tmp_path, months)
+    capsys.readouterr()
+    summary = report.run(out, prereg=lambda: RECEIPT)
+    captured = capsys.readouterr()
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    assert summary == {"stage": "report", "model": "M0", "months": 4, "periods": ["2023H2"]}
+    assert "[size_mw] report decision variant=primary output_months=4 unavailable=2024" in captured.err
+    assert "2024: not available (no reportable trade in its bound months)." in text and "2024: not available (no bound output month)." not in text
+    assert "| 2024 |" not in text
+    assert [line for line in text.splitlines() if line.startswith("|")] == [HEADER, SEP, *ROWS[:3]]
+
+
+def test_a_bound_month_whose_only_trade_exits_on_the_window_end_has_no_reportable_trade(tmp_path):
+    months = _months()
+    months["2023-07"], months["2023-08"] = False, False
+    months["2023-12"] = pd.DataFrame([_row("E6", NAMES[0], ("2023-12-20", "2023-12-20", "2024-01-01"), 10000, ((1.0, 2.0),) * 3)])
+    out = _out(tmp_path, months)
+    summary = report.run(out, prereg=lambda: RECEIPT)
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    assert summary == {"stage": "report", "model": "M0", "months": 3, "periods": ["2024"]}
+    assert "2023H2: not available (no reportable trade in its bound months)." in text and "| 2023H2 |" not in text
+    assert [line for line in text.splitlines() if line.startswith("|")] == [HEADER, SEP, *ROWS[3:]]
+
+
+def test_a_trade_exiting_on_the_window_end_is_excluded_and_one_exiting_the_day_before_is_counted(tmp_path):
+    months = _months()
+    months["2023-12"] = pd.DataFrame([
+        _row("E7", NAMES[0], ("2023-12-20", "2023-12-20", "2023-12-31"), 10000, ((1.0, 2.0),) * 3),
+        _row("E6", NAMES[0], ("2023-12-21", "2023-12-21", "2024-01-01"), 10000, ((1.0, 2.0),) * 3)])
+    out = _out(tmp_path, months)
+    report.run(out, prereg=lambda: RECEIPT)
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    # hand count: 2023-07 E1, 2023-08 E2 and E7 (exits 2023-12-31) are in 2023H2; E6 exits on 2024-01-01 and is out
+    assert [line.split("|")[3].strip() for line in text.splitlines() if line.startswith("| 2023H2 |")] == ["3", "3", "3"]
+
+
 # ---- B. refusals: population_changed, and no REPORT.md or tmp file -------------------------
 
 @pytest.mark.parametrize("drop_population", [False, True], ids=["population_present", "population_missing"])
@@ -233,6 +273,15 @@ def test_a_scored_file_that_decodes_past_the_cap_is_refused_before_it_is_decoded
     assert not (out / "REPORT.md").exists()
 
 
+def test_a_scored_file_larger_than_the_cap_is_refused_and_writes_no_report(tmp_path, monkeypatch):
+    out = _out(tmp_path)
+    monkeypatch.setattr(decisions, "MAX_DECISIONS_BYTES", 1)
+    with pytest.raises(Refusal) as caught:
+        report.run(out, prereg=lambda: RECEIPT)
+    assert caught.value.details["reason"] == "population_changed" and "larger than MAX_DECISIONS_BYTES" in str(caught.value)
+    assert not (out / "REPORT.md").exists() and not list(out.glob("*.tmp"))
+
+
 def _drop_harsh_exit(months):
     months["2024-02"] = months["2024-02"].drop(columns="exit_value_harsh")
 
@@ -249,12 +298,38 @@ def _unknown_structure(months):
     months["2024-02"] = months["2024-02"].replace({NAMES[1]: "XX"})
 
 
-@pytest.mark.parametrize("edit", [_drop_harsh_exit, _nan_mid_entry, _null_exit, _unknown_structure],
-                         ids=["missing_column", "nan_money_on_a_taken_row", "null_exit_date", "unknown_structure"])
+def _taken_dated_outside(months):
+    months["2024-02"].loc[0, "event_date"] = pd.Timestamp("2024-01-15")  # row 0 is the taken E3
+
+
+def _declined_dated_outside(months):
+    months["2024-02"].loc[1, "event_date"] = pd.Timestamp("2024-01-15")  # row 1 is the declined E5
+
+
+def _null_event_date(months):
+    months["2024-02"].loc[0, "event_date"] = pd.NaT
+
+
+@pytest.mark.parametrize("edit", [_drop_harsh_exit, _nan_mid_entry, _null_exit, _unknown_structure, _taken_dated_outside,
+                                  _declined_dated_outside, _null_event_date],
+                         ids=["missing_column", "nan_money_on_a_taken_row", "null_exit_date", "unknown_structure",
+                              "taken_row_dated_outside_its_month", "declined_row_dated_outside_its_month", "null_event_date"])
 def test_a_bad_scored_row_refuses_population_changed(tmp_path, edit):
     months = _months()
     edit(months)
     _refused_as(_out(tmp_path, months), "population_changed")
+
+
+@pytest.mark.parametrize("edit", [_nan_mid_entry, _taken_dated_outside], ids=["nan_money_on_a_taken_row", "taken_row_dated_outside_its_month"])
+def test_a_bad_scored_row_leaves_an_existing_report_byte_identical(tmp_path, edit):
+    months = _months()
+    edit(months)
+    out = _out(tmp_path, months)
+    (out / "REPORT.md").write_bytes(b"an earlier report\n")
+    with pytest.raises(Refusal) as caught:
+        report.run(out, prereg=lambda: RECEIPT)
+    assert caught.value.details["reason"] == "population_changed"
+    assert (out / "REPORT.md").read_bytes() == b"an earlier report\n" and not list(out.glob("*.tmp"))
 
 
 def test_a_refusal_leaves_an_existing_report_byte_identical(tmp_path):
@@ -350,9 +425,10 @@ def test_the_report_of_the_synthetic_world_matches_the_account_oracle(tmp_path, 
         legs = [(float(chunk["strike"][leg["idx"]]), leg["side"] == "buy", float(leg["qty"])) for leg in traded]
         debit, proceeds = _a_oracle(traded, chunk, "primary")
         mid = sum(q * (1.0 if buy else -1.0) * _quote(k)[0] for k, buy, q in legs)  # the quotes are the same on entry and exit: mid exit = mid entry
+        harsh_entry = sum(q * (_quote(k)[2] if buy else -_quote(k)[1]) for k, buy, q in legs)  # harsh opens at alpha 0: a buy at the ask, a sell at the bid
+        harsh_exit = sum(q * (_quote(k)[1] if buy else -_quote(k)[2]) for k, buy, q in legs)  # harsh closes: a bought leg sells at the bid, a sold leg buys back at the ask
         oracles.append({"secured": sum(100.0 * q * k for k, buy, q in legs if not buy), "primary": (debit, proceeds), "mid": (mid, mid),
-                        # the harsh exit is not priced independently here: it is taken from the scored row
-                        "harsh": (sum(q * (_quote(k)[2] if buy else -_quote(k)[1]) for k, buy, q in legs), float(rec["exit_value_harsh"]))})
+                        "harsh": (harsh_entry, harsh_exit)})
     assert oracles and all(o["secured"] > 0 for o in oracles)
     funded, rows = _walk(oracles), []
     for label, view in (("model A", "primary"), ("mid", "mid"), ("harsh", "harsh")):

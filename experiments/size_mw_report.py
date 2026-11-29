@@ -54,6 +54,7 @@ def _rows(scored, summary, months, started):
         found[1].seek(0)
         frame = pd.read_parquet(found[1])
         if not set(COLUMNS) <= set(frame.columns): raise _bad(f"scored file {month} lacks a needed column")
+        if not (pd.to_datetime(frame["event_date"]).dt.strftime("%Y-%m") == month).all(): raise _bad(f"scored file {month} has a row dated outside its month")
         parts.append(frame[frame["status"] == "taken"])
         driver._progress("size_mw report", done, len(months), started)
     taken = pd.concat(parts or [pd.DataFrame(columns=COLUMNS)], ignore_index=True)
@@ -71,14 +72,15 @@ def _table(rows, periods):
         part = sweep.in_window(rows, window)
         if part["exit_date"].isna().any(): raise _bad(f"a taken row of {period} has no exit_date")
         part = part[pd.to_datetime(part["exit_date"]) < window[1]]
+        if part.empty: continue
         for label, mark in VIEW_ROWS:
             acct = account.simulate_account(part, mark)
             body.append([period, label, len(part), acct["funded"], f"{acct['final_equity']:.2f}", f"{100 * acct['total_return']:.2f}", f"{100 * acct['max_drawdown']:.2f}"])
     return body
 
 
-def _text(summary, pop, receipt, variant, body, periods):
-    unavailable = [f"{p}: not available (no bound output month)." for p in PERIODS if p not in periods]
+def _text(summary, pop, receipt, variant, body, periods, bound):
+    unavailable = [f"{p}: not available (no bound output month)." if p not in bound else f"{p}: not available (no reportable trade in its bound months)." for p in PERIODS if p not in periods]
     blocks = ["# EXP-191 report: M0 at production widths (k = 1)",
               f"Model A variant `{variant}`; structures {', '.join(sv.NAMES)}; one cash-secured $200,000 account per period, started fresh; a trade counts in a period when its event date is in it and it exits before the period ends; each view funds at its own debit; the taken set is model A's; mid and harsh never decide.",
               f"Bound: spec hash {receipt['spec_hash']}, population receipt hash {pop['content_hash']}, inner summary content_hash {summary['content_hash']}.",
@@ -116,12 +118,13 @@ def run(out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
         variant = _bind(summary, pop, receipt)
         months = sorted(m for m, v in summary["months"].items() if v["output"] is True)
         if any(str(pd.Period(m, "M")) != m for m in months): raise _bad("a bound month key is not a YYYY-MM month")
-        periods = [p for p in PERIODS if any(sweep.WINDOWS[p][0] <= pd.Period(m, "M").start_time < sweep.WINDOWS[p][1] for m in months)]
-        print(f"[size_mw] report decision variant={variant} output_months={len(months)} unavailable={','.join(p for p in PERIODS if p not in periods) or 'none'}", file=sys.stderr)
+        bound = [p for p in PERIODS if any(sweep.WINDOWS[p][0] <= pd.Period(m, "M").start_time < sweep.WINDOWS[p][1] for m in months)]
         rows = _rows(out / "models" / "M0" / "scored", summary, months, started)
-        body = _table(rows, periods)
+        body = _table(rows, bound)
+        periods = [p for p in PERIODS if any(line[0] == p for line in body)]
+        print(f"[size_mw] report decision variant={variant} output_months={len(months)} unavailable={','.join(p for p in PERIODS if p not in periods) or 'none'}", file=sys.stderr)
     except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError, pyarrow.ArrowException) as exc:
         raise _bad(str(exc)) from exc
-    _write(out, _text(summary, pop, receipt, variant, body, periods))
+    _write(out, _text(summary, pop, receipt, variant, body, periods, bound))
     print(f"[size_mw] stage=report end elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
     return {"stage": "report", "model": "M0", "months": len(months), "periods": periods}
