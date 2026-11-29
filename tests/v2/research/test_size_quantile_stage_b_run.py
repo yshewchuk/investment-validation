@@ -398,11 +398,16 @@ def _second_complete(spec):
     pytest.param(lambda s: s["amendments"][0]["f6_fill"]["model"].update(id="F"), id="model_id_f"),
     pytest.param(lambda s: s["amendments"][0].pop("f6_fill"), id="f6_fill_absent"),
     pytest.param(lambda s: s["amendments"][0]["f6_fill"].pop("model"), id="model_absent"),
+    pytest.param(lambda s: s["amendments"][1]["answers"]["fill_gate"].update(model_a_satisfies_gate=1),
+                 id="model_a_satisfies_gate_int"),
+    pytest.param(lambda s: s["amendments"].append(copy.deepcopy(s["amendments"][0])), id="two_a1b_entries"),
 ])
 def test_an_incomplete_or_unsealed_f6_amendment_refuses_the_gate(tmp_path, mutate):
     fx = _build(tmp_path, spec_edit=_seal_then(mutate))
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_amendment_pending"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_b_amendment_pending"
+    assert "the spec lacks one complete F6 amendment whose fill gate seals the pinned model A" in str(err)
     assert not out.exists()
 
 
@@ -635,6 +640,21 @@ def test_main_with_the_real_spec_passes_the_f6_gate_and_refuses_the_missing_rece
     assert captured.out == ""
     assert "refused: EXPERIMENT_IDENTITY_CONFLICT: stage_a_not_passed" in captured.err
     assert "stage_b_amendment_pending" not in captured.err
+    assert not out.exists()
+
+
+def test_main_refuses_a_pending_f6_amendment_with_the_reason_on_stderr(tmp_path, monkeypatch, capsys):
+    fx = _build(tmp_path, spec_edit=_seal_then(lambda s: s["amendments"][1].update(f6_complete=False)))
+    monkeypatch.setattr(run_module, "require_preregistration", lambda **kw: {"spec_hash": fx["digest"]})
+    monkeypatch.setattr(run_module, "load_spec", lambda *a, **k: prereg.load_spec(fx["paths"]["spec_path"]))
+    out = tmp_path / "out"
+    argv = ["--sources-config", CFG, "--stage-a-dir", str(fx["stage"]), "--out-dir", str(out),
+            "--tickers", "50", "--no-ledger"]
+    assert run_module.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert ("refused: EXPERIMENT_IDENTITY_CONFLICT: stage_b_amendment_pending: "
+            "the spec lacks one complete F6 amendment whose fill gate seals the pinned model A") in captured.err
     assert not out.exists()
 
 
