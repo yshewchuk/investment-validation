@@ -3,6 +3,7 @@ synthetic stage-a dirs, specs and ledgers written here. Expected values are lite
 from its own bodies with foundation.content_hash. The synthetic spec digest comes from prereg.load_spec (an input,
 not an expectation); no other expectation comes from the code under test."""
 import copy
+import errno
 import json
 import os
 import shutil
@@ -14,6 +15,7 @@ from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
 from experiments import lib
 from experiments import size_quantile_prereg as prereg
+from experiments import size_quantile_stage_a as stage_a_module
 from experiments import size_quantile_stage_b_receipt as receipt_module
 from experiments import size_quantile_stage_b_run as run_module
 
@@ -261,6 +263,29 @@ def test_a_publish_failure_is_a_typed_refusal_with_no_artifact(tmp_path, monkeyp
     assert err.problem.details["reason"] == "run_inputs_publish_failed"
     assert "secret-detail" not in str(err)
     assert list(out.iterdir()) == []
+
+
+def test_a_failure_after_the_link_leaves_the_complete_file_and_replays_by_reason(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)
+    out = tmp_path / "out"
+
+    def enospc(*args, **kwargs):
+        raise OSError(errno.ENOSPC, "secret-detail")
+
+    with monkeypatch.context() as m:
+        m.setattr(stage_a_module, "fsync_directory", enospc)
+        err = _refusal(lambda: _drive(fx, out))
+    assert err.code == "WORKSPACE_REFUSED"
+    assert err.problem.details["reason"] == "run_inputs_publish_failed"
+    assert "secret-detail" not in str(err)
+    assert sorted(p.name for p in out.iterdir()) == ["stage_b_run_inputs.json"]
+    kept = (out / "stage_b_run_inputs.json").read_bytes()
+    doc = json.loads(kept.decode("utf-8"))
+    body = {k: v for k, v in doc.items() if k != "content_hash"}
+    assert doc["content_hash"] == content_hash(body)
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    assert (out / "stage_b_run_inputs.json").read_bytes() == kept
 
 
 # --------------------------------------------------------------------------
