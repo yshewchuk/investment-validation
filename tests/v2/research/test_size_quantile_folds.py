@@ -338,3 +338,17 @@ def test_all_int_sealed_years_are_sortable_and_refuse_as_fold_parity_mismatch():
         annual_folds(_sealed(plan=plan), ["2024"])
     assert _refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "fold_parity_mismatch")
     assert exc.value.problem.message == YEAR_MESSAGE
+
+
+@pytest.mark.parametrize("y23, y24, y25", [
+    pytest.param("023", "024", "025", id="three_digit_years"),
+    pytest.param("02023", "02024", "02025", id="five_digit_years"),
+    pytest.param("２０２３", "２０２４", "２０２５",
+                 id="full_width_digit_years"),
+])
+def test_string_years_that_are_not_ascii_four_digit_refuse_as_fold_parity_mismatch(y23, y24, y25):
+    plan = [{"outer": _fold(y25, T25), "inner": [_fold(y23, T23), _fold(y24, T24)]}]
+    with pytest.raises(OpsError) as exc:
+        annual_folds(_sealed(plan=plan), ["2024"])
+    assert _refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "fold_parity_mismatch")
+    assert exc.value.problem.message == YEAR_MESSAGE

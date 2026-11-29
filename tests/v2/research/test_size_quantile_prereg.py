@@ -628,3 +628,17 @@ def test_a_copy_of_the_new_id_outside_its_directory_is_spec_location_mismatch(tm
     copied.write_bytes(spec.read_bytes())
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
     assert refusal(lambda: _check(tmp_path, copied, ledger, exps)) == "spec_location_mismatch"
+
+
+def test_a_symlink_to_the_registered_spec_takes_the_default_run_log_from_its_registered_directory(tmp_path):
+    exps = _own_experiments(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
+    run_log = spec.parent / "results" / "run_log.jsonl"
+    run_log.parent.mkdir()
+    run_log.write_text('{"ts": "2026-11-25T11:00:00+00:00"}\n', encoding="utf-8")  # one hour before STAMP
+    link = tmp_path / "link" / "spec.yaml"
+    link.parent.mkdir()
+    link.symlink_to(spec)
+    assert refusal(lambda: size_quantile_prereg.require_preregistration(
+        spec_path=link, ledger_path=ledger, experiments_dir=exps)) == "preregistered_after_run"
