@@ -541,7 +541,11 @@ no retry or serial fallback; workers are joined before raising. R3: no commit
 unless all succeed (more unreferenced objects may remain). R4: a worker whose
 re-derived context (including installed producer) differs refuses `INPUT_CHANGED`.
 R5: stderr gets worker/unit counts, progress with ETA, and parent and worker peak RSS.
-R6: byte limits are unchanged and applied in target order by the parent. Each
+R6: byte limits are unchanged. Before publishing, a worker reserves the object's
+bytes from one counter shared by all workers, so published bytes never exceed
+`max_total_bytes`. Over budget it stops publishing but keeps building and
+checking, and the parent, applying limits in target order, refuses at the serial
+run's target. Which unreferenced objects exist may differ from a serial run. Each
 worker holds its own admitted inputs: plan memory for `N+1` single-process peaks.
 `experiments.magnitude_eligible_history.build/comparison_inputs` supplies SIZE's
 native folds and one shared clean-history input for challenger and comparator.

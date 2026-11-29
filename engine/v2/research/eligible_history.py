@@ -326,17 +326,19 @@ def _admit_object(size, total, limits):
 
 
 def _target_record(store, rows, context_id, limits, admit):
-    """Encode one target's rows, admit the bytes, then publish one content-addressed fragment."""
+    """Encode one target's rows, admit the bytes, publish one fragment unless admit returns False."""
     sink = pa.BufferOutputStream()
     pq.write_table(pa.Table.from_pylist(rows, schema=_SCHEMA), sink)
     payload = sink.getvalue().to_pybytes()
-    admit(len(payload))
+    publish = admit(len(payload))
     cap = limits["max_object_bytes"]
     with pq.ParquetFile(pa.BufferReader(payload), thrift_string_size_limit=min(cap, 2**31 - 1),
             thrift_container_size_limit=min(cap, 2**31 - 1)) as parquet:
         expanded = sum(parquet.metadata.row_group(i).total_byte_size for i in range(parquet.num_row_groups))
     if expanded > cap:
         raise fail("RESULT_LIMIT_EXCEEDED", "history output exceeds native uncompressed read limit")
+    if publish is False:
+        return None
     published = store.publish_bytes(payload, schema_ref="parquet_fragment.v1")
     obj = ObjectRef(kind="parquet_fragment", object_id=published.artifact_id,
         content_hash=published.content_hash, byte_size=published.byte_size)

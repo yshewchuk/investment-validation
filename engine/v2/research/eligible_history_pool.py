@@ -29,7 +29,7 @@ def _init(*setup):
 @functools.cache
 def _worker():
     """One admission per process, over its own read-only pinned catalog; a failure is not cached."""
-    catalog, store_root, snapshot_id, context_id, request, admit_producer = _SETUP
+    catalog, store_root, snapshot_id, context_id, request, admit_producer, published = _SETUP
     uri = Path(catalog).as_uri() + "?mode=ro"
     conn = sqlite3.connect(uri, uri=True, isolation_level=None, timeout=30)
     conn.row_factory = sqlite3.Row
@@ -39,16 +39,21 @@ def _worker():
     if prepared[0]["context_id"] != context_id:
         raise fail("INPUT_CHANGED", "worker history context differs from the parent's admission")
     return (artifact_store(repository), history._row_builder(snapshot, prepared), prepared[0]["targets"],
-            context_id, request["limits"])
+            context_id, request["limits"], published)
 
 
 def _run_unit(start, stop):
     records, sizes, failure = [], [], None
     try:
-        store, build, targets, context_id, limits = _worker()
+        store, build, targets, context_id, limits, published = _worker()
+        # A skipped publication (None record) means the whole output exceeds the cap; the parent's
+        # ordered admission refuses before `records` could be returned.
         def admit(size):
             sizes.append(size)
             history._admit_object(size, size, limits)
+            with published.get_lock():
+                published.value += size
+                return published.value <= limits["max_total_bytes"]
         for target in targets[start:stop]:
             records.append(history._target_record(store, build(target), context_id, limits, admit))
     except Exception as error:
@@ -96,13 +101,15 @@ def records(store, snapshot, prepared, limits, *, repository, request, admit_pro
     if not catalog:
         raise fail("CONTRACT_MISMATCH", "parallel history requires a file catalog")
     units = _units(prepared[0]["targets"])
+    context = get_context("spawn")
+    published = context.Value("q", 0)
     initargs = (catalog, str(store.root), snapshot.snapshot_id, prepared[0]["context_id"],
-                request, admit_producer)
+                request, admit_producer, published)
     decision("eligible history workers",
              f"{workers} workers, {len(units)} units, {len(prepared[0]['targets'])} targets")
     meter = Progress("eligible history targets", len(prepared[0]["targets"]))
     out, peaks, total = [], {}, 0
-    executor = ProcessPoolExecutor(workers, mp_context=get_context("spawn"), initializer=_init,
+    executor = ProcessPoolExecutor(workers, mp_context=context, initializer=_init,
                                    initargs=initargs)
     try:
         results = executor.map(_run_unit, *zip(*units))

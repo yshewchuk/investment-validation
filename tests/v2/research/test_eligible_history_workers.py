@@ -145,6 +145,68 @@ def test_dead_worker_refuses_resource_unavailable_and_leaves_no_children(tmp_pat
         data.conn.close()
 
 
+def _without_source_admission(request):
+    internal.admit_source = lambda *args, **kwargs: None
+    return history._admitted_producer(request)
+
+
+def _serial_sizes(root):
+    data, request, _ = _fixture(root)
+    try:
+        artifact = history.materialize(data.repository, data.snapshot, workers=1, **request)
+        records = data.repository.fragment_records(artifact["feature_snapshot"], TABLE)
+        return [r.object_ref.byte_size for r in records]
+    finally:
+        data.conn.close()
+
+
+def _refuse_with_real_workers(monkeypatch, data, request):
+    """Real spawn pool; source admission is bypassed in the parent here and in each child."""
+    monkeypatch.setattr(internal, "admit_source", lambda *args, **kwargs: None)
+    build = partial(pool.records, repository=data.repository, request=request,
+                    admit_producer=_without_source_admission, workers=2)
+    with pytest.raises(DataError) as caught:
+        internal._materialize(data.repository, data.snapshot,
+                              producer=history._admitted_producer(request),
+                              build_records=build, **request)
+    return caught.value
+
+
+@pytest.mark.parametrize("cap", [lambda sizes: sizes[0], lambda sizes: sum(sizes) - 1],
+                         ids=["first_object", "all_but_one_byte"])
+def test_workers_never_publish_beyond_cumulative_cap(tmp_path, monkeypatch, cap):
+    sizes = _serial_sizes(tmp_path / "control")
+    assert len(sizes) == 4
+    data, request, _ = _fixture(tmp_path / "capped")
+    try:
+        request = {**request, "limits": {**request["limits"], "max_total_bytes": cap(sizes)}}
+        before_rows = catalog_rows(data.conn)
+        before_objects = _object_bytes(data)
+        caught = _refuse_with_real_workers(monkeypatch, data, request)
+        assert str(caught) == "RESULT_LIMIT_EXCEEDED: history output exceeds physical byte limits"
+        assert catalog_rows(data.conn) == before_rows
+        after_objects = _object_bytes(data)
+        published = sum(len(v) for k, v in after_objects.items() if k not in before_objects)
+        assert published <= request["limits"]["max_total_bytes"]
+    finally:
+        data.conn.close()
+
+
+def test_worker_object_refusal_publishes_no_objects(tmp_path, monkeypatch):
+    sizes = _serial_sizes(tmp_path / "control")
+    data, request, _ = _fixture(tmp_path / "refused")
+    try:
+        request = {**request, "limits": {**request["limits"], "max_object_bytes": min(sizes) - 1}}
+        before_rows = catalog_rows(data.conn)
+        before_objects = _object_bytes(data)
+        caught = _refuse_with_real_workers(monkeypatch, data, request)
+        assert str(caught) == "RESULT_LIMIT_EXCEEDED: history output exceeds physical byte limits"
+        assert catalog_rows(data.conn) == before_rows
+        assert set(_object_bytes(data)) == set(before_objects)
+    finally:
+        data.conn.close()
+
+
 def _fake_pool(monkeypatch, results):
     class FakePool:
         def __init__(self, *args, **kwargs):
