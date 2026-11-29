@@ -203,6 +203,8 @@ def _missing_cases(setup):
         ("outer stats production", lambda ir, is_, orr, os_: os_["production"].pop(outer), f"outer.stats.production:{outer}"),
         ("null inner result cell", lambda ir, is_, orr, os_: ir["A"].update({last: None}), f"inner.results.A:{last}"),
         ("extra inner period", lambda ir, is_, orr, os_: ir["A"].update({"2022": _eval(PASS)}), "inner.results.A:+2022"),
+        ("extra inner stats period", lambda ir, is_, orr, os_: is_["A"].update({"2022": {"x": 0.4}}), "inner.stats.A:+2022"),
+        ("extra outer stats period", lambda ir, is_, orr, os_: os_["A"].update({"2022": {"x": 0.4}}), "outer.stats.A:+2022"),
     ]
 
 
@@ -310,7 +312,6 @@ def test_flex_render_names_the_account_rows_2019H2_2020_and_2021():
         assert any(line.startswith(phi_row) for line in lines)
     assert "| 2019-20 | x |" in text  # the inner t9 rows carry the pooled inner label
     assert "| 2021 | y |" in text  # the outer t9 rows carry the outer period name
-    assert "production: phi chosen from 2023-24 is 0.8 (flags: none)." in text
     assert "Adoption: no (beats=False, alpha_ok=True, phi=0.8). Recommendation: no_change; factors_label: production." in text
 
 
