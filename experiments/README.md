@@ -825,8 +825,8 @@ native storage/children; it does not establish private-data readiness or authori
 2016-2025 over admitted sealed-panel events, those whose `windows()` entry and exit chain keys both exist. It reads
 no outcome and moves no window. Part 1 covers chain keys only (`stages: ["chain_keys"]`); the nested tier-4 forecast
 and crush-label counts are not in it yet. `coverage.json` (`widen_coverage.v1`) holds per-year events, drops by
-reason, shares, `years_below_floor` (share under 0.45 or no events; reported, exit stays 0) and plan, panel,
-snapshot and event-id hashes. It does not read the crush snapshot. Refusals exit 2 and publish nothing:
+reason, shares, `years_below_floor` (share under 0.45 or no events; reported, exit stays 0), the plan and snapshot
+ids, and the panel, sealed-binding, snapshot, production-table and event-id hashes. It does not read the crush snapshot. Refusals exit 2 and publish nothing:
 `output_exists`, `output_dir_missing`, the sources-config and input reasons, `catalog_unavailable`,
 `snapshot_mismatch`, `production_hash_mismatch`, the sealed-panel refusals, `POPULATION_COLLAPSED`,
-`RESOURCE_LIMIT_EXCEEDED`. The report is published atomically and never overwritten. Real runs are the supervisor's.
+`RESOURCE_LIMIT_EXCEEDED`, and `RESULT_LIMIT_EXCEEDED` (an object over a decode cap). The report is published atomically and never overwritten. Real runs are the supervisor's.

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
-from engine.v2.data.errors import DataError
+from engine.v2.data.errors import DataError, fail as data_fail
 from engine.v2.data.repository import Repository
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
@@ -305,15 +305,43 @@ def test_a_successful_run_publishes_a_self_consistent_report_that_repeats_byte_f
                                      "production_table_hash", "event_ids_hash"}
     assert loaded["inputs"]["plan_id"] == "plan-w0a"
     assert loaded["inputs"]["panel_id"] == "panel-w0a"
+    assert loaded["inputs"]["sealed_binding"] == "bind-w0a"
+    assert loaded["inputs"]["snapshot_id"] == "main"
     assert loaded["inputs"]["production_table_hash"] == "prod-hash"
     assert loaded["inputs"]["snapshot_hash"] == content_hash({"snapshot_id": "main"})
     event_ids = sorted(r[0] for r in ROWS if 2016 <= int(r[2][:4]) <= 2025)
     assert loaded["inputs"]["event_ids_hash"] == content_hash(event_ids)
+    assert loaded["chain_share_floor"] == 0.45
+    assert loaded["dropped"] == {"not_admitted": 5, "outside_years": 2}
     assert loaded["years"] == HAPPY
     assert loaded["years_below_floor"] == ["2016", "2018", "2022"]
     assert loaded["content_hash"] == content_hash({k: v for k, v in loaded.items() if k != "content_hash"})
     assert not [name for name in os.listdir(tmp_path) if name.endswith(".tmp")]
     assert len(seen["conns"]) == 2 and all(conn.closed for conn in seen["conns"])
+
+
+def test_a_pinned_snapshot_document_that_differs_refuses_before_the_sealed_panel_loads(monkeypatch, tmp_path):
+    fakes = Fakes()
+    seen = _world(monkeypatch, fakes)
+    monkeypatch.setattr(wc, "to_document", lambda snapshot: {"snapshot_id": "main", "extra": "differs"})
+    with pytest.raises(OpsError) as exc:
+        wc.run("config.json", str(tmp_path / "coverage.json"), **fakes.readers())
+    assert exc.value.problem.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert exc.value.problem.details == {"reason": "snapshot_mismatch"}
+    assert exc.value.problem.retryable is False
+    assert seen["loads"] == 0 and seen["conns"][0].closed
+    assert os.listdir(tmp_path) == []
+
+
+def test_a_data_error_from_the_run_is_a_stderr_refusal_with_no_stdout(monkeypatch, capsys):
+    def refuse(config, out, **readers):
+        raise data_fail("POPULATION_COLLAPSED", "x")
+
+    monkeypatch.setattr(wc, "run", refuse)
+    assert wc.main(["--sources-config", "c.json", "--out", "o.json"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert "[widen coverage] refused POPULATION_COLLAPSED" in captured.err.splitlines()
 
 
 def test_main_refuses_with_a_stderr_line_and_no_stdout(tmp_path, capsys):
