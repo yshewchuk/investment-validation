@@ -130,6 +130,7 @@ def _gate_open(monkeypatch):
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
 
 
 def _permission_denied(*args, **kwargs):

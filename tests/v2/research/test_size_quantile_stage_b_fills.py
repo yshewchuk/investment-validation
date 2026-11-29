@@ -20,6 +20,7 @@ from experiments import fair_value_inputs as fvi
 from experiments import fair_value_legs as fvl
 from experiments import fair_value_run as fvr
 from experiments import (
+    size_pnl_ladder,
     size_pnl_readers,
     size_pnl_sources,
     size_pnl_tables,
@@ -80,7 +81,7 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", **spec_kw):
     calls = []
     reader = qt._reader(qt._base(frames), calls)
     w = types.SimpleNamespace(fx=fx, root=root, pins=pins, f_pins=f_pins, constants=constants, calls=calls, closed=[],
-                              opened=[], plan=tfr.PLAN, reader=reader, sealed="sealed-1", order=[])
+                              opened=[], plan=tfr.PLAN, reader=reader, sealed="sealed-1", order=[], entered=[])
 
     def load_sources(config):
         w.opened.append(config)
@@ -91,6 +92,7 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", **spec_kw):
     monkeypatch.setattr(fills, "load_sources", load_sources)
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *a, **k: w.order.append("rebuild_quantiles"))
+    monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: w.entered.append(fill))  # K3b has its own tests
     return w
 
 
@@ -357,8 +359,17 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
                         lambda c, store, spec, ref: {"repository": "REPO", "snapshot": sealed_snap,
                                                      "as_of_month": "2025-01", "binding": "sealed-hash"})
     monkeypatch.setattr(size_pnl_readers, "admit_events", lambda repo, snap, month, **kw: "ADMITTED")
+    fetch = object()
     monkeypatch.setattr(size_pnl_tables, "tables",
-                        lambda repo, snap, admitted, **kw: types.SimpleNamespace(plan_frame=tfr.PLAN))
+                        lambda repo, snap, admitted, **kw: types.SimpleNamespace(plan_frame=tfr.PLAN, fetch=fetch))
+    index_calls = []
+    index = object()
+
+    def index_for(repo, snap):
+        index_calls.append((repo, snap))
+        return index
+
+    monkeypatch.setattr(size_pnl_ladder, "default_load_index", index_for)
     chain_reads = {}
 
     def chain_reader(repo, snap, **kw):
@@ -371,6 +382,8 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     assert out.plan is tfr.PLAN and out.read_quotes == "READ"
     assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-sealed"
     assert out.sealed_binding == "sealed-hash"
+    assert out.admitted == "ADMITTED" and out.load_index is index and out.fetch is fetch
+    assert index_calls == [("REPO", sealed_snap)]
     out.close()
     assert closed == ["conn"]
 
