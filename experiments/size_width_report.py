@@ -239,7 +239,7 @@ def _bound(out, expected, windows):
     if has_in != has_out or inputs_inner.get("fill_model") != inputs_outer.get("fill_model"): raise _conflict("fill_model differs between the inputs receipts")
     fill = inputs_inner["fill_model"] if has_in else None
     if has_in and not _binds(fill): raise _conflict("fill_model does not bind F or model A")
-    if inputs_inner.get("windows") != inputs_outer.get("windows"): raise _conflict("windows differ between the inputs receipts")
+    if ("windows" in inputs_inner) != ("windows" in inputs_outer) or inputs_inner.get("windows") != inputs_outer.get("windows"): raise _conflict("windows differ between the inputs receipts")
     win = experiment_windows.parse_windows({"windows": inputs_inner["windows"]}) if "windows" in inputs_inner else experiment_windows.REGISTERED
     if windows is not None and windows != win: raise Refusal("INVALID_EXPERIMENT_SPEC", "the spec's windows differ from the windows the inputs receipts bind", {"reason": "report_windows_mismatch"})
     bodies = {}

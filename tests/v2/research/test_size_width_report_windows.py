@@ -232,6 +232,18 @@ def test_inputs_receipts_with_different_windows_refuse(tmp_path):
     _refused(tmp_path, "tuning_receipt_changed")
 
 
+@pytest.mark.parametrize("receipt", ["inputs_inner.json", "inputs_outer.json"])
+def test_windows_key_present_in_one_inputs_receipt_only_refuses(tmp_path, receipt):
+    _write(tmp_path, REGISTERED_SETUP)
+    _mutate(tmp_path, receipt, lambda b: b.update(windows=None))
+    with pytest.raises(Refusal) as caught:
+        report.assemble(tmp_path)
+    assert caught.value.code == CONFLICT
+    assert caught.value.details["reason"] == "tuning_receipt_changed"
+    assert "windows differ between the inputs receipts" in str(caught.value)
+    _nothing_written(tmp_path)
+
+
 def test_spec_windows_differing_from_the_receipts_refuse(tmp_path):
     _write(tmp_path)
     with pytest.raises(Refusal) as caught:
