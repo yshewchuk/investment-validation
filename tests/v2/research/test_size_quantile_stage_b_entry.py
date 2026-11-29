@@ -281,3 +281,50 @@ def test_a_missing_f_table_pin_is_table_absent_after_the_fill_inputs_publish(tmp
     assert sorted(p.name for p in out.iterdir()) == [sbf.NAME, "stage_b_run_inputs.json"]
     assert w.closed == [True] and w.out_frames == []
     assert "entry coverage" not in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# g. resolution succeeds but a leg's F status is not ok: a counted non-trade with the status's reason
+# ---------------------------------------------------------------------------
+
+
+def _blank_rate_row(monkeypatch, ticker, obs):
+    """Pins the rates tables with the ticker's obs_date row present but empty (both rate columns NaN), before the
+    manifest and the A1b spec are built from them. The row exists, so the lookup does not fall back to an earlier row."""
+    real = tfr._tables
+
+    def tables(tmp_path, frames):
+        root = real(tmp_path, frames)
+        for path in sorted((root / "rates").rglob("*.parquet")):
+            frame = pd.read_parquet(path)
+            hit = (frame["ticker"] == ticker) & (frame["obs_date"] == pd.Timestamp(obs))
+            if hit.any():
+                frame.loc[hit, ["iRate5wk", "iRateLt"]] = np.nan
+                frame.to_parquet(path, index=False)
+        return root
+    monkeypatch.setattr(tfr, "_tables", tables)
+
+
+# The expected status comes from design 6.1 ("a leg that is not ok ... is a counted non-trade").
+def test_an_empty_rate_row_at_entry_is_a_counted_f_rate_unknown_non_trade(tmp_path, monkeypatch):
+    _blank_rate_row(monkeypatch, "AAA", ENTRY)
+    plan = _plan(("E1", "AAA", ENTRY, EXIT))
+    w = _world_for(tmp_path, monkeypatch, _chains([("AAA", ENTRY), ("AAA", EXIT)]), plan, {"E1": 6.0})
+    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    assert _statuses(w.out_frames[0]) == {"E1": ("non_trade", "f_rate_unknown")}
+    row = w.out_frames[0].iloc[0]
+    assert pd.isna(row["debit"]) and pd.isna(row["rel_spread"])
+
+
+# The expected status comes from design 6.1 ("a leg that is not ok ... is a counted non-trade").
+def test_an_entry_chain_without_vol_input_is_a_counted_f_no_fair_value_non_trade(tmp_path, monkeypatch):
+    plan = _plan(("E1", "AAA", ENTRY, EXIT))
+    frames = _chains([("AAA", ENTRY), ("AAA", EXIT)])
+    # No iv on the entry chain: no row fits a smile, so every entry leg has no vol and no fair value (the ladder keeps
+    # its valid bid and ask).
+    frames[("AAA", pd.Timestamp(ENTRY))] = frames[("AAA", pd.Timestamp(ENTRY))].assign(iv=np.nan)
+    w = _world_for(tmp_path, monkeypatch, frames, plan, {"E1": 6.0})
+    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    assert _statuses(w.out_frames[0]) == {"E1": ("non_trade", "f_no_fair_value")}
+    row = w.out_frames[0].iloc[0]
+    assert pd.isna(row["debit"]) and pd.isna(row["rel_spread"])

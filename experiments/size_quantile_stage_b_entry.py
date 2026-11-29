@@ -51,6 +51,8 @@ def _outcome(run, chunk, pos, eid, pred):
     got = run.pricing.fills.entry(size_width_fills.Trade(chunk, i, eid, STRUCTURE, tuple(legs)), priced)
     if got is None:
         return "undetermined", "entry_quote_unusable", _NAN, _NAN
+    # Design 6.1, 6.2, 6.10 (spec stage_b rows, entry_exit): once strikes resolve, a leg status (f_unpriceable,
+    # f_rate_unknown, f_no_fair_value) or a guard failure is a counted non-trade, never "undetermined".
     if isinstance(got, size_width_fills.Skip):
         return "non_trade", got.reason, _NAN, _NAN
     return "entered", None, got[0], got[1]
