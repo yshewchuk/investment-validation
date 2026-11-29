@@ -317,7 +317,7 @@ def test_the_no_ledger_flag_is_required(tmp_path):
 
 def test_an_unshipped_stage_is_refused_by_the_parser(tmp_path):
     argv = _argv(tmp_path, _expected_file(tmp_path))
-    argv[1] = "report"  # outer is shipped in S1b; report is the next slice
+    argv[1] = "tune"  # prepare, inner, outer and report are shipped; tune is not a stage of run.py
     with pytest.raises(SystemExit) as caught:
         RUN_MODULE.main(argv)
     assert caught.value.code == 2
