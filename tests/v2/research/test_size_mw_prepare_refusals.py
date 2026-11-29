@@ -2,6 +2,7 @@
 of inputs, sources and printed paths. Helpers and fixtures come from test_size_mw_prepare; nothing here reads data/."""
 import json
 import os
+import re
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,7 @@ def test_an_invalid_out_dir_refuses_before_any_load_and_creates_nothing(tmp_path
         prepare.run(sources(), out, prereg=lambda: RECEIPT)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
     assert caught.value.problem.details["reason"] == "out_dir_invalid"
+    assert "--out-dir must be a directory or a new path under one" in caught.value.problem.message
     assert _tree(tmp_path) == before
 
 
@@ -62,6 +64,7 @@ def test_an_invalid_out_dir_through_main_prints_one_refusal(tmp_path, capsys, pa
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2
     assert refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "out_dir_invalid"
+    assert "--out-dir must be a directory or a new path under one" in refusal["message"]
 
 
 def test_sources_are_checked_before_the_out_dir(tmp_path, monkeypatch):
@@ -111,7 +114,7 @@ def test_the_loaded_progress_line_goes_to_stderr_and_stdout_stays_empty(tmp_path
     prepare.run(sources(), tmp_path / "out", prereg=lambda: RECEIPT)
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "[size_mw] stage=prepare loaded rows=" in captured.err
+    assert re.search(r"(?m)^\[size_mw\] stage=prepare loaded rows=4 elapsed=\d+\.\ds rss=\d+MB$", captured.err)
 
 
 def test_coverage_counts_admitted_and_common_separately_in_2025(tmp_path, monkeypatch, capsys):

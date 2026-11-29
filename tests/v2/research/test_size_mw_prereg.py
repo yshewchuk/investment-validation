@@ -1,6 +1,7 @@
 """EXP-191 guard tests: spec copies and tmp ledgers only. The real experiments/LEDGER.csv is never read."""
 import csv
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
@@ -88,6 +89,36 @@ def _spec_file(tmp_path, text):
 
 def _listing(tmp_path):
     return sorted(p.name for p in tmp_path.iterdir())
+
+
+def _pad_to(path, size):
+    """Append a YAML comment so the file is exactly ``size`` bytes; a comment changes neither the parsed spec nor its hash."""
+    body = path.read_bytes()
+    pad = size - len(body)
+    assert pad >= 2 and body.endswith(b"\n")
+    path.write_bytes(body + b"#" + b"x" * (pad - 2) + b"\n")
+    assert path.stat().st_size == size
+    return path
+
+
+def _padded_ledger(tmp_path, digest, size):
+    """A valid ledger of exactly ``size`` bytes: the planned row first, then 167 long EXP-188 outcome rows, then a final
+    EXP-188 row whose oos_mean_mid field is zero-padded (every field stays under the csv 131072 limit)."""
+    def render(pad):
+        buf = io.StringIO(newline="")
+        writer = csv.writer(buf)
+        writer.writerow(HEADER)
+        writer.writerow(["EXP-191", digest, "2026-11-28", "planned", "", "", "False"])
+        for _ in range(167):
+            writer.writerow(["EXP-188", "1" * 64, "2026-11-28", "outcome", "0" * 100000, "", "False"])
+        writer.writerow(["EXP-188", "1" * 64, "2026-11-28", "outcome", "0" * pad, "", "False"])
+        return buf.getvalue().encode("utf-8")
+    pad = size - len(render(0))
+    assert 0 <= pad <= 131072
+    path = tmp_path / "LEDGER.csv"
+    path.write_bytes(render(pad))
+    assert path.stat().st_size == size
+    return path
 
 
 def test_registered_spec_passes_with_a_model_a_receipt(tmp_path):
@@ -234,6 +265,24 @@ def test_a_missing_spec_file_is_unreadable(tmp_path):
     assert _refused(spec_path=tmp_path / "absent.yaml", ledger_path=_ledger(tmp_path, "0" * 64)) == "spec_unreadable"
 
 
+def test_a_spec_one_byte_over_1_mib_is_unreadable(tmp_path):
+    spec, digest = _copy(tmp_path)
+    _pad_to(spec, (1 << 20) + 1)
+    assert _refused(spec_path=spec, ledger_path=_ledger(tmp_path, digest)) == "spec_unreadable"
+
+
+def test_a_spec_of_exactly_1_mib_passes_with_the_same_hash(tmp_path):
+    spec, digest = _copy(tmp_path)
+    _pad_to(spec, 1 << 20)
+    assert guard.require_preregistration(spec, _ledger(tmp_path, digest))["spec_hash"] == digest
+
+
+def test_a_spec_fifo_is_unreadable_without_blocking(tmp_path):
+    fifo = tmp_path / "spec.fifo"
+    os.mkfifo(fifo)
+    assert _refused(spec_path=fifo, ledger_path=_ledger(tmp_path, "0" * 64)) == "spec_unreadable"
+
+
 @pytest.mark.parametrize("text", ["- 1\n- 2\n", "id: [unclosed\n"], ids=["list", "unparseable"])
 def test_a_spec_that_is_not_a_yaml_mapping_is_unreadable(tmp_path, text):
     spec = _spec_file(tmp_path, text)
@@ -273,6 +322,12 @@ def test_a_ledger_over_16_mib_is_malformed(tmp_path):
     ledger = _ledger(tmp_path, digest)
     os.truncate(ledger, (16 << 20) + 1)
     assert _refused(spec_path=spec, ledger_path=ledger) == "ledger_malformed"
+
+
+def test_a_ledger_of_exactly_16_mib_passes_the_guard(tmp_path):
+    spec, digest = _copy(tmp_path)
+    ledger = _padded_ledger(tmp_path, digest, 16 << 20)
+    assert guard.require_preregistration(spec, ledger)["spec_hash"] == digest
 
 
 def test_a_ledger_that_is_not_utf8_is_malformed(tmp_path):

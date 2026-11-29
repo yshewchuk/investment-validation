@@ -643,6 +643,10 @@ def test_two_identical_calls_return_equal_tables():
     first = mw.pass_table(_results(_all_passing()), _breakevens(), _e_all())
     second = mw.pass_table(_results(_all_passing()), _breakevens(), _e_all())
     assert first == second
+    for table in (first, second):
+        assert list(table) == EXPECTED_KEYS
+        assert all(row["passed"] is True and row["fails"] == [] for row in table.values())
+        assert mw.recommend(table) == ("M0", "A")
 
 
 def test_mutating_a_returned_row_changes_no_later_result():
