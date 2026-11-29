@@ -272,7 +272,7 @@ def _existing(repository, context):
     return repository.resolve(row["snapshot_id"])
 
 
-def _rows(snapshot, prepared):
+def _row_builder(snapshot, prepared):
     context, targets, population, plans, reader = prepared
     bounds = {row["event_id"]: row for row in context["contributors"]}
     by_ticker = {}
@@ -286,8 +286,7 @@ def _rows(snapshot, prepared):
             raise fail("CONTRACT_MISMATCH", "outcome availability differs from qualified source bounds")
         return rows
 
-    meter = Progress("eligible history targets", len(context["targets"]))
-    for target in context["targets"]:
+    def build(target):
         rows = []
         for cutoff in target["forecasts"]:
             start, ceiling = event_history._window(context["history_start"], cutoff["source_session_ceiling"])
@@ -302,6 +301,15 @@ def _rows(snapshot, prepared):
                 "cutoff_id": cutoff["cutoff_id"], "source_session_ceiling": cutoff["source_session_ceiling"],
                 "history_status": history["history_status"], "history_json": canonical_json(history),
                 **history["features"]})
+        return rows
+    return build
+
+
+def _rows(snapshot, prepared):
+    build = _row_builder(snapshot, prepared)
+    meter = Progress("eligible history targets", len(prepared[0]["targets"]))
+    for target in prepared[0]["targets"]:
+        rows = build(target)
         meter.tick()
         yield rows
 
@@ -348,7 +356,7 @@ def _serial_records(store, snapshot, prepared, limits):
     return records
 
 
-def _materialize(repository, snapshot, **request):
+def _materialize(repository, snapshot, *, build_records=None, **request):
     """Reconstruct admission, then publish/reuse one immutable bounded context."""
     with stage("eligible history admission", report_refusals=True):
         prepared = _prepare(repository, snapshot, **request)
@@ -357,8 +365,8 @@ def _materialize(repository, snapshot, **request):
     if existing is not None:
         return {"context": context, "feature_snapshot": existing}
     store = artifact_store(repository)
-    with stage("eligible history materialization"):
-        records = _serial_records(store, snapshot, prepared, request["limits"])
+    with stage("eligible history materialization", report_refusals=True):
+        records = (build_records or _serial_records)(store, snapshot, prepared, request["limits"])
     logical = objects.partition_logical_hash(store, [r.object_ref for r in records], CONTRACT, _REF,
         context["context_id"])
     manifest = manifests.dataset_manifest(_REF, records, knowledge_mode="reconstructed",
