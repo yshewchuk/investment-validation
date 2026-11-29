@@ -448,6 +448,30 @@ def test_bc_outer_freezes_each_month_on_its_own_ratio_and_binds_the_bias_ratios(
     assert (mdir / "BC" / "receipts" / "outer_summary.json").read_bytes() == before
 
 
+def test_an_unplanned_event_in_a_month_with_no_plan_event_is_never_a_bc_pool_donor(tmp_path, monkeypatch, request, stubbed, pools, min_n_one):  # noqa: F811
+    _world_of(monkeypatch, W_PLAN, extra=[("E0", "2023-03-10", "2023-03-11")])  # E0: admitted, unplanned, and 2023-03 has no plan event
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, request.getfixturevalue("m0"))
+    _prepare(src, out, receipt)
+    _inner(src, out, frames, pins, receipt)  # M0 first: the reference BC is checked against
+    real_build, seen = inner.build_pool, []
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: seen.append((rows.copy(), labels.copy())))
+    _inner(src, out, frames, pins, receipt, model="BC")
+    bc_inner = list(seen)
+    monkeypatch.setattr(inner, "build_pool", real_build)
+    for arm in ("M3", "E-log", "N-log", "Q_raw"): _inner(src, out, frames, pins, receipt, model=arm)
+    _outer(src, out, frames, pins, receipt)  # M0's outer: every arm's inner is present
+    mark = len(pools)
+    _outer(src, out, frames, pins, receipt, model="BC")
+    bc_outer = pools[mark:]
+    captured = [rows for rows, _labels in bc_inner + bc_outer]
+    assert any(len(rows) > 0 for rows in captured)  # W's pool in 2024-02 and the 2025-02 pool hold planned events
+    for rows in captured:
+        assert "E0" not in set(rows.index.astype(str))
+        assert np.isfinite(rows["pred_move"].to_numpy(float)).all()
+    jun = receipts.load_receipt(out / "receipts" / "bias_ratio.json")["months"]["2023-06"]  # window [2022-06-01, 2023-06-01) holds E0 alone: 4.0 over 6.0
+    assert jun["n"] == 1 and jun["sum_y"] == 4.0 and jun["sum_f"] == 6.0
+
+
 # ---- the BC outer refusals: each writes no BC outer file and reads no extra quote ------------------
 
 def _no_bc_outer_writes(out):
