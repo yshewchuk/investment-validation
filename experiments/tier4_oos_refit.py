@@ -70,6 +70,7 @@ def load_refit(repo, snap, rows, inputs):
 
 def refit(t4, champions, rows, panel, events, daily, rec):
     crush = iv_crush.crush_frame(events, daily)[["ticker", "event_date", iv_crush.TARGET]]
+    # size_model.prepare nulls abs_move outside its BOUNDS, so those labels fail the finite-target filter below and never reach fit().
     frames = {"pred_abs_move": size_model.prepare(panel),
               "pred_iv_crush_30": panel.merge(crush, left_on=["ticker", "date"], right_on=["ticker", "event_date"], how="inner").drop(columns=["event_date"])}
     stored = {p: t4[t4[p].notna() & t4["event_date"].dt.year.between(*YEARS)] for p in MODULES}

@@ -83,9 +83,9 @@ def stub_registry(tmp_path, monkeypatch):
     return path
 
 
-def _pred(k):
-    """Stored forecasts after k earlier stored events (label: size 100, crush +50) on 600 base events (size 4, crush -10)."""
-    return {"pred_abs_move": (600 * 4.0 + 100.0 * k) / (600 + k), "pred_iv_crush_30": (600 * -10.0 + 50.0 * k) / (600 + k)}
+def _pred(k, n=600):
+    """Stored forecasts after k earlier stored events (label: size 100, crush +50) on n base events (size 4, crush -10; default 600)."""
+    return {"pred_abs_move": (n * 4.0 + 100.0 * k) / (n + k), "pred_iv_crush_30": (n * -10.0 + 50.0 * k) / (n + k)}
 
 
 def _event(year):
@@ -101,16 +101,16 @@ def _forecast(ticker, day, pred, fold_start, model_ids=STUB_IDS):
     return row
 
 
-def _clean_rows(over=None, edge=False):
-    """One stored forecast per year 2015..2025 on that year's March 1 event; `over` maps year to field overrides."""
+def _clean_rows(over=None, edge=False, n=600):
+    """One stored forecast per year 2015..2025 on that year's March 1 event; `over` maps year to field overrides; n is the base count for _pred."""
     rows = []
     for year in YEARS:
         ticker, day = _event(year)
-        row = _forecast(ticker, day, _pred(year - 2015 + int(edge and year >= 2020)), pd.Timestamp(f"{year}-03-01"))
+        row = _forecast(ticker, day, _pred(year - 2015 + int(edge and year >= 2020), n), pd.Timestamp(f"{year}-03-01"))
         row.update((over or {}).get(year, {}))
         rows.append(row)
     if edge:
-        rows.append(_forecast("EDGE", "2019-06-01", _pred(5), pd.Timestamp("2019-06-01")))
+        rows.append(_forecast("EDGE", "2019-06-01", _pred(5, n), pd.Timestamp("2019-06-01")))
     return rows
 
 
@@ -149,12 +149,12 @@ def _daily(ticker, day, iv30):
                 src_spot="orats", src_iv="orats", src_mcap="orats")
 
 
-def _world(stored, *, extra_panel=(), edits=None, skip=(), post_nan=()):
-    """Base: 600 events in 2014 (BMO, pre 100 / post 90 => crush -10; size 4). Each in-check stored row: AMC, pre 100 / post 150
+def _world(stored, *, extra_panel=(), edits=None, skip=(), post_nan=(), n_base=600):
+    """Base: n_base events in 2014 (BMO, pre 100 / post 90 => crush -10; size 4; default 600). Each in-check stored row: AMC, pre 100 / post 150
     => crush +50; size label 100. `edits` maps ticker to panel overrides; `skip` drops a ticker's earnings and daily rows;
     `post_nan` nulls a ticker's post-print iv30."""
     panel, events, daily = [], [], []
-    for i in range(600):
+    for i in range(n_base):
         ticker = f"B{i:03d}"
         over = {"or_implied": 0.0, "dist_ema": -3.0, "dist_high": -7.0} if i == 0 else {}
         panel.append(_panel(ticker, BASE, 4.0, mcap_log=float(i), **over))
@@ -184,9 +184,9 @@ def _publish(store, name, rows, by_year):
     return contract, fragments
 
 
-def _snapshot(tmp_path, rows, *, extra_panel=(), edits=None, skip=(), drop=(), post_nan=()):
+def _snapshot(tmp_path, rows, *, extra_panel=(), edits=None, skip=(), drop=(), post_nan=(), n_base=600):
     conn, clock, store = catalog_and_store(tmp_path)
-    panel, events, daily = _world(rows, extra_panel=extra_panel, edits=edits, skip=skip, post_nan=post_nan)
+    panel, events, daily = _world(rows, extra_panel=extra_panel, edits=edits, skip=skip, post_nan=post_nan, n_base=n_base)
     data = {TABLE: (rows, False), PANEL: (panel, False), EARN: (events, True), DAILY: (daily, True)}
     built = {name: _publish(store, name, *data[name]) for name in data if name not in drop}
     snap = commit_tables(conn, clock, {n: frags for n, (_, frags) in built.items()},
@@ -354,14 +354,18 @@ def test_size_short_history_is_no_features_and_leaves_crush_alone(tmp_path):
     assert (crush_last["no_features"], crush_last["mismatches"]) == (0, 0)
 
 
-def test_size_label_over_bounds_is_excluded_from_training(tmp_path):
-    # BIG's abs_move 500 exceeds the size BOUNDS of 200, so prepare nulls its target and the 2015 fold trains on 600 rows only.
-    extra = [_panel("BIG", BASE, 500.0)]
+def test_size_label_over_bounds_is_excluded_from_training(tmp_path, models):
+    # BIG's abs_move 500 exceeds the size BOUNDS of 200 and LOW's -1 falls below them, so prepare nulls both targets and the 2015 fold trains on 600 rows only.
+    extra = [_panel("BIG", BASE, 500.0), _panel("LOW", BASE, -1.0)]
     snap = _snapshot(tmp_path, _clean_rows(), extra_panel=extra)
     assert tier4.main(_argv(tmp_path, snap)) == 3
     first = _receipt(tmp_path)["refit"]["pred_abs_move"]["folds"][0]
     assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
                              "no_features": 0, "mismatches": 0}
+    assert all(500.0 not in y for _, y, _ in models["size"])
+    assert all(-1.0 not in y for _, y, _ in models["size"])
+    first_y = models["size"][0][1]
+    assert len(first_y) == 600 and (first_y == 4.0).all()
 
 
 def test_fewer_than_min_rows_is_mismatch_without_fit(tmp_path, monkeypatch, models):
@@ -379,9 +383,39 @@ def test_fewer_than_min_rows_is_mismatch_without_fit(tmp_path, monkeypatch, mode
     assert len(models["size"]) == 10 and len(models["crush"]) == 10
 
 
-def test_training_floor_and_tolerance_constants():
-    assert refit.MIN_TRAIN_ROWS == 500
-    assert refit.TOLERANCE == 1e-6
+def test_multi_row_fold_aggregates(tmp_path):
+    # TWO shares EVT2025's March 2025 fold; both stored size forecasts sit above the correct fold prediction (_pred(10): 10 earlier events).
+    over = {2025: {"pred_abs_move": _pred(10)["pred_abs_move"] + 0.25}}
+    two = _forecast("TWO", "2025-03-03", {"pred_abs_move": _pred(10)["pred_abs_move"] + 0.5, "pred_iv_crush_30": _pred(10)["pred_iv_crush_30"]},
+                    pd.Timestamp("2025-03-01"))
+    snap = _snapshot(tmp_path, _clean_rows(over) + [two])
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    size, crush = doc["refit"]["pred_abs_move"], doc["refit"]["pred_iv_crush_30"]
+    last = size["folds"][-1]
+    assert _strip(last) == {"fold_start": "2025-03-01", "rows": 2, "train_rows": 610, "latest_train_date": "2024-03-01",
+                            "no_features": 0, "mismatches": 2}
+    assert last["max_abs_diff"] == pytest.approx(0.5)
+    assert (size["rows"], size["mismatches"], size["failed_years"]) == (12, 2, [2025])
+    crush_last = crush["folds"][-1]
+    assert (crush_last["rows"], crush_last["no_features"], crush_last["mismatches"]) == (2, 0, 0)
+
+
+@pytest.mark.parametrize("n_base, code, mismatches, failed", [(500, 3, 0, []), (499, 1, 1, [2015])],
+                         ids=["500_base_fits", "499_base_skips"])
+def test_default_min_train_rows_floor(tmp_path, n_base, code, mismatches, failed):
+    # Default floor (no monkeypatch). At 499 base rows the 2015 fold has too few rows to fit, so its stored value is a mismatch;
+    # the 2016 fold then has 500 training rows (499 base + EVT2015) and fits cleanly.
+    snap = _snapshot(tmp_path, _clean_rows(n=n_base), n_base=n_base)
+    assert tier4.main(_argv(tmp_path, snap)) == code
+    doc = _receipt(tmp_path)
+    for p in PRODUCERS:
+        first, second = doc["refit"][p]["folds"][0], doc["refit"][p]["folds"][1]
+        assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": n_base, "latest_train_date": "2014-06-02",
+                                 "no_features": 0, "mismatches": mismatches}
+        assert _strip(second) == {"fold_start": "2016-03-01", "rows": 1, "train_rows": n_base + 1, "latest_train_date": "2015-03-01",
+                                  "no_features": 0, "mismatches": 0}
+        assert doc["refit"][p]["failed_years"] == failed
 
 
 def test_exactly_min_train_rows_is_fitted(tmp_path, monkeypatch, models):
