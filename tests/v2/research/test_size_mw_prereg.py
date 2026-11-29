@@ -237,7 +237,7 @@ def test_the_receipt_has_exactly_the_checked_fields(tmp_path):
     log.parent.mkdir()
     log.write_text(json.dumps({"ts": "2026-11-29T00:00:00Z"}) + "\n", encoding="utf-8")
     receipt = guard.require_preregistration(spec, _ledger(tmp_path, digest), log)
-    assert set(receipt) == {"spec_hash", "spec_hash_checked", "preregistered_at", "first_run_ts", "fill_model"}
+    assert set(receipt) == {"spec_hash", "spec_hash_checked", "preregistered_at", "first_run_ts", "fill_model", "periods"}
     assert receipt["preregistered_at"] == "2026-11-28 00:00:00+00:00"
     assert receipt["first_run_ts"] == "2026-11-29 00:00:00+00:00"
     assert receipt["fill_model"] == yaml.safe_load(REAL.read_text(encoding="utf-8"))["fill_model"]

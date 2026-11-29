@@ -40,13 +40,23 @@ def pool_inputs(table, labels, plan_frame, period):
 
 def _refuse(reason, message): return Refusal(_CONFLICT, message, {"reason": reason})
 
+def _sources_bind(sources):
+    """True when ``sources`` is a non-empty dict naming every required source, each file under this folder still at its recorded sha256."""
+    return isinstance(sources, dict) and bool(sources) and prepare.required_sources() <= set(sources) and all((HERE / name).is_file() and decisions._file_sha256(HERE / name) == sha for name, sha in sources.items())
+
+def _check_forecasts(table, stored, cut=None):
+    """The reloaded M0 table on the plan (rows dated before ``cut`` when given, else all rows) equals the prepared population's rows; else population_changed."""
+    built = pd.DataFrame({"event_id": table.index.astype(str), "event_date": pd.to_datetime(table["event_date"]).to_numpy(), "f_M0": table["pred_move"].to_numpy(dtype=float), "pred_crush": table["pred_crush"].to_numpy(dtype=float)}).sort_values("event_id", kind="mergesort", ignore_index=True)
+    if cut is not None: built, stored = built.loc[lambda d: d["event_date"] < cut], stored.loc[lambda s: s["event_date"] < cut]
+    if not pd.DataFrame(built.values.tolist()).equals(pd.DataFrame(stored.reset_index(drop=True).values.tolist())): raise _refuse("population_changed", "the M0 forecasts differ from the prepared population")
+
 def _population(out, receipt, max_rows):
     """The prepared population bound to this run: its fill model, its parquet's sha256 and every source file's sha256. The parquet is decoded only after these bind, and its footer bounds the decode."""
     if not ((out / "receipts" / "population.json").is_file() and (out / "population.parquet").is_file()): raise _refuse("population_missing", "run the prepare stage first")
     try:
         pop = receipts.load_receipt(out / "receipts" / "population.json")
         found = frozen_state_io.read_hashed(out / "population.parquet", decisions.MAX_DECISIONS_BYTES, "population.parquet is larger than MAX_DECISIONS_BYTES")
-        ok = found is not None and found[0] == "sha256:" + pop["population_sha256"] and pop["fill_model"] == receipt["fill_model"] and prepare.required_sources() <= set(pop["sources"]) and all((HERE / name).is_file() and decisions._file_sha256(HERE / name) == sha for name, sha in pop["sources"].items())
+        ok = found is not None and found[0] == "sha256:" + pop["population_sha256"] and pop["fill_model"] == receipt["fill_model"] and _sources_bind(pop["sources"])
         if not ok: raise _refuse("population_changed", "population.json does not bind this population or its sources")
         meta = pq.read_metadata(found[1])
         if meta.schema.names != ["event_id", "event_date", "f_M0", "pred_crush"] or meta.num_rows > max_rows or sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups)) > decisions.MAX_DECISIONS_BYTES: raise _refuse("population_changed", "population.parquet must have the four prepared columns, at most the plan's rows, and at most MAX_DECISIONS_BYTES decoded")
@@ -55,15 +65,20 @@ def _population(out, receipt, max_rows):
     except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError, pyarrow.ArrowException) as exc: raise _refuse("population_changed", str(exc)) from exc
     return pop, parsed
 
-def _write_month(mdir, period, events, fresh, declined, labels):
-    """One output month's scored rows (k = 1, with the events' forecasts) and labels under ``mdir``; returns their sha256."""
+def _write_scored(mdir, period, events, fresh, declined):
+    """One output month's scored rows (k = 1, with the events' forecasts) under ``mdir/scored``; returns their sha256."""
     taken = fresh.assign(status="taken", reason=None, lots=pd.Series([straddle.lots(c) for c in fresh["entry_cost"]], index=fresh.index, dtype=float))
     forecasts = events[["event_id", "pred_move", "pred_crush", "implied_move", "mcap_usd"]].rename(columns={"pred_move": "f_M0"})
     scored = pd.concat([taken, declined], ignore_index=True).assign(k=1.0).drop(columns="arm").merge(forecasts, on="event_id", how="left").sort_values(["structure", "event_id"], kind="mergesort", ignore_index=True)
+    (mdir / "scored").mkdir(parents=True, exist_ok=True)
+    return report_inputs._publish(mdir / "scored", str(period), scored)
+
+def _write_labels(mdir, period, events, labels):
+    """One output month's labels (the events' ids, abs_move, crush and available date) under ``mdir/labels``; returns their sha256."""
     labelled = pd.DataFrame({"event_id": labels.index.astype(str), "abs_move": labels["abs_move"].to_numpy(), "crush": labels["crush_pct_iv30"].to_numpy(), "available_as_of_date": labels["available"].to_numpy()})
     labelled = labelled[labelled["event_id"].isin(set(events["event_id"].astype(str)))].sort_values("event_id", kind="mergesort", ignore_index=True)
-    for name in ("scored", "labels"): (mdir / name).mkdir(parents=True, exist_ok=True)
-    return {"scored_sha256": report_inputs._publish(mdir / "scored", str(period), scored), "labels_sha256": report_inputs._publish(mdir / "labels", str(period), labelled)}
+    (mdir / "labels").mkdir(parents=True, exist_ok=True)
+    return report_inputs._publish(mdir / "labels", str(period), labelled)
 
 def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregistration) -> dict:
     """The M0 inner stage at k = 1: per output month a scored and a labels file under models/M0, then the stage summary (written last)."""
@@ -77,11 +92,9 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     pop, stored = _population(out, receipt, len(src.plan_frame))
     loaded = driver._load(src, "inner", None, receipt)
     if loaded["inputs_hash"] != pop["inputs"]["inputs_hash"]: raise _refuse("population_changed", "the M0 inputs differ from the prepared population's")
-    ids, cut = set(src.plan_frame["event_id"].astype(str)), pd.Timestamp(base.OUTER[0])
+    ids = set(src.plan_frame["event_id"].astype(str))
     table = loaded["table"][loaded["table"].index.astype(str).isin(ids)]
-    built = pd.DataFrame({"event_id": table.index.astype(str), "event_date": pd.to_datetime(table["event_date"]).to_numpy(), "f_M0": table["pred_move"].to_numpy(dtype=float), "pred_crush": table["pred_crush"].to_numpy(dtype=float)}).loc[lambda d: d["event_date"] < cut].sort_values("event_id", kind="mergesort", ignore_index=True)
-    stored = stored.loc[lambda s: s["event_date"] < cut].reset_index(drop=True)
-    if not pd.DataFrame(built.values.tolist()).equals(pd.DataFrame(stored.values.tolist())): raise _refuse("population_changed", "the M0 forecasts differ from the prepared population")
+    _check_forecasts(table, stored, pd.Timestamp(base.OUTER[0]))  # 2023-24 rows only: the 2025 forecasts are the outer stage's to bind
     (mdir := out / "models" / "M0").mkdir(parents=True, exist_ok=True)
     bound = {"population_receipt": pop["content_hash"], "population_sha256": pop["population_sha256"], "fill_model": f.binding}
     inputs_hash = content_hash({**bound, "load": loaded["inputs_hash"]})
@@ -103,7 +116,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
         sweep.store.flush(chunk)
         donors = sorted(set(rows.index.astype(str)) & set(printed.index.astype(str)))
         record[str(period)] = {"label_cutoff": cutoff.date().isoformat(), "pool_rows": len(donors), "pool_ids": content_hash(donors), "simulated_ids": content_hash(simulated), "output": output}
-        if output: record[str(period)].update(_write_month(mdir, period, events, fresh, declined, loaded["labels"]))
+        if output: record[str(period)].update(scored_sha256=_write_scored(mdir, period, events, fresh, declined), labels_sha256=_write_labels(mdir, period, events, loaded["labels"]))
         print(f"[size_mw] inner {period} C={cutoff.date().isoformat()} pool_rows={len(donors)} simulated={len(simulated)} of {len(events)} output={output}", file=sys.stderr)
         driver._progress("size_mw inner", done, total, started)
     sweep.store.close(inputs_hash, None)  # report inputs are bound before the summary
