@@ -68,7 +68,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
         donors = sorted(set(rows.index.astype(str)) & set(printed.index.astype(str)))
         record[str(period)] = {"label_cutoff": cutoff.date().isoformat(), "pool_rows": len(donors), "pool_ids": content_hash(donors), "simulated_ids": content_hash(simulated), "output": output}
         if output:  # R6: freeze the decisions, then the scored rows, then read this month's labels, then write them
-            decisions.freeze_month(mdir, period, [fresh.assign(model_id=model, book="short_vol", arm_or_rule=fresh["arm"], status="taken", reason=None), declined.assign(model_id=model, book="short_vol", arm_or_rule=lambda d: d["arm"])])
+            decisions.freeze_month(mdir, period, [fresh.assign(model_id=arm_info["model_id"], book="short_vol", arm_or_rule=fresh["arm"], status="taken", reason=None), declined.assign(model_id=arm_info["model_id"], book="short_vol", arm_or_rule=lambda d: d["arm"])])
             record[str(period)].update(decisions_sha256=decisions._file_sha256(mdir / "months" / f"{period}.parquet"), scored_sha256=inner._write_scored(mdir, period, events, fresh, declined, model))
             got = readers.read_labels(src.fetch, src.admitted, start=period.start_time, end=(period + 1).start_time, event_ids=None)
             fresh_labels.append(got); labels = pd.concat([labels, got]); read_to = (period + 1).start_time

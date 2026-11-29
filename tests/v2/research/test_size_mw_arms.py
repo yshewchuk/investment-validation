@@ -266,6 +266,9 @@ def test_an_outer_stage_needs_every_arms_inner_and_then_each_arm_runs(tmp_path, 
     assert _outer(src, out, frames, pins, receipt, model="M0") == {"stage": "outer", "model": "M0", "months": 1, "output_months": 1}
     assert _outer(src, out, frames, pins, receipt, model="M3") == {"stage": "outer", "model": "M3", "months": 1, "output_months": 1}
     assert receipts.load_receipt(out / "models" / "M3" / "receipts" / "outer_summary.json")["model_id"] == "id-M3"
+    frozen = pd.read_parquet(out / "models" / "M3" / "months" / "2025-02.parquet")  # the M3 happy run: taken and declined rows, all under M3's id
+    assert not frozen.empty and set(frozen["model_id"]) == {"id-M3"}
+    for status in frozen["status"].unique(): assert set(frozen.loc[frozen["status"] == status, "model_id"]) == {"id-M3"}
 
 
 # ---- population_mismatch: an arm simulating other events than M0 -------------------------
