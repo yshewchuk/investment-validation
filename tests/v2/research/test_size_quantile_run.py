@@ -28,7 +28,10 @@ B3_SERIES = {"b3_candidate_id": "B3", "years": base.B3_YEARS, "binding": base.B3
 
 CFG = {"catalog": "c.db", "store_root": "store", "spec": "spec.json", "plan_ref": "ref.json", "snapshot_id": "SNAP",
        "crush_snapshot_id": "CRUSH", "production_hash": base.TABLE_HASH}
-YEAR_Y0 = {"y0": "2022", "sealed_binding": "Y0B", "chain_share_min": 0.5, "training_years_min": 2, "years": []}
+WORLD_PANEL_ID = "sha256:" + "d" * 64
+WORLD_SNAPSHOT_ID = "snap-world"
+YEAR_Y0 = {"y0": "2022", "sealed_binding": "Y0B", "chain_share_min": 0.5, "training_years_min": 2, "years": [],
+           "sealed_years": ["2023", "2024", "2025"]}
 ALL_YEARS = ["2022", "2023", "2024", "2025"]
 
 
@@ -49,6 +52,7 @@ def _world():
     tickers = {e["id"]: e["ticker"] for e in world["events"]}
     for event in world["sealed"]["events"]:
         event["ticker"] = tickers[event["event_id"]]
+    world["sealed"].update(panel_id=WORLD_PANEL_ID, snapshot=SimpleNamespace(snapshot_id=WORLD_SNAPSHOT_ID))
     return world
 
 
@@ -225,7 +229,7 @@ def test_full_run_writes_run_inputs_before_the_first_fit(monkeypatch, tmp_path):
     assert seen == {"run_inputs_exists": True}
     assert result == {"mode": "full", "status": report["status"], "reasons": report["reasons"],
                       "content_hash": report["content_hash"], "report": str(out / base.REPORT)}
-    assert run_inputs["schema_version"] == "size_quantile_run_inputs.v2" and run_inputs["mode"] == "full"
+    assert run_inputs["schema_version"] == "size_quantile_run_inputs.v3" and run_inputs["mode"] == "full"
     assert run_inputs["years"] == ALL_YEARS and run_inputs["smoke_tickers"] is None
     assert run_inputs["y0"] == YEAR_Y0
     assert run_inputs["b3_binding"] == base.B3_BINDING and "b0_labels_hash" not in run_inputs
@@ -234,6 +238,7 @@ def test_full_run_writes_run_inputs_before_the_first_fit(monkeypatch, tmp_path):
     assert report["inputs"]["run_inputs_hash"] == run_inputs["content_hash"]
     assert run_inputs["spec_hash"] == lib.spec_hash(yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8")))
     assert run_inputs["plan_id"] == world["sealed"]["plan"]["plan_id"]
+    assert run_inputs["panel_id"] == WORLD_PANEL_ID and run_inputs["snapshot_id"] == WORLD_SNAPSHOT_ID
     assert run_inputs["production_binding"] == base.PRODUCTION_BINDING
     assert run_inputs["production_table_hash"] == base.TABLE_HASH
     assert run_inputs["sealed_binding"] == base.BINDING
@@ -516,3 +521,26 @@ def test_stage_a_refuses_a_spec_that_differs_from_the_one_bound_in_run_inputs(mo
     assert base._refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "spec_changed")
     assert not (out / "fits").exists() and not (out / base.REPORT).exists()
     assert received == [lib.spec_hash(yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8")))]
+
+
+def test_years_run_from_y0_through_the_last_sealed_year_the_y0_report_names(monkeypatch, tmp_path):
+    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    _env(monkeypatch, world, out, y0=lambda _sealed, _spec: {**YEAR_Y0, "sealed_years": ["2023", "2024"]})
+    run_mod.run("cfg.json", out, 3, **_paths(guard))
+    run_inputs = json.loads((out / "run_inputs.json").read_text(encoding="utf-8"))
+    assert run_inputs["years"] == ["2022", "2023", "2024"]
+    assert run_inputs["y0"]["sealed_years"] == ["2023", "2024"]
+
+
+def test_main_forwards_the_spec_path_as_a_path(monkeypatch, tmp_path):
+    recorded, spec = [], tmp_path / "EXP-192_x" / "spec.yaml"
+    monkeypatch.setattr(run_mod, "run", lambda *args, **kwargs: recorded.append((args, kwargs)) or {"mode": "smoke"})
+    assert run_mod.main(["--sources-config", "c.json", "--out-dir", "o", "--spec-path", str(spec)]) == 0
+    assert recorded == [(("c.json", "o", None), {"spec_path": spec})]
+
+
+def test_main_without_the_option_passes_no_spec_path(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(run_mod, "run", lambda *args, **kwargs: recorded.append((args, kwargs)) or {"mode": "smoke"})
+    assert run_mod.main(["--sources-config", "c.json", "--out-dir", "o"]) == 0
+    assert recorded == [(("c.json", "o", None), {})]

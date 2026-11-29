@@ -456,3 +456,81 @@ def test_real_spec_records_the_2026_11_27_decisions():
     assert "open_decisions.stage_b_arms" not in raw
     assert "open_decisions.buildability_fallback" not in raw
     assert "open_decisions.tau_window_aggregation" not in raw
+
+
+# --------------------------------------------------------------------------
+# a widened new-id spec (EXP-192) under its own <id>_ directory
+# --------------------------------------------------------------------------
+
+
+def _widened(base, dirname="EXP-192_x", spec_id="EXP-192"):
+    """A settled copy of the EXP-190 spec with its id changed, at base/<dirname>/spec.yaml."""
+    case = base / dirname
+    case.mkdir(parents=True)
+    return _write_spec(case, id=spec_id)
+
+
+def test_a_new_id_spec_in_its_own_directory_passes_with_its_own_planned_row(tmp_path):
+    exps = tmp_path / "exps"
+    spec = _widened(exps)
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
+    receipt = _check(tmp_path, spec, ledger, exps)
+    assert receipt["spec_hash_checked"] is True
+    assert receipt["spec_hash"] == _digest(spec)
+
+
+def test_a_new_id_spec_with_only_an_exp_190_planned_row_is_planned_row_missing(tmp_path):
+    exps = tmp_path / "exps"
+    spec = _widened(exps)
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
+    assert refusal(lambda: _check(tmp_path, spec, ledger, exps)) == "planned_row_missing"
+
+
+def test_an_exp_190_spec_ignores_an_exp_192_planned_row(tmp_path):
+    spec = _write_spec(tmp_path)
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
+    assert refusal(lambda: _check(tmp_path, spec, ledger, _own_experiments(tmp_path))) == "planned_row_missing"
+
+
+def test_the_same_spec_outside_an_id_directory_is_spec_id_mismatch(tmp_path):
+    spec = _widened(tmp_path / "exps")
+    other = tmp_path / "other"
+    other.mkdir()
+    copied = other / "spec.yaml"
+    copied.write_text(spec.read_text(encoding="utf-8"), encoding="utf-8")
+    assert refusal(lambda: _check(tmp_path, copied, tmp_path / "LEDGER.csv")) == "spec_id_mismatch"
+
+
+def test_a_second_directory_for_the_new_id_is_experiment_id_conflict(tmp_path):
+    exps = tmp_path / "exps"
+    spec = _widened(exps)
+    (exps / "EXP-192_y").mkdir()
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
+    assert refusal(lambda: _check(tmp_path, spec, ledger, exps)) == "experiment_id_conflict"
+
+
+def test_a_sibling_spec_claiming_the_new_id_is_experiment_id_conflict(tmp_path):
+    exps = tmp_path / "exps"
+    spec = _widened(exps)
+    sibling = exps / "EXP-191_z"
+    sibling.mkdir()
+    (sibling / "spec.yaml").write_text(yaml.safe_dump({"id": "EXP-192"}))
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
+    assert refusal(lambda: _check(tmp_path, spec, ledger, exps)) == "experiment_id_conflict"
+
+
+def test_main_check_forwards_the_spec_path(monkeypatch, tmp_path):
+    recorded = []
+    monkeypatch.setattr(size_quantile_prereg, "require_preregistration",
+                        lambda **kwargs: recorded.append(kwargs) or {"spec_hash_checked": True})
+    spec = tmp_path / "EXP-192_x" / "spec.yaml"
+    assert size_quantile_prereg.main(["--check", "--spec-path", str(spec)]) == 0
+    assert recorded == [{"spec_path": spec}]
+
+
+def test_main_check_without_the_option_uses_the_registered_spec(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(size_quantile_prereg, "require_preregistration",
+                        lambda **kwargs: recorded.append(kwargs) or {"spec_hash_checked": True})
+    assert size_quantile_prereg.main(["--check"]) == 0
+    assert recorded == [{"spec_path": REAL_SPEC}]

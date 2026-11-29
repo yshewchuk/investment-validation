@@ -14,16 +14,26 @@ from engine.v2.research.progress import stage
 from experiments.label_availability import available_before, label_cutoff_reason
 from experiments.size_quantile_sources import _MALFORMED, _refuse
 
-SEALED_YEARS = ("2023", "2024", "2025")
+def sealed_years(sealed):
+    """The sealed fold years, ascending, read from the plan (every group's inner folds and its outer fold). Refuses
+    unless they are a gapless run of 4-digit years, each once; a malformed plan refuses sealed_malformed."""
+    try:
+        years = sorted(fold["year"] for g in sealed["plan"]["folds"] for fold in [*g["inner"], g["outer"]])
+    except _MALFORMED as exc:
+        raise _refuse("sealed_malformed", f"a sealed document is malformed ({type(exc).__name__})") from None
+    if not (years and all(isinstance(y, str) and len(y) == 4 and y.isascii() and y.isdecimal() for y in years)
+            and len(set(years)) == len(years)
+            and [int(y) for y in years] == list(range(int(years[0]), int(years[0]) + len(years)))):
+        raise _refuse("fold_parity_mismatch",
+                      "the sealed fold years are not a gapless run of 4-digit years, each once")
+    return tuple(years)
 
 
 def _check_years(years):
     if not (isinstance(years, (list, tuple)) and years
-            and all(isinstance(y, str) and len(y) == 4 and y.isascii() and y.isdecimal() and y <= "2025"
-                    for y in years)
+            and all(isinstance(y, str) and len(y) == 4 and y.isascii() and y.isdecimal() for y in years)
             and all(a < b for a, b in zip(years, years[1:]))):
-        raise fail("INVALID_EXPERIMENT_SPEC",
-                   "years must be a non-empty ascending list of unique 4-digit years <= 2025",
+        raise fail("INVALID_EXPERIMENT_SPEC", "years must be a non-empty ascending list of unique 4-digit years",
                    details={"reason": "years_invalid"})
 
 
@@ -48,27 +58,27 @@ def _evaluation(fold, sealed, targets, embargoed):
             and available_before(targets[e]["label_end"], sealed["evaluation_labels_before"])]
 
 
-def _parity(sealed, targets, embargoed):
-    # The sealed SIZE plan nests 2023 and 2024 as inner folds of the 2025 outer fold.
-    folds = sorted([fold for g in sealed["plan"]["folds"] for fold in [*g["inner"], g["outer"]]],
-                   key=lambda f: f["year"])
-    if [fold["year"] for fold in folds] != list(SEALED_YEARS):
-        raise _refuse("fold_parity_mismatch", "the sealed fold years are not 2023, 2024, 2025, each once")
-    for fold in folds:
-        year = fold["year"]
+def _parity(sealed, years, targets, embargoed):
+    # The sealed SIZE plan nests each earlier year as an inner fold of the next outer fold; `years` are validated.
+    folds = {fold["year"]: fold for g in sealed["plan"]["folds"] for fold in [*g["inner"], g["outer"]]}
+    for year in years:
         try:
             _, kept = _rule_fold(year, sealed, targets, embargoed)
         except DataError:
             raise _refuse("fold_parity_mismatch", f"the {year} fold cannot be rebuilt from the sealed events") from None
-        if kept != fold["training_candidate_event_ids"]:
+        if kept != folds[year]["training_candidate_event_ids"]:
             raise _refuse("fold_parity_mismatch", f"the {year} training list differs from the sealed plan")
 
 
 def _folds(sealed, years):
+    sealed_ys = sealed_years(sealed)
+    if years[-1] > sealed_ys[-1]:
+        raise fail("INVALID_EXPERIMENT_SPEC", f"years must not pass the last sealed year {sealed_ys[-1]}",
+                   details={"reason": "years_invalid"})
     targets = {e["event_id"]: e for e in sealed["context"]["target_events"]}
     embargoed = _embargoed(sealed)
-    _parity(sealed, targets, embargoed)
-    print(f"[quantile_folds] parity=ok sealed_years={','.join(SEALED_YEARS)}", file=sys.stderr)
+    _parity(sealed, sealed_ys, targets, embargoed)
+    print(f"[quantile_folds] parity=ok sealed_years={','.join(sealed_ys)}", file=sys.stderr)
     admitted = {e["event_id"] for e in sealed["events"]}
     out = {}
     for year in years:
@@ -90,8 +100,8 @@ def _folds(sealed, years):
 
 
 def annual_folds(sealed, years):
-    """Annual outer folds for the requested years, returned only after the rule reproduces the sealed 2023-2025
-    fold (2025 outer, 2023 and 2024 inner) TRAINING id lists exactly (ids and order). Evaluation ids are not compared."""
+    """Annual outer folds for the requested years, returned only after the rule reproduces every sealed fold's TRAINING
+    id list exactly (ids and order); the sealed years come from the plan. Evaluation ids are not compared."""
     _check_years(years)
     with stage("quantile folds"):
         try:

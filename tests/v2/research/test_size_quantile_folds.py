@@ -6,7 +6,7 @@ import pytest
 
 from engine.v2.data.errors import DataError
 from engine.v2.ops.errors import OpsError
-from experiments.size_quantile_folds import annual_folds
+from experiments.size_quantile_folds import annual_folds, sealed_years
 
 
 def _row(event_id, ticker, event_date, label_end, ceiling=None):
@@ -140,23 +140,20 @@ def test_admission_removes_the_event_but_it_still_counts_for_the_cutoff():
     assert out["2025"]["evaluation_event_ids"] == ["e25a", "e25b", "e25c"]
 
 
-YEAR_MESSAGE = "fold_parity_mismatch: the sealed fold years are not 2023, 2024, 2025, each once"
+YEAR_MESSAGE = "fold_parity_mismatch: the sealed fold years are not a gapless run of 4-digit years, each once"
 YEAR_BREAKS = [
     pytest.param({"plan": [{"outer": _fold("2025", T25), "inner": [_fold("2023", T23)]}]}, YEAR_MESSAGE,
                  id="sealed_year_missing"),
     pytest.param({"plan": [{"outer": _fold("2025", T25), "inner": [_fold("2023", T23), _fold("2024", T24),
                                                                   _fold("2024", T24)]}]}, YEAR_MESSAGE,
                  id="repeated_year"),
-    pytest.param({"plan": [{"outer": _fold("2025", T25), "inner": [_fold("2023", T23), _fold("2024", T24),
-                                                                  _fold("2022", T23)]}]}, YEAR_MESSAGE,
-                 id="extra_year"),
     pytest.param({"plan": [{"outer": _fold("2023", T23), "inner": [_fold("2023", T23)]},
                            {"outer": _fold("2024", T24), "inner": [_fold("2023", T23)]},
                            {"outer": _fold("2025", T25), "inner": [_fold("2023", T23), _fold("2024", T24)]}]},
                  YEAR_MESSAGE, id="three_outers_with_inners"),
-    pytest.param({"plan": [{"outer": _fold("2024", T24), "inner": [
-        _fold("2022", ["e20a", "e20b", "e21a", "e21b"]), _fold("2023", T23)]}]}, YEAR_MESSAGE,
-                 id="three_wrong_years"),
+    pytest.param({"plan": [{"outer": _fold("2025", T25), "inner": [_fold("2022", T23), _fold("2023", T23)]}]},
+                 YEAR_MESSAGE, id="gap_2024_absent"),
+    pytest.param({"plan": []}, YEAR_MESSAGE, id="no_folds"),
 ]
 PARITY_BREAKS = [
     pytest.param({"plan": _plan(t24=[i for i in T24 if i != "e22b"])},
@@ -171,6 +168,9 @@ PARITY_BREAKS = [
     pytest.param({"rows": [r for r in ROWS if r["event_date"][:4] != "2025"]},
                  "fold_parity_mismatch: the 2025 fold cannot be rebuilt from the sealed events",
                  id="sealed_year_without_events"),
+    pytest.param({"plan": [{"outer": _fold("2025", T25), "inner": [_fold("2023", T23), _fold("2024", T24),
+                                                                  _fold("2022", T23)]}]},
+                 "fold_parity_mismatch: the 2022 training list differs from the sealed plan", id="earlier_extra_year"),
     *YEAR_BREAKS,
 ]
 
@@ -274,3 +274,59 @@ def test_stdout_is_empty_and_progress_lines_are_on_stderr(capsys):
     assert "[quantile_folds] parity=ok sealed_years=2023,2024,2025" in captured.err
     assert ("[quantile_folds] year=2024 cutoff=2024-01-01 training=9 evaluation=3 "
             "dropped_training=0 dropped_evaluation=0") in captured.err
+
+
+# A widened window with a v15-shaped plan (outer 2019, inner 2016-2018): hand-written rows and training lists.
+SHIFT_ROWS = [_row(f"e{y}", f"S{y}", f"{y}-06-15", f"{y}-07-15") for y in range(2014, 2020)]
+SHIFT_PLAN = [{"outer": _fold("2019", ["e2014", "e2015", "e2016", "e2017", "e2018"]),
+               "inner": [_fold("2016", ["e2014", "e2015"]), _fold("2017", ["e2014", "e2015", "e2016"]),
+                         _fold("2018", ["e2014", "e2015", "e2016", "e2017"])]}]
+
+
+def test_shifted_window_folds_are_hand_written_and_the_sealed_years_come_from_the_plan(capsys):
+    out = annual_folds(_sealed(rows=SHIFT_ROWS, plan=SHIFT_PLAN), ["2017", "2019"])
+    assert out == {
+        "2017": {"year": "2017", "training_labels_before": "2017-01-01",
+                 "training_event_ids": ["e2014", "e2015", "e2016"], "evaluation_event_ids": ["e2017"]},
+        "2019": {"year": "2019", "training_labels_before": "2019-01-01",
+                 "training_event_ids": ["e2014", "e2015", "e2016", "e2017", "e2018"], "evaluation_event_ids": ["e2019"]},
+    }
+    assert "[quantile_folds] parity=ok sealed_years=2016,2017,2018,2019" in capsys.readouterr().err
+
+
+def test_shifted_window_refuses_a_year_after_its_last_sealed_year():
+    with pytest.raises(OpsError) as exc:
+        annual_folds(_sealed(rows=SHIFT_ROWS, plan=SHIFT_PLAN), ["2020"])
+    assert _refusal(exc) == ("INVALID_EXPERIMENT_SPEC", "years_invalid")
+    assert exc.value.problem.message == "years must not pass the last sealed year 2019"
+
+
+def test_shifted_window_wrong_2016_training_list_names_2016():
+    plan = copy.deepcopy(SHIFT_PLAN)
+    plan[0]["inner"][0]["training_candidate_event_ids"] = ["e2014"]
+    with pytest.raises(OpsError) as exc:
+        annual_folds(_sealed(rows=SHIFT_ROWS, plan=plan), ["2019"])
+    assert _refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "fold_parity_mismatch")
+    assert exc.value.problem.message == "fold_parity_mismatch: the 2016 training list differs from the sealed plan"
+
+
+def test_sealed_years_are_the_plan_years_ascending():
+    assert sealed_years(_sealed()) == ("2023", "2024", "2025")
+    assert sealed_years(_sealed(rows=SHIFT_ROWS, plan=SHIFT_PLAN)) == ("2016", "2017", "2018", "2019")
+
+
+def test_sealed_years_on_a_malformed_plan_refuses_sealed_malformed_when_called_directly():
+    with pytest.raises(OpsError) as exc:
+        sealed_years({"plan": {"folds": [{"outer": _fold("2025", T25)}]}})
+    assert _refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "sealed_malformed")
+    assert exc.value.problem.message.startswith("sealed_malformed: ")
+    assert "KeyError" in exc.value.problem.message
+
+
+def test_non_str_sealed_year_refuses_with_the_year_message_or_as_malformed():
+    plan = [{"outer": _fold("2025", T25), "inner": [_fold(2023, T23), _fold("2024", T24)]}]
+    with pytest.raises(OpsError) as exc:
+        annual_folds(_sealed(plan=plan), ["2024"])
+    assert exc.value.problem.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert exc.value.problem.message in (
+        YEAR_MESSAGE, "sealed_malformed: a sealed document is malformed (TypeError)")
