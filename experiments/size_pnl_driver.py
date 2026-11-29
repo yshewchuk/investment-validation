@@ -1,4 +1,4 @@
-"""EXP-188 S9: driver of the SIZE P&L re-score, inner (S9a, 2023-2024) and outer (S9b, 2025, #2660) stages; the synthetic arm runs through `run_synthetic` (SY2)."""
+"""EXP-188 S9: driver of the SIZE P&L re-score, inner (S9a) and outer (S9b, #2660) stages, windowed by the spec's ``windows`` block; the synthetic arm runs through `run_synthetic` (SY2)."""
 import hashlib
 import json
 import os
@@ -14,7 +14,7 @@ import pandas as pd
 
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import fail
-from experiments import label_availability, size_pnl_decisions as decisions, size_pnl_inputs as inputs, size_pnl_ladder as ladder, size_pnl_prereg
+from experiments import experiment_windows, label_availability, size_pnl_decisions as decisions, size_pnl_inputs as inputs, size_pnl_ladder as ladder, size_pnl_prereg
 from experiments import size_pnl_readers as readers, size_pnl_receipts as receipts, size_pnl_equivalence as equivalence, size_pnl_outer_inputs as outer_inputs, size_pnl_gprod as gprod
 from experiments.size_pnl_pool import TOLERANCE, build_pool
 from experiments.size_pnl_pricing import SHORTVOL as shortvol, STRADDLE as straddle
@@ -22,11 +22,11 @@ from experiments.size_pnl_shortvol import Refusal
 from experiments import size_pnl_report as report, size_pnl_synthetic as synthetic, size_pnl_synthetic_eval as synthetic_eval
 from experiments import size_pnl_breakeven as breakeven
 
-INNER = ("2023-01-01", "2025-01-01")
-OUTER = ("2025-01-01", "2026-01-01")
-WARMUP_START = "2024-07-01"  # six months of inner history so the trailing cutoff is defined in 2025-01
-INNER_EMIT_FROM = pd.Timestamp("2023-07-01")  # six months of 2023 history (burn-in) feed the trailing cutoffs; rows are emitted from 2023H2 through 2024
-OUTER_YEAR = 2025  # the roster is resolved for this year
+INNER = experiment_windows.REGISTERED.inner  # aliases of the registered windows, for callers not yet widened; run() uses the spec's windows
+OUTER = experiment_windows.REGISTERED.outer
+WARMUP_START = experiment_windows.REGISTERED.warmup_start  # six months of inner history so the trailing cutoff is defined in the outer year's January
+INNER_EMIT_FROM = pd.Timestamp(experiment_windows.REGISTERED.emit_from)  # burn-in history feeds the trailing cutoffs; rows are emitted from emit_from
+OUTER_YEAR = experiment_windows.REGISTERED.outer_year  # the roster is resolved for this year
 STAGES = ("inner", "outer")
 ALPHA = receipts.ALPHA
 _DENIED, _CONFLICT = "HOLDOUT_ACCESS_DENIED", "EXPERIMENT_IDENTITY_CONFLICT"
@@ -34,7 +34,7 @@ _FACTS = ("pre_iv30", "mcap_usd", "implied_move")
 _MARKS = ["exit_value", "rung", "lots", "pnl_dollars"]
 # The inputs receipt binds only what is the same in both stages. Production and tables are excluded because their windows
 # differ by stage (the production binding hashes the windowed frame), so each stage's receipts bind them instead.
-_BOUND = ("spec_hash", "identity", "roster", "models", "snapshot", "crush_table_hash", "labels")  # the pre-2025 labels read is identical in both
+_BOUND = ("spec_hash", "identity", "roster", "models", "snapshot", "crush_table_hash", "labels", "windows")  # the pre-outer-year labels read is identical in both
 
 
 @dataclass(frozen=True)
@@ -87,19 +87,19 @@ def _bind_chunk(digest, label, chunk):
     digest.update(str(label).encode() + b"".join(f"{key}\0".encode() + _content(chunk[key]) for key in sorted(chunk)))  # the consumed quotes, bound
 
 
-def _window(stage):
-    return (WARMUP_START, OUTER[1]) if stage == "outer" else INNER
+def _window(stage, windows=experiment_windows.REGISTERED):
+    return (windows.warmup_start, windows.outer_end) if stage == "outer" else windows.inner
 
 
-def _prepare(src, stage, ids=None):
+def _prepare(src, stage, ids=None, windows=experiment_windows.REGISTERED):
     """Steps 2-4: bind run, roster, models; read production and tables. Returns (roster, bound_tables, production)."""
     check_sources(src)
     if stage not in STAGES: raise ValueError(f"stage must be one of {STAGES}, got {stage!r}")
-    start, end = (INNER[0], OUTER[1]) if stage == "outer" else INNER  # the outer pool needs all history from INNER[0]
+    start, end = (windows.data_start, windows.outer_end) if stage == "outer" else windows.inner  # the outer pool needs all history from data_start
     identity = inputs.bind_run(src.plan, src.read, expected=src.expected, panel_id=src.panel_id)
-    roster = inputs.resolve_roster(src.plan, src.selection, outer_year=OUTER_YEAR, pair_candidates=src.pair_candidates, blend_ids=src.blend_ids)
+    roster = inputs.resolve_roster(src.plan, src.selection, outer_year=windows.outer_year, pair_candidates=src.pair_candidates, blend_ids=src.blend_ids)
     bound = inputs.bind_models(src.plan, src.read, roster, src.admit)
-    if stage == "outer": bound = outer_inputs.bind_outer(src.plan, src.read, bound, roster, src.admit, outer_year=OUTER_YEAR)
+    if stage == "outer": bound = outer_inputs.bind_outer(src.plan, src.read, bound, roster, src.admit, outer_year=windows.outer_year)
     production = readers.read_production(src.fetch, src.admitted, expected_hash=src.production_hash, table_hash=src.production_table_hash, start=start, end=end, event_ids=ids)
     return roster, {"identity": identity, "bound": bound, "tables": readers.model_tables(bound, roster, src.admitted, production, start=start, end=end)}, production
 
@@ -225,8 +225,8 @@ def _drop_facts_missing(src, ready, facts_all):
 
 
 def _unlabelled(inner_window, labels):
-    """Pre-2025 window ids (str) with no label row. Their ids are already recorded by the fetch's exclusions, so this only drops.
-    2025 events cannot be pre-filtered: decisions are frozen before that month's labels are read (R6), so the outer stage's no-simulation drop governs them."""
+    """Pre-outer-year window ids (str) with no label row. Their ids are already recorded by the fetch's exclusions, so this only drops.
+    Outer-year events cannot be pre-filtered: decisions are frozen before that month's labels are read (R6), so the outer stage's no-simulation drop governs them."""
     return {str(e) for e in inner_window["event_id"]} - set(labels.index.astype(str))
 
 
@@ -260,23 +260,23 @@ def _tally(total, chunk):
     return total
 
 
-def _sims(chunk, events, table, labels):
+def _sims(chunk, events, table, labels, windows):
     """One model's simulations per calendar month; each month's pool uses only rows and labels known before it."""
     sims, months = {}, events["event_date"].dt.to_period("M")
     for period in sorted(set(months)):
-        pool = build_pool(table[table["event_date"] < period.start_time], _printed(labels, period.start_time.date().isoformat()))
+        pool = build_pool(table[table["event_date"] < period.start_time], _printed(labels, period.start_time.date().isoformat()), floor=windows.data_start)
         sims.update(shortvol.simulate(chunk, events[months == period], pool))
     return sims
 
 
-def _equivalence(table, events, sims, chunk, labels):
+def _equivalence(table, events, sims, chunk, labels, windows):
     """The fast-path check of one model on one chunk, run on the first simulable event's calendar month; None when nothing is simulable."""
     simable = sorted(str(e) for e in events["event_id"] if sims.get(str(e)) is not None)
     if not simable: return None
     first = events[events["event_id"].astype(str) == simable[0]]
     period = pd.Timestamp(first["event_date"].iloc[0]).to_period("M")
     month = events[events["event_date"].dt.to_period("M") == period]
-    pool = build_pool(table[table["event_date"] < period.start_time], _printed(labels, period.start_time.date().isoformat()))
+    pool = build_pool(table[table["event_date"] < period.start_time], _printed(labels, period.start_time.date().isoformat()), floor=windows.data_start)
     return equivalence.check_chunk(chunk, month, sims, pool, alpha=ALPHA)
 
 
@@ -286,7 +286,7 @@ def _reason_counts(reasons):
     return {str(key): int(counts[key]) for key in sorted(counts.index)}
 
 
-def _inner(src, out, ready, plan, facts_all, labels):
+def _inner(src, out, ready, plan, facts_all, labels, windows):
     exits = _exits(src)
     items, quarters = {mid: [] for mid in ready}, pd.to_datetime(plan["event_date"]).dt.to_period("Q").nunique()
     kept, started, skipped, common, digest = 0, time.monotonic(), {}, {}, hashlib.sha256()
@@ -299,9 +299,9 @@ def _inner(src, out, ready, plan, facts_all, labels):
         built = {}
         for mid, entry in ready.items():
             events = model_events(entry["table"], facts_all, chunk, exits)  # facts_all: the run's only facts call
-            built[mid] = (events, _sims(chunk, events, pool_tables[mid], labels))
+            built[mid] = (events, _sims(chunk, events, pool_tables[mid], labels, windows))
         for mid in sorted(pending):
-            got = _equivalence(pool_tables[mid], *built[mid], chunk, labels)
+            got = _equivalence(pool_tables[mid], *built[mid], chunk, labels, windows)
             if got is None: continue
             checked[mid] = got
             pending.discard(mid)
@@ -352,7 +352,7 @@ def _outer_gate(out, ready, scope, body, inner_tables, inner_production, inner_p
     # A hash-valid receipt can still carry the wrong shapes: refuse them here rather than raise a builtin exception below.
     if not isinstance(idec.get("models"), list):
         raise Refusal(_CONFLICT, "inner decisions are missing or not bound to inner.json", {"reason": "inner_decisions_mismatch"})
-    # Subset semantics: the inner stage may have scored models the outer excluded (a missing or partial 2025 refit), so the
+    # Subset semantics: the inner stage may have scored models the outer excluded (a missing or partial outer-year refit), so the
     # receipt may cover a superset of the ready models; every ready model must be among them.
     if not set(ready) <= set(idec.get("models", [])) \
             or decisions._file_sha256(out / "decisions_inner.parquet") != idec.get("decisions_sha256"):
@@ -374,12 +374,12 @@ def _no_ready():
     return shortvol.Refusal(_CONFLICT, "no model is ready to be tuned or scored", {"reason": "no_ready_models"})
 
 
-def _unbound_outer(ready):
-    """Refuses a ready model with no table rows in the outer year (its 2025 predictions are not bound yet). Partial coverage is not refused: it is a common-support drop. ``ready`` holds the consumed, smoke-restricted tables."""
+def _unbound_outer(ready, windows):
+    """Refuses a ready model with no table rows in the outer year (its predictions for that year are not bound yet). Partial coverage is not refused: it is a common-support drop. ``ready`` holds the consumed, smoke-restricted tables."""
     for mid in ready:
         dates = pd.to_datetime(ready[mid]["table"]["event_date"])
-        if not ((dates >= pd.Timestamp(OUTER[0])) & (dates < pd.Timestamp(OUTER[1]))).any():
-            raise Refusal(_CONFLICT, "2025 predictions are not bound for a ready model with no 2025 rows", {"reason": "outer_predictions_unbound"})
+        if not ((dates >= pd.Timestamp(windows.outer[0])) & (dates < pd.Timestamp(windows.outer[1]))).any():
+            raise Refusal(_CONFLICT, f"{windows.outer_year} predictions are not bound for a ready model with no {windows.outer_year} rows", {"reason": "outer_predictions_unbound"})
 
 
 def _model_state():
@@ -418,10 +418,10 @@ def _rows(mid, book, arm, dec, taken, events, taken_mid=None, secured=None, sess
     return frame.assign(model_id=mid, book=book, arm_or_rule=arm)
 
 
-def _month_scores(mid, table, events, chunk, labels, start_m, st):
+def _month_scores(mid, table, events, chunk, labels, start_m, st, windows):
     """Pass A for one model and calendar month: simulate once and score every ("as_is", name), with the pool of rows and
     labels known before the month (R6). Returns the scored frames by (arm, name) and the ids with no simulation."""
-    pool = build_pool(table[table["event_date"] < start_m], _printed(labels, start_m.date().isoformat()))
+    pool = build_pool(table[table["event_date"] < start_m], _printed(labels, start_m.date().isoformat()), floor=windows.data_start)
     sims = shortvol.simulate(chunk, events, pool)
     scored = {("as_is", name): shortvol.score_events(chunk, events, sims, name, alpha=ALPHA) for name in shortvol.NAMES}
     return scored, {str(e) for e in events["event_id"] if sims.get(e) is None}
@@ -431,16 +431,16 @@ def _kept(frame, bad):
     return frame[~frame["event_id"].astype(str).isin(bad)]
 
 
-def _month(mid, events, scored, bad, chunk, start_m, st, *, emit_from=None, sessions=None, gate=None, endpoints=None):
+def _month(mid, events, scored, bad, chunk, start_m, st, *, emit_from, sessions=None, gate=None, endpoints=None):
     """Pass B for one model and calendar month: drop the ``bad`` ids from the events and the scored frames, then steps 7a-7d
-    on Pass A's frames. Warm-up months (before OUTER[0]) apply the same mask (they feed history) but only add history and emit
+    on Pass A's frames. Warm-up months (before ``emit_from``) apply the same mask (they feed history) but only add history and emit
     no rows. ``sessions`` (the Amendment 2 account dates) is None in the synthetic run: then the secured-cash lookup is not
     called and the rows carry no account columns; a dict (possibly empty) keeps them.
     The straddle book is G_PROD only (Amendment 6). ``gate`` is a per-model month decider from size_pnl_gprod.month_decider; the
     inner and synthetic stages run without it (the fold is trained through 2024, so it cannot score 2023-2024 honestly), so they
     emit no straddle rows. ``st`` carries only the short-vol scored frames.
     ``endpoints`` (Amendment 7) stores the breakeven endpoints; None means ``sessions is not None``, so only the inner pass sets it explicitly."""
-    output = start_m >= (pd.Timestamp(OUTER[0]) if emit_from is None else emit_from)
+    output = start_m >= emit_from
     flag = (sessions is not None) if endpoints is None else endpoints
     events = _kept(events, bad)
     ids, frames = set(events["event_id"].astype(str)), []
@@ -462,9 +462,9 @@ def _month(mid, events, scored, bad, chunk, start_m, st, *, emit_from=None, sess
     return frames
 
 
-def _outer(src, out, ready, plan, ids, facts_all, labels):
+def _outer(src, out, ready, plan, ids, facts_all, labels, windows):
     """The outer stage: per ladder chunk and calendar month, decide, then read that month's labels (R6). Publishes decisions."""
-    gate = src.gate
+    gate, outer_start = src.gate, pd.Timestamp(windows.outer[0])
     exits, pools, sessions = _exits(src), _pool_tables(ready), _sessions(src)
     dates = pd.to_datetime(plan["event_date"])
     quarter, month = dates.dt.to_period("Q").astype(str).to_numpy(), dates.dt.to_period("M").to_numpy()
@@ -478,18 +478,18 @@ def _outer(src, out, ready, plan, ids, facts_all, labels):
         for period in sorted({m for m, q in zip(month, quarter) if q == label}):
             start_m, month_frames = period.start_time, []
             at = {mid: events[mid][events[mid]["event_date"].dt.to_period("M") == period] for mid in ready}
-            scored = {mid: _month_scores(mid, pools[mid], at[mid], chunk, labels, start_m, state[mid]) for mid in ready}
+            scored = {mid: _month_scores(mid, pools[mid], at[mid], chunk, labels, start_m, state[mid], windows) for mid in ready}
             bad = set().union(*(m for _s, m in scored.values()))  # one shared population for all models (design section 4): ids with no simulation
             dropped |= bad
             for mid in ready:
-                month_frames += _month(mid, at[mid], scored[mid][0], bad, chunk, start_m, state[mid], sessions=sessions,
-                                       gate=None if gate is None or start_m < pd.Timestamp(OUTER[0]) else gprod.month_decider(gate, pools[mid], labels, start_m))
+                month_frames += _month(mid, at[mid], scored[mid][0], bad, chunk, start_m, state[mid], emit_from=outer_start, sessions=sessions,
+                                       gate=None if gate is None or start_m < outer_start else gprod.month_decider(gate, pools[mid], labels, start_m))
             frames += month_frames
             done += 1
             rate = done / max(time.monotonic() - started, 1e-9)
             skips = pd.concat(month_frames)["reason"].value_counts().to_dict() if month_frames else {}
             _log(f"outer month {period} {done}/{total} rate={rate:.2f}/s eta={(total - done) / rate:.0f}s scoreability_dropped={len(dropped)} skips={skips} rss={_rss_mb():.0f}MB")
-            if start_m >= pd.Timestamp(OUTER[0]):  # R6: only after this month's rows are complete and frozen
+            if start_m >= outer_start:  # R6: only after this month's rows are complete and frozen
                 decisions.freeze_month(out, period, month_frames)
                 got =readers.read_labels(src.fetch, src.admitted, start=start_m, end=(period + 1).start_time, event_ids=ids)
                 fresh.append(got)
@@ -503,11 +503,11 @@ def _outer(src, out, ready, plan, ids, facts_all, labels):
     return rows, skipped
 
 
-def _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_hash, scope):
+def _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_hash, scope, windows):
     """Publishes the inner stage's decisions (``decisions_inner.parquet``, receipt ``inner_decisions``) for the pre-registered
-    verdict, which reads 2024. A second pass over the inner plan, the same per-chunk, per-month loop as ``_outer``: it costs a
+    verdict, which reads the inner window's last period. A second pass over the inner plan, the same per-chunk, per-month loop as ``_outer``: it costs a
     second simulation of the inner window. ``labels`` is read-only."""
-    exits, pools = _exits(src), _pool_tables(ready)
+    exits, pools, emit_from = _exits(src), _pool_tables(ready), pd.Timestamp(windows.emit_from)
     dates = pd.to_datetime(plan["event_date"])
     quarter, month = dates.dt.to_period("Q").astype(str).to_numpy(), dates.dt.to_period("M").to_numpy()
     total, state = len(set(month)), {mid: _model_state() for mid in ready}
@@ -520,17 +520,17 @@ def _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_hash, scop
         for period in sorted({m for m, q in zip(month, quarter) if q == label}):
             start_m, month_frames = period.start_time, []
             at = {mid: events[mid][events[mid]["event_date"].dt.to_period("M") == period] for mid in ready}
-            scored = {mid: _month_scores(mid, pools[mid], at[mid], chunk, labels, start_m, state[mid]) for mid in ready}
+            scored = {mid: _month_scores(mid, pools[mid], at[mid], chunk, labels, start_m, state[mid], windows) for mid in ready}
             bad = set().union(*(m for _s, m in scored.values()))  # one shared population for all models, as in _outer
             dropped |= bad
             for mid in ready:
-                month_frames += _month(mid, at[mid], scored[mid][0], bad, chunk, start_m, state[mid], emit_from=INNER_EMIT_FROM, endpoints=True)
+                month_frames += _month(mid, at[mid], scored[mid][0], bad, chunk, start_m, state[mid], emit_from=emit_from, endpoints=True)
             frames += month_frames
             done += 1
             rate = done / max(time.monotonic() - started, 1e-9)
             _log(f"inner-decisions month {period} {done}/{total} rate={rate:.2f}/s eta={(total - done) / rate:.0f}s scoreability_dropped={len(dropped)} rss={_rss_mb():.0f}MB")
     body = {"stage": "inner_decisions", "models": list(ready), "scope": scope, "inputs": inputs_hash,
-            "emit_from": INNER_EMIT_FROM.date().isoformat(), "scoreability_dropped": len(dropped),
+            "emit_from": emit_from.date().isoformat(), "scoreability_dropped": len(dropped),
             "ladder_skipped": skipped, "ladder": "sha256:" + digest.hexdigest()}
     return decisions.publish(out, frames, body, stem="decisions_inner", receipt="inner_decisions")
 
@@ -544,23 +544,27 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_pnl_prereg.require_p
     started = time.monotonic()
     _log(f"stage={stage} start rss={_rss_mb():.0f}MB")
     receipt = prereg()
-    check_sources(src)
+    spec, digest = size_pnl_prereg.load_spec()
+    if digest != receipt["spec_hash"]: raise Refusal(_CONFLICT, "the spec differs from the preregistered one", {"reason": "spec_not_preregistered"})
+    windows = experiment_windows.parse_windows(spec)  # before any store read or source call
+    _log(f"window data_start={windows.data_start} emit_from={windows.emit_from} inner_end={windows.inner_end} outer_year={windows.outer_year} periods={','.join(p[0] for p in windows.periods)}")
     # The supervisor owns heavy jobs: this run must sit under tools/bounded_run.py --heavy.
     if os.environ.get("BOUNDED_RUN_NESTED") != "1":
         raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
+    check_sources(src)
     out, ids = Path(out_dir), _smoke(src, event_ids)
-    roster, bound_tables, production = _prepare(src, stage, ids)  # refuses any stage but "inner" or "outer" before reading
+    roster, bound_tables, production = _prepare(src, stage, ids, windows)  # refuses any stage but "inner" or "outer" before reading
     tables = bound_tables["tables"]
     ready = _ready(tables, ids)
     excluded = {mid: e["reason"] for mid, e in tables.items() if e["status"] != "ready"}
     full = src.plan_frame
     if full[[c for c in ("event_date", "entry_date", "exit_date") if c in full.columns]].isna().to_numpy().any(): raise fail("INVALID_EXPERIMENT_SPEC", "plan dates must not be null", details={"reason": "plan_dates_null"})
     ladder.check_plan(src.admitted, full)  # the full plan, before the window can drop any row
-    plan = _plan_window(full, _window(stage), ids)
+    plan = _plan_window(full, _window(stage, windows), ids)
     admitted_dates = dict(zip(src.admitted["events"]["event_id"].astype(str), pd.to_datetime(src.admitted["events"]["event_date"])))
     if any(str(e) not in admitted_dates for e in plan["event_id"]): raise fail(_DENIED, "plan event ids include a key that is not admitted", details={"reason": "key_not_admitted"})
     if plan.empty: raise shortvol.Refusal(_CONFLICT, "the plan window holds no events", {"reason": "empty_population"})  # before any receipt
-    inner_window = _plan_window(full, INNER, ids)  # the inner window's plan: the outer gate re-binds its facts and plan
+    inner_window = _plan_window(full, windows.inner, ids)  # the inner window's plan: the outer gate re-binds its facts and plan
     stage_ids = {str(e) for e in plan["event_id"]}
     wanted = stage_ids | {str(e) for e in inner_window["event_id"]}
     if ready: wanted &= _common_ids(ready)  # facts only for events that survived the earlier exclusions
@@ -571,8 +575,8 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_pnl_prereg.require_p
         raise shortvol.Refusal(_CONFLICT, "no event survives the exclusions", {"reason": "empty_population"})
     survivors = facts_all[~facts_all.index.astype(str).isin(_facts_missing(facts_all))]  # the facts receipts cover facts-complete events only
     facts_rows = _facts_rows(survivors, stage_ids)
-    labels = readers.read_labels(src.fetch, src.admitted, start=INNER[0], end=OUTER[0], event_ids=ids)  # the pre-2025 labels; outer adds each month's
-    ready = _drop_ids(ready, _unlabelled(inner_window, labels))  # before the body: a pre-2025 event with no label leaves every table
+    labels = readers.read_labels(src.fetch, src.admitted, start=windows.data_start, end=windows.inner_end, event_ids=ids)  # the pre-outer-year labels; outer adds each month's
+    ready = _drop_ids(ready, _unlabelled(inner_window, labels))  # before the body: a pre-outer-year event with no label leaves every table
     if ready and not _common_ids(ready):
         raise shortvol.Refusal(_CONFLICT, "no event survives the exclusions", {"reason": "empty_population"})
     scope = _scope(ids)
@@ -582,10 +586,10 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_pnl_prereg.require_p
             "tables": {mid: _table_binding(e, ids) for mid, e in ready.items()},
             "production": production["binding"], "scope": scope, "plan": content_hash(_plan_rows(plan)),
             "facts": content_hash(facts_rows), "labels": content_hash(_label_rows([labels])), "snapshot": src.snapshot_id,
-            "crush_table_hash": src.crush_table_hash}
+            "crush_table_hash": src.crush_table_hash, "windows": windows.block()}
     if stage == "outer":  # preflight: a refusal here leaves no outer input receipt, and no chunk is built
         if not ready: raise _no_ready()
-        _, inner_bound, inner_production = _prepare(src, "inner", ids)  # the inner window's bindings, to match inputs_inner.json
+        _, inner_bound, inner_production = _prepare(src, "inner", ids, windows)  # the inner window's bindings, to match inputs_inner.json
         inner_ready = _drop_facts_missing(src, _ready(inner_bound["tables"], ids), facts_all)
         inner_ready = _drop_ids(inner_ready, _unlabelled(inner_window, labels))  # the same label drop as the inner run
         inner_tables = {mid: _table_binding(e, ids) for mid, e in inner_ready.items()}
@@ -593,21 +597,21 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_pnl_prereg.require_p
         inner_plan = content_hash(_plan_rows(inner_window))
         inner_facts = content_hash(_facts_rows(survivors, {str(e) for e in inner_window["event_id"]}))
         _outer_gate(out, ready, scope, body, inner_tables, inner_production["binding"], inner_plan, inner_facts, inner_models)
-        _unbound_outer(ready)
+        _unbound_outer(ready, windows)
     inputs_receipt = _receipt(out / "receipts" / f"inputs_{stage}.json", body, "inputs_receipt_changed")
     if not ready: raise _no_ready()
     if stage == "inner":
-        models, rows, skipped, by_model, common, non_trades, missing_facts, ladder_hash, checked = _inner(src, out, ready, plan, facts_all, labels)
+        models, rows, skipped, by_model, common, non_trades, missing_facts, ladder_hash, checked = _inner(src, out, ready, plan, facts_all, labels, windows)
         _receipt(out / "receipts" / "inner.json",
                  {"stage": "inner", "models": models, "events": rows, "events_by_model": by_model, "ladder": ladder_hash,
                   "excluded": excluded, "scope": scope, "inputs": inputs_receipt["content_hash"],
                   "ladder_skipped": skipped, "common_dropped": common, "non_trades": non_trades, "missing_facts": missing_facts,
                   "equivalence": checked}, "inner_receipt_changed")
-        inner_decisions_rows = _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_receipt["content_hash"], scope)
+        inner_decisions_rows = _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_receipt["content_hash"], scope, windows)
         _log(f"stage={stage} end elapsed={time.monotonic() - started:.1f}s rss={_rss_mb():.0f}MB "
              f"ladder_skipped={skipped} common_dropped={common} non_trades={non_trades} missing_facts={missing_facts} inner_decisions_rows={inner_decisions_rows}")
     else:
-        rows, skipped = _outer(src, out, ready, plan, ids, facts_all, labels)
+        rows, skipped = _outer(src, out, ready, plan, ids, facts_all, labels, windows)
         _log(f"stage={stage} end elapsed={time.monotonic() - started:.1f}s rss={_rss_mb():.0f}MB ladder_skipped={skipped}")
     _log(f"funnel admitted={len(src.admitted['events'])} paired={len(_common_ids(ready) & stage_ids)} excluded: "
          + " ".join(f"{reason}={len(ids_)}" for reason, ids_ in sorted(src.exclusions.items())) + f" common_dropped={_common_dropped(ready)}")
@@ -644,7 +648,7 @@ def _synthetic_scores(src, ready, plan, facts_all, labels):
         for period in sorted({m for m, q in zip(month, quarter) if q == label}):
             start_m, month_frames = period.start_time, []
             at = {mid: events[mid][events[mid]["event_date"].dt.to_period("M") == period] for mid in ready}
-            scored = {mid: _month_scores(mid, pools[mid], at[mid], chunk, labels, start_m, state[mid]) for mid in ready}
+            scored = {mid: _month_scores(mid, pools[mid], at[mid], chunk, labels, start_m, state[mid], experiment_windows.REGISTERED) for mid in ready}
             for mid in ready:  # Pass A rows, before the shared mask: only a width_declined row is counted as a width decline (other non-scored reasons are other non-trades or missing facts)
                 for name in shortvol.NAMES:
                     f = scored[mid][0][("as_is", name)]
@@ -655,7 +659,7 @@ def _synthetic_scores(src, ready, plan, facts_all, labels):
             bad |= set().union(*ids) - set.intersection(*ids)
             dropped |= bad
             for mid in ready:
-                month_frames += _month(mid, at[mid], scored[mid][0], bad, chunk, start_m, state[mid], emit_from=pd.Timestamp(INNER[0]))
+                month_frames += _month(mid, at[mid], scored[mid][0], bad, chunk, start_m, state[mid], emit_from=pd.Timestamp(experiment_windows.REGISTERED.data_start))
             frames += month_frames
             done += 1
             rate = done / max(time.monotonic() - started, 1e-9)
@@ -770,10 +774,10 @@ def run_synthetic(src, out_dir, *, event_ids=None, replay=False, prereg=size_pnl
 
 
 def plan_binding(plan_frame):
-    """The outer input receipt's ``plan`` hash for the full (unsmoked) outer window: what ``run`` receipts, so the report can bind its ticker map to it."""
+    """The outer input receipt's ``plan`` hash for the full (unsmoked) REGISTERED outer window: what ``run`` receipts only for a registered-window run, so the report can bind its ticker map to it; the report refuses other windows (``report_windows_unsupported``)."""
     return content_hash(_plan_rows(_plan_window(plan_frame, _window("outer"), None)))
 
 
 def inner_plan_binding(plan_frame):
-    """The inner input receipt's ``plan`` hash for the full inner window: what the report binds the pooled inner tickers to."""
+    """The inner input receipt's ``plan`` hash for the full REGISTERED inner window: what ``run`` receipts only for a registered-window run; the report binds the pooled inner tickers to it and refuses other windows (``report_windows_unsupported``)."""
     return content_hash(_plan_rows(_plan_window(plan_frame, INNER, None)))
