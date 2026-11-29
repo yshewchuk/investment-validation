@@ -67,8 +67,8 @@ def test_the_population_is_the_intersection_of_every_arms_own_coverage(tmp_path,
 def test_arms_sharing_a_model_id_run_once_under_the_first_name(tmp_path, monkeypatch, m0, stubbed):  # noqa: ARG001
     real = base._prepare
 
-    def shared(src, stage, ids=None):  # N-log's role moves onto E-log's model: one model id, two names
-        roster, bound, production = real(src, stage, ids)
+    def shared(src, stage, ids=None, *admission):  # N-log's role moves onto E-log's model: one model id, two names
+        roster, bound, production = real(src, stage, ids, *admission)
         models = [{**m, "roles": [*m["roles"], "N-log"]} if m["model_id"] == "id-E-log" else m for m in roster["models"] if m["model_id"] != "id-N-log"]
         return {**roster, "models": models}, bound, production
     monkeypatch.setattr(base, "_prepare", shared)
@@ -108,8 +108,8 @@ def test_an_unresolved_arm_wins_over_a_missing_input_of_an_earlier_arm(tmp_path,
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     real = base._prepare
 
-    def short(src_, stage, ids=None):  # M3's inputs are missing, and N-log has no role
-        roster, bound, production = real(src_, stage, ids)
+    def short(src_, stage, ids=None, *admission):  # M3's inputs are missing, and N-log has no role
+        roster, bound, production = real(src_, stage, ids, *admission)
         tables = {**bound["tables"], "id-M3": {"status": "excluded", "reason": "missing"}}
         return {**roster, "models": [m for m in roster["models"] if m["model_id"] != "id-N-log"]}, {**bound, "tables": tables}, production
     monkeypatch.setattr(base, "_prepare", short)
@@ -122,8 +122,8 @@ def test_an_excluded_arm_refuses_model_inputs_missing_and_names_the_arm(tmp_path
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     real = base._prepare
 
-    def excluded(src_, stage, ids=None):
-        roster, bound, production = real(src_, stage, ids)
+    def excluded(src_, stage, ids=None, *admission):
+        roster, bound, production = real(src_, stage, ids, *admission)
         return roster, {**bound, "tables": {**bound["tables"], "id-E-log": {"status": "excluded", "reason": "partial"}}}, production
     monkeypatch.setattr(base, "_prepare", excluded)
     exc = _refused("model_inputs_missing", lambda: prepare.run(src, out, prereg=lambda: receipt))
@@ -145,8 +145,8 @@ def test_an_arm_whose_inner_inputs_are_not_ready_refuses_model_inputs_missing(tm
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     real = base._prepare
 
-    def inner_partial(src_, stage, ids=None):  # M3's inner entry is partial; its outer entry stays ready
-        roster, bound, production = real(src_, stage, ids)
+    def inner_partial(src_, stage, ids=None, *admission):  # M3's inner entry is partial; its outer entry stays ready
+        roster, bound, production = real(src_, stage, ids, *admission)
         if stage == "inner": bound = {**bound, "tables": {**bound["tables"], "id-M3": {"status": "excluded", "reason": "partial"}}}
         return roster, bound, production
     monkeypatch.setattr(base, "_prepare", inner_partial)
@@ -309,8 +309,8 @@ def test_an_arm_table_that_moved_after_prepare_refuses_population_changed(tmp_pa
 
 def _rebound(real, arm, binding):
     """``real`` (base._prepare) with the table of ``arm``'s model (found by its role) given ``binding``; its rows and forecasts stay."""
-    def rebound(src, stage, ids=None):
-        roster, bound, production = real(src, stage, ids)
+    def rebound(src, stage, ids=None, *admission):
+        roster, bound, production = real(src, stage, ids, *admission)
         mid = next(m["model_id"] for m in roster["models"] if arm in m["roles"])
         return roster, {**bound, "tables": {**bound["tables"], mid: {**bound["tables"][mid], "binding": binding}}}, production
     return rebound

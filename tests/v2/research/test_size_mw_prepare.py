@@ -45,9 +45,9 @@ REAL_PREPARE = base._prepare
 OTHERS = {}  # arm -> function of the M0 table giving that arm's table; reset per test
 
 
-def _with_arms(src, stage, ids=None):
+def _with_arms(src, stage, ids=None, *admission):
     """The real _prepare, then a fake candidate model id-<arm> for each arm the roster lacks: its table is OTHERS[arm](M0's), else M0's."""
-    roster, bound, production = REAL_PREPARE(src, stage, ids)
+    roster, bound, production = REAL_PREPARE(src, stage, ids, *admission)
     m0 = next(m["model_id"] for m in roster["models"] if "M0" in m["roles"])
     models, tables = list(roster["models"]), dict(bound["tables"])
     for arm in ("M3", "E-log", "N-log"):
