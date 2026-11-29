@@ -11,7 +11,7 @@ import pytest
 from engine.pnl_sim import trailing_cutoff
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
-from experiments import size_pnl_decisions as decisions, size_pnl_driver as driver, size_pnl_readers as readers
+from experiments import experiment_windows, size_pnl_decisions as decisions, size_pnl_driver as driver, size_pnl_readers as readers
 from experiments import size_pnl_pool, size_pnl_synthetic as synthetic, size_pnl_receipts as tuning
 from experiments.size_pnl_shortvol import Refusal
 
@@ -22,7 +22,8 @@ PLAN = {"plan_id": "PLAN", "anchor": {"run_id": "REG"}, "horizons": [1, 5], "can
 EXPECTED = {"plan_id": "PLAN", "registration_id": "REG", "seal_id": content_hash(SEAL), "panel_id": "P"}
 OK = lambda: {"spec_hash": "SPEC", "spec_hash_checked": True}  # noqa: E731
 SPEC = {"synthetic_arm": {"seed_tag": "sy2-test", "inner_years": [2023, 2024], "families": ["oracle", "median_noise", "shrinkage"],
-                          "spread_ladder": [0.6], "shrinkage_L": [1.0], "level_gap_min_s": 0.4}}
+                          "spread_ladder": [0.6], "shrinkage_L": [1.0], "level_gap_min_s": 0.4},
+        "windows": experiment_windows.REGISTERED.block()}
 def _avail(day):
     """A label's native available_as_of_date by default: one calendar day after its event date (ISO text)."""
     return (pd.Timestamp(day) + pd.Timedelta(days=1)).date().isoformat()
@@ -103,7 +104,7 @@ def secured_stubbed(monkeypatch):
 @pytest.fixture
 def stubs(monkeypatch):
     """Pool and simulation stubbed, as in the inner-stage driver tests."""
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: None)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw:None)
     monkeypatch.setattr(driver.shortvol, "simulate", lambda chunk_, events, pool, **kw: {e: "sim" for e in events["event_id"]})
 
 
@@ -349,7 +350,7 @@ def test_deleting_the_synthetic_files_leaves_the_inner_receipts_byte_identical(t
 
 def test_month_scores_and_month_take_emit_from(monkeypatch):
     """_month_scores and _month: only the as-is arm is scored, and no rows emit before emit_from."""
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: None)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw:None)
     monkeypatch.setattr(driver, "_printed", lambda labels, cutoff: labels)
     monkeypatch.setattr(driver.shortvol, "simulate", lambda chunk_, events, pool, **kw: {e: "sim" for e in events["event_id"]})
     monkeypatch.setattr(driver.shortvol, "score_events", lambda chunk_, events, sims, name, **kw: pd.DataFrame(
@@ -357,7 +358,7 @@ def test_month_scores_and_month_take_emit_from(monkeypatch):
     events = pd.DataFrame({"event_id": ["E1", "E2"], "event_date": pd.to_datetime(["2023-06-10", "2023-06-20"]), "mcap_usd": 20e9})
     table = pd.DataFrame({"event_date": pd.to_datetime(["2023-01-05"])}, index=pd.Index(["H0"]))
     start, st = pd.Timestamp("2023-06-01"), driver._model_state()
-    scored, missing = driver._month_scores("m", table, events, chunk("E1", "E2"), None, start, st)
+    scored, missing = driver._month_scores("m", table, events, chunk("E1", "E2"), None, start, st, experiment_windows.REGISTERED)
     assert set(scored) == {("as_is", name) for name in driver.shortvol.NAMES} and missing == set()
     frames = driver._month("m", events, scored, set(), chunk("E1", "E2"), start, st, emit_from=pd.Timestamp("2099-01-01"))
     assert frames == [] and set(st["scored"]) == {"as_is"}
@@ -367,7 +368,7 @@ def test_month_scores_and_month_take_emit_from(monkeypatch):
 def test_month_gate_adds_g_prod_rows_on_output_months_only(monkeypatch):
     """The gate= keyword of _month: G_PROD straddle rows on output months only. The gate is not called before emit_from, and
     with gate=None a output month has no straddle rows (the straddle book is G_PROD only; st carries the short-vol frames)."""
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: None)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw:None)
     monkeypatch.setattr(driver, "_printed", lambda labels, cutoff: labels)
     monkeypatch.setattr(driver.shortvol, "simulate", lambda chunk_, events, pool, **kw: {e: "sim" for e in events["event_id"]})
     monkeypatch.setattr(driver.shortvol, "score_events", lambda chunk_, events, sims, name, **kw: pd.DataFrame(
@@ -391,12 +392,12 @@ def test_month_gate_adds_g_prod_rows_on_output_months_only(monkeypatch):
 
     def run(emit_from, gate):
         st = driver._model_state()
-        scored, _missing = driver._month_scores("m", table, events, chunk("E1", "E2"), None, start, st)
+        scored, _missing = driver._month_scores("m", table, events, chunk("E1", "E2"), None, start, st, experiment_windows.REGISTERED)
         frames = driver._month("m", events, scored, set(), chunk("E1", "E2"), start, st,
                                emit_from=emit_from, gate=gate)
         return frames, st
 
-    frames, st = run(None, refuse_gate)  # a warm-up month (before OUTER[0]): no rows, and the gate is not called
+    frames, st = run(pd.Timestamp("2025-01-01"), refuse_gate)  # a warm-up month (before the outer year): no rows, and the gate is not called
     assert frames == [] and set(st) == {"scored"}
 
     frames, st = run(pd.Timestamp("2099-01-01"), refuse_gate)
@@ -540,7 +541,7 @@ def test_the_real_scoring_loop_drops_an_event_unscoreable_for_one_model_from_eve
         return out
 
     monkeypatch.setattr(synthetic, "generate", generate)
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: table)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw:table)
     monkeypatch.setattr(driver.shortvol, "simulate", lambda chunk_, events, pool, **kw: {
         e: (None if pool.attrs.get("odd") and e == "E3" else "sim") for e in events["event_id"]})
     monkeypatch.setattr(driver.shortvol, "score_events", _scored)
@@ -625,7 +626,7 @@ def test_the_real_loop_drops_a_planned_event_one_model_lacks_from_every_model(mo
         {"abs_move": 4.0, "crush_pct_iv30": -10.0, "available": [_avail(EVENTS3[e]) for e in EVENTS3]},
         index=pd.Index(list(EVENTS3), name="event_id"),
     )
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: table)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw:table)
     monkeypatch.setattr(driver.shortvol, "simulate", lambda chunk_, events, pool, **kw: {e: "sim" for e in events["event_id"]})
     monkeypatch.setattr(driver.shortvol, "score_events", _scored)
     monkeypatch.setattr(driver.shortvol, "score", _marks)
@@ -655,7 +656,7 @@ def test_the_real_loop_counts_width_declined_rows_per_model_and_unit(monkeypatch
         {"abs_move": 4.0, "crush_pct_iv30": -10.0, "available": [_avail(EVENTS3[e]) for e in EVENTS3]},
         index=pd.Index(list(EVENTS3), name="event_id"),
     )
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: table)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw:table)
     monkeypatch.setattr(driver.shortvol, "simulate", lambda chunk_, events, pool, **kw: {e: "sim" for e in events["event_id"]})
 
     def declining(chunk_, events, sims, name, **kwargs):
@@ -690,7 +691,7 @@ def _real_month_loop(monkeypatch):
     """The real synthetic month loop on the six inner events, with the shortvol and straddle scorers stood in for as in the tests above."""
     min_window_one(monkeypatch)
     monkeypatch.setattr(synthetic, "generate", lambda admitted, labels, production, arm: fake_entries(labels, arm))
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: table)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw:table)
     monkeypatch.setattr(driver.shortvol, "simulate", lambda chunk_, events, pool, **kw: {e: "sim" for e in events["event_id"]})
     monkeypatch.setattr(driver.shortvol, "score_events", _scored)
     monkeypatch.setattr(driver.shortvol, "score", _marks)

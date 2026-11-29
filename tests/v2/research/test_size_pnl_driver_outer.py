@@ -17,9 +17,9 @@ from experiments import size_pnl_gprod as gp
 from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as tuning
 from experiments.size_pnl_shortvol import Refusal
-from tests.v2.research.test_size_pnl_driver import (  # noqa: F401  (bounded, stubs, structure_gate_passes, equivalence_passes are fixtures)
+from tests.v2.research.test_size_pnl_driver import (  # noqa: F401  (bounded, stubs, structure_gate_passes, equivalence_passes, registered_spec are fixtures)
     BASE, CONFLICT, DENIED, EVENTS, EXPECTED, FACTS, FAKE, OK, PLAN_FRAME, _install_sources, _run_main, bounded, chunk, sources,
-    stubs, structure_gate_passes, equivalence_passes)
+    stubs, structure_gate_passes, equivalence_passes, registered_spec)
 
 FRONT = ["model_id", "book", "arm_or_rule", "structure", "event_id", "event_date", "status", "reason"]
 EMPTY_MARKS = ["event_id", "entry_cost", "exit_value", "rung", "lots", "pnl_per_share", "pnl_dollars"]
@@ -620,7 +620,7 @@ def test_outer_pool_sees_the_2023_history(tmp_path, outer_stubs, monkeypatch):
 
     pools = []
     monkeypatch.setattr(readers, "model_tables", model_tables)
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: pools.append(table))
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw:pools.append(table))
     use_chunks(monkeypatch, [("2024Q3", chunk("E2"))])
     driver.run(sources(), "inner", tmp_path, prereg=OK)
     pools.clear()
@@ -892,7 +892,7 @@ def test_cross_month_history_oracle_through_the_driver(tmp_path, outer_stubs, mo
     monkeypatch.setattr(driver.shortvol, "score_events", scored_literal)
     monkeypatch.setattr(driver.shortvol, "decide", recording_decide)
     monkeypatch.setattr(driver, "build_pool",
-                        lambda table, labels: pools.append((table["event_date"].max(), set(labels.index.astype(str)))))
+                        lambda table, labels, **kw:pools.append((table["event_date"].max(), set(labels.index.astype(str)))))
     use_chunks(monkeypatch, [("2024Q3", chunk("E2")), ("2025Q1", chunk("E3", "E4"))])
     summary = driver.run(sources(), "outer", tmp_path, prereg=OK)
     assert summary["rows"] > 0
