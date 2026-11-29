@@ -165,7 +165,7 @@ def test_the_inner_run_walks_the_ladder_once(tmp_path, monkeypatch, m0, stubbed)
 def test_an_unknown_model_refuses_before_any_input(tmp_path, monkeypatch, m0, stubbed, model):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     calls = []
-    _refused("model_unknown", lambda: _inner(src, out, frames, pins, receipt, model=model, calls=calls, f=False))
+    assert _refused("model_unknown", lambda: _inner(src, out, frames, pins, receipt, model=model, calls=calls, f=False)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert not out.exists() and calls == []
 
 

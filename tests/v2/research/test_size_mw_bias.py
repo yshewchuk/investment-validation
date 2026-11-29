@@ -23,7 +23,8 @@ from tests.v2.research.test_size_pnl_driver import sources
 from tests.v2.research.test_size_width_f_run import m0, stubbed  # noqa: F401
 
 ROOT = Path(__file__).resolve().parents[3]
-SPEC = ROOT / "experiments" / "EXP-191_model_x_width_short_vol" / "spec.yaml"
+CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
+SPEC =ROOT / "experiments" / "EXP-191_model_x_width_short_vol" / "spec.yaml"
 MAR = pd.Period("2025-03", "M")
 PLAN_MAR = pd.DataFrame({"event_date": pd.to_datetime(["2025-03-14"]), "entry_date": pd.to_datetime(["2025-03-14"])})  # C = 2025-03-01
 RULE = {"design": "2.1", "read_from": "2022-01-01", "window_months": 12, "min_n": 500, "fallback_ratio": 1.0, "statistic": "sum(abs_move)/sum(f_M0)"}
@@ -224,7 +225,7 @@ def test_a_bad_label_refuses_prepare_and_writes_nothing(tmp_path, monkeypatch):
     out = tmp_path / "out"
     with pytest.raises((OpsError, Refusal)) as caught:
         prepare.run(dataclasses.replace(src, fetch=fetch), out, prereg=lambda: RECEIPT)
-    assert _reason(caught.value) == "label_availability_missing"
+    assert _reason(caught.value) == "label_availability_missing" and caught.value.code == CONFLICT
     assert not out.exists()
 
 
@@ -235,7 +236,7 @@ def test_a_missing_bias_receipt_refuses_bc_population_missing_and_writes_nothing
     _prepare(src, out, receipt)
     (out / "receipts" / "bias_ratio.json").unlink()
     calls = []
-    _refused("population_missing", lambda: _inner(src, out, frames, pins, receipt, model="BC", calls=calls))
+    assert _refused("population_missing", lambda: _inner(src, out, frames, pins, receipt, model="BC", calls=calls)).code == CONFLICT
     assert not (out / "models").exists() and calls == []
 
 
@@ -244,7 +245,23 @@ def test_a_tampered_bias_receipt_refuses_bc_population_changed_and_writes_nothin
     _prepare(src, out, receipt)
     (out / "receipts" / "bias_ratio.json").write_text("{}", encoding="utf-8")  # no content_hash: unreadable
     calls = []
-    _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="BC", calls=calls))
+    assert _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="BC", calls=calls)).code == CONFLICT
+    assert not (out / "models").exists() and calls == []
+
+
+@pytest.mark.parametrize("model", ["M0", "BC"])
+def test_a_self_consistent_bias_receipt_that_differs_refuses_population_changed_for_m0_and_bc(tmp_path, monkeypatch, m0, stubbed, model):  # noqa: F811
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    path = out / "receipts" / "bias_ratio.json"
+    body = {k: v for k, v in receipts.load_receipt(path).items() if k != "content_hash"}
+    month = sorted(body["months"])[0]
+    assert body["months"][month]["r"] == 1.0  # every month of this world falls back to 1.0 at the real MIN_N
+    body["months"][month]["r"] = 0.5  # a self-consistent receipt: its content_hash is recomputed, so only population.json can tell
+    path.unlink()  # write_receipt replays an existing receipt read-only, so the old file must go first
+    receipts.write_receipt(path, body)
+    calls = []
+    assert _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model=model, calls=calls)).code == CONFLICT
     assert not (out / "models").exists() and calls == []
 
 
@@ -334,7 +351,7 @@ def test_a_label_only_bc_reads_refuses_bc_population_changed_and_m0_still_runs(t
     labels = f_run.LABELS
     monkeypatch.setattr(f_run, "LABELS", labels.assign(abs_move=labels["abs_move"].where(labels["event_id"] != "E0", 5.0)))  # E0 moves after prepare
     calls = []
-    _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="BC", calls=calls))
+    assert _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="BC", calls=calls)).code == CONFLICT
     assert calls == [] and not (out / "models").exists()
     assert _inner(src, out, frames, pins, receipt) == {"stage": "inner", "model": "M0", "months": 2, "output_months": 1}  # W (2023-06) is history
 
@@ -342,7 +359,7 @@ def test_a_label_only_bc_reads_refuses_bc_population_changed_and_m0_still_runs(t
 def test_a_2022_label_with_a_bad_date_refuses_prepare_label_availability_missing_and_writes_nothing(tmp_path, monkeypatch, request):  # noqa: F811
     _world_of(monkeypatch, W_PLAN, extra=[(*E0, "2022-08-10")])  # available on its own event day: not strictly after it
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, request.getfixturevalue("m0"))
-    _refused("label_availability_missing", lambda: _prepare(src, out, receipt))
+    assert _refused("label_availability_missing", lambda: _prepare(src, out, receipt)).code == CONFLICT
     assert not out.exists()
 
 
@@ -363,9 +380,17 @@ def test_bc_outer_freezes_each_month_on_its_own_ratio_and_binds_the_bias_ratios(
     def fetch(columns, ids):
         if "abs_move" in columns and "E3" in ids: seen.append((mdir / "BC" / "months" / "2025-02.parquet").exists())
         return real_fetch(columns, ids)
+    real_sim, fed = f_run._sim, []  # every event the stubbed simulate is handed during the BC outer run, with its forecasts
+
+    def recording_sim(chunk_, events, pool, **kw):
+        fed.extend(zip(events["event_id"].astype(str), events["pred_move"], events["pred_abs_move"]))
+        return real_sim(chunk_, events, pool, **kw)
+    monkeypatch.setattr(f_run, "_sim", recording_sim)
     summary = _outer(dataclasses.replace(src, fetch=fetch), out, frames, pins, receipt, model="BC")
     assert summary == {"stage": "outer", "model": "BC", "months": 2, "output_months": 2}
     assert seen and seen[0] is True  # E3's label is first read after the 2025-02 month is frozen
+    fed_by_id = {e: (move, abs_move) for e, move, abs_move in fed}
+    assert fed_by_id["E3"] == pytest.approx((4.0, 4.0)) and fed_by_id["E4"] == pytest.approx((10.0, 10.0))  # r(2025-02) = 2/3 and r(2025-03) = 5/3, each on M0's 6.0
     bc_pools = pools[mark:]  # the 2025-02 pool, then the 2025-03 pool
     assert len(bc_pools) == 2
     feb, mar = (dict(zip(rows.index.astype(str), rows["pred_move"])) for rows, _labels in bc_pools)
@@ -386,3 +411,49 @@ def test_bc_outer_freezes_each_month_on_its_own_ratio_and_binds_the_bias_ratios(
     before = (mdir / "BC" / "receipts" / "outer_summary.json").read_bytes()
     _outer(src, out, frames, pins, receipt, model="BC")  # an equal rerun replays the same bytes
     assert (mdir / "BC" / "receipts" / "outer_summary.json").read_bytes() == before
+
+
+# ---- the BC outer refusals: each writes no BC outer file and reads no extra quote ------------------
+
+def _no_bc_outer_writes(out):
+    mdir = out / "models" / "BC"
+    assert not (mdir / "months").exists() and not (mdir / "scored" / "2025-02.parquet").exists()
+    assert not (mdir / "receipts" / "inputs_outer.json").exists() and not (mdir / "receipts" / "outer_summary.json").exists()
+
+
+def test_a_missing_bias_receipt_refuses_bc_outer_population_missing_and_writes_nothing(tmp_path, monkeypatch, m0, stubbed):  # noqa: F811
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
+    (out / "receipts" / "bias_ratio.json").unlink()
+    calls = []
+    assert _refused("population_missing", lambda: _outer(src, out, frames, pins, receipt, model="BC", calls=calls)).code == CONFLICT
+    assert calls == []
+    _no_bc_outer_writes(out)
+
+
+def test_a_label_only_bc_reads_refuses_bc_outer_population_changed_and_writes_nothing(tmp_path, monkeypatch, request, stubbed, pools, min_n_one):  # noqa: F811
+    plan = qt._plan(("E1", "AAA", "2024-02-05", "2024-02-08"), ("E2", "BBB", "2024-02-05", "2024-02-08"),
+                    ("E3", "AAA", "2025-02-05", "2025-02-08"), ("E4", "BBB", "2025-03-05", "2025-03-08"))
+    monkeypatch.setattr(f_run, "PLAN", plan)
+    # E0: admitted, not planned, dated 2023-03-10 so it falls in the window of 2024-02 (2023-02-01..2024-02-01) only; BC is its only reader
+    monkeypatch.setattr(f_run, "ADMITTED", readers.Admitted({"events": pd.DataFrame({"event_id": [*f_run.IDS, "E0"], "event_date": pd.to_datetime([*plan["event_date"], "2023-03-10"])}), "excluded": {}}))
+    labels = f_run.LABELS.assign(available_as_of_date=(plan["event_date"] + pd.Timedelta(days=1)).dt.date.astype(str).to_numpy())
+    e0 = labels.iloc[[0]].assign(event_id="E0", abs_move=4.0, available_as_of_date="2023-03-11")  # a copy of E1's row
+    monkeypatch.setattr(f_run, "LABELS", pd.concat([labels, e0], ignore_index=True))
+    monkeypatch.setattr(f_run, "_frames", _with_march(f_run._frames))
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, request.getfixturevalue("m0"))
+    labels = f_run.LABELS  # after prepare and the five inners: E0's label moves
+    monkeypatch.setattr(f_run, "LABELS", labels.assign(abs_move=labels["abs_move"].where(labels["event_id"] != "E0", 5.0)))
+    calls = []
+    assert _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, model="BC", calls=calls)).code == CONFLICT
+    assert calls == []
+    _no_bc_outer_writes(out)
+
+
+def test_bc_outer_without_bc_inner_refuses_inner_incomplete_after_m0_outer_and_writes_nothing(tmp_path, monkeypatch, m0, stubbed):  # noqa: F811
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)  # all five inners
+    _outer(src, out, frames, pins, receipt)  # M0's outer: the reference is present
+    (out / "models" / "BC" / "receipts" / "inner_summary.json").unlink()  # BC's inner is now incomplete
+    calls = []
+    assert _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, model="BC", calls=calls)).code == CONFLICT
+    assert calls == []
+    _no_bc_outer_writes(out)

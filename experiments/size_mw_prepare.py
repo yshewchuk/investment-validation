@@ -26,7 +26,7 @@ def source_hashes() -> dict:
 
 
 def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
-    """Load the outer-stage M0 inputs, publish the population (the common event set of the stored arms: M0, M3, E-log, N-log), then receipt it; returns a JSON-safe summary."""
+    """Load the outer-stage M0 inputs, publish the population (the common event set of the stored arms: M0, M3, E-log, N-log), its bias_ratio receipt (bound by population.json's "bias_ratio" hash), then receipt it; returns a JSON-safe summary."""
     receipt = prereg(); year = arms.outer_window(receipt)
     if os.environ.get("BOUNDED_RUN_NESTED") != "1": raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     base.check_sources(src)

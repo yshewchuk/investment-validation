@@ -60,13 +60,13 @@ def plan_months(plan_frame, first, last):
 def fixed(src, year):
     """The bias_ratio receipt body for outer ``year``: the plan months from the common start through January of ``year``, from labels before ``year`` only (R6). Returns (body, labels)."""
     started = time.monotonic()
+    _log(f"start year={year} rss={base._rss_mb():.0f}MB")
     production = forecasts(src, f"{year}-01-01")
     labels = readers.read_labels(src.fetch, src.admitted, start=READ_FROM, end=f"{year}-01-01", event_ids=None)
     months = plan_months(src.plan_frame, size_pnl_pool.COMMON_START.to_period("M"), pd.Period(f"{year}-01", "M"))
-    _log(f"start year={year} months={len(months)} production={len(production)} labels={len(labels)} rss={base._rss_mb():.0f}MB")
     body = {"stage": "bias_ratio", "months": {str(p): _entry(production, labels, src.plan_frame, p) for p in months}}
     entries = body["months"].values()
-    _log(f"end rows={sum(e['n'] for e in entries)} fallback_months={sum(e['bias_fallback'] for e in entries)} elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB")
+    _log(f"end months={len(months)} production={len(production)} labels={len(labels)} rows={sum(e['n'] for e in entries)} fallback_months={sum(e['bias_fallback'] for e in entries)} elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB")
     return body, labels
 
 
