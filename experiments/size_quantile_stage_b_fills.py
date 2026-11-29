@@ -88,6 +88,8 @@ def load_sources(sources_config):
                    details={"reason": "input_unreadable"}) from None
     conn, store = sources._open(cfg)
     try:
+        # The quote snapshot read below is sealed["snapshot"]: load_sealed_panel applies sources._bound_snapshot to
+        # its pinned id before resolving it. cfg["snapshot_id"] is only compared (snapshot_binding), never read.
         sealed = size_quantile_sources.load_sealed_panel(conn, store, spec, ref)
         repo, snap, cap = sealed["repository"], sealed["snapshot"], sources.MAX_OBJECT_BYTES
         sources._bound_snapshot(conn, cfg["crush_snapshot_id"])
