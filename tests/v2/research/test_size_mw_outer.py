@@ -68,6 +68,8 @@ def test_the_happy_run_freezes_scores_and_labels_the_2025_month_and_binds_its_su
     assert body["inner_summary"] == receipts.load_receipt(mdir / "receipts" / "inner_summary.json")["content_hash"]
     assert body["report_inputs"] == receipts.load_receipt(mdir / "receipts" / "report_inputs_outer.json")["content_hash"]
     assert (mdir / "report_inputs" / "outer" / "legs_0000.parquet").is_file() and (mdir / "report_inputs" / "outer" / "taken_0000.parquet").is_file()
+    legs = pd.read_parquet(mdir / "report_inputs" / "outer" / "legs_0000.parquet")
+    assert len(legs) > 0 and (legs["variant"] == "primary").all() and (legs["constants_id"] == receipt["fill_model"]["constants_id"]).all()  # a model A store
     frozen = pd.read_parquet(mdir / "months" / "2025-02.parquet")
     assert list(frozen.columns[:len(FRONT)]) == FRONT and set(frozen["model_id"]) == {"M0"} and set(frozen["book"]) == {"short_vol"}
     chunk, pos = _outer_chunk()
@@ -219,7 +221,7 @@ def test_a_planted_different_frozen_month_refuses_month_freeze_changed_and_keeps
     planted = mdir / "months" / "2025-02.parquet"
     planted.write_bytes(b"a different month")
     before = planted.read_bytes()
-    _refused("month_freeze_changed", lambda: _outer(src, out, frames, pins, receipt))
+    assert _refused("month_freeze_changed", lambda: _outer(src, out, frames, pins, receipt)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert planted.read_bytes() == before and not (mdir / "receipts" / "outer_summary.json").exists()
 
 
@@ -230,7 +232,7 @@ def test_a_planted_different_frozen_month_refuses_month_freeze_changed_and_keeps
 def test_outer_periods_that_do_not_name_the_shared_outer_window_refuse_windows_invalid(tmp_path, monkeypatch, m0, stubbed, periods):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     calls = []
-    _refused("windows_invalid", lambda: _outer(src, out, frames, pins, {**receipt, "periods": periods}, calls=calls))
+    assert _refused("windows_invalid", lambda: _outer(src, out, frames, pins, {**receipt, "periods": periods}, calls=calls)).code == "INVALID_EXPERIMENT_SPEC"
     assert not out.exists() and calls == []
 
 
@@ -238,7 +240,7 @@ def test_outer_periods_that_do_not_name_the_shared_outer_window_refuse_windows_i
 def test_an_unknown_model_refuses_model_unknown_before_any_input(tmp_path, monkeypatch, m0, stubbed, model):
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
     calls = []
-    _refused("model_unknown", lambda: _outer(src, out, frames, pins, receipt, model=model, calls=calls))
+    assert _refused("model_unknown", lambda: _outer(src, out, frames, pins, receipt, model=model, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert calls == [] and not (out / "models" / "M0" / "months").exists()
     _no_outer_writes(out)
 
@@ -246,7 +248,7 @@ def test_an_unknown_model_refuses_model_unknown_before_any_input(tmp_path, monke
 def test_f_inputs_missing_refuses_before_any_quote_is_read(tmp_path, monkeypatch, m0, stubbed):
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
     calls = []
-    _refused("f_inputs_missing", lambda: _outer(src, out, frames, pins, receipt, calls=calls, f=False))
+    assert _refused("f_inputs_missing", lambda: _outer(src, out, frames, pins, receipt, calls=calls, f=False)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert calls == []
     _no_outer_writes(out)
 
@@ -254,15 +256,16 @@ def test_f_inputs_missing_refuses_before_any_quote_is_read(tmp_path, monkeypatch
 def test_a_missing_population_refuses_population_missing(tmp_path, monkeypatch, m0, stubbed):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     calls = []
-    _refused("population_missing", lambda: _outer(src, out, frames, pins, receipt, calls=calls))
+    assert _refused("population_missing", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert not (out / "models").exists() and calls == []
 
 
-def test_a_2025_forecast_changed_after_inner_refuses_population_changed(tmp_path, monkeypatch, m0, stubbed):
+@pytest.mark.parametrize("column, value", [("pred_move", 7.5), ("pred_crush", -13.0)], ids=["pred_move", "pred_crush"])
+def test_a_2025_forecast_changed_after_inner_refuses_population_changed(tmp_path, monkeypatch, m0, stubbed, column, value):
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
-    m0.loc["E3", "pred_move"] = 7.5  # the 2025 forecast moves after prepare and inner: the inner cut would not see it
+    m0.loc["E3", column] = value  # the 2025 forecast moves after prepare and inner: the inner cut would not see it
     calls = []
-    _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, calls=calls))
+    assert _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert calls == []
     _no_outer_writes(out)
 
@@ -271,7 +274,7 @@ def test_a_prepare_without_an_inner_stage_refuses_inner_incomplete(tmp_path, mon
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
     calls = []
-    _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls))
+    assert _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert calls == [] and not (out / "models").exists()
 
 
@@ -280,7 +283,7 @@ def test_a_tampered_inner_summary_refuses_inner_incomplete(tmp_path, monkeypatch
     path = out / "models" / "M0" / "receipts" / "inner_summary.json"
     path.write_text(path.read_text(encoding="utf-8").replace('"model": "M0"', '"model": "M9"', 1), encoding="utf-8")
     calls = []
-    _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls))
+    assert _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert calls == []
     _no_outer_writes(out)
 
@@ -291,7 +294,7 @@ def test_an_inner_run_under_another_variant_refuses_inner_incomplete(tmp_path, m
     spread = sel.FInputs(pins, qt._reader(qt._base(frames), None), "snap-1", "spread050")
     inner.run(src, out, model="M0", f_inputs=spread, prereg=lambda: receipt)  # the inner ran under spread050
     calls = []
-    _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls))  # the outer runs primary
+    assert _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"  # the outer runs primary
     assert calls == []
     _no_outer_writes(out)
 
@@ -309,7 +312,7 @@ def test_a_self_consistent_inner_summary_of_another_stage_model_or_sources_refus
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
     _rewrite_inner(out, **changes)
     calls = []
-    _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls))
+    assert _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert calls == []
     _no_outer_writes(out)
 
@@ -320,7 +323,7 @@ def test_a_self_consistent_inner_summary_with_one_source_sha_changed_refuses_inn
     sources = receipts.load_receipt(path)["sources"]
     _rewrite_inner(out, sources={**sources, "size_mw_prepare.py": "0" * 64})
     calls = []
-    _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls))
+    assert _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert calls == []
 
 
@@ -329,7 +332,7 @@ def test_a_tampered_population_wins_over_a_missing_inner_summary(tmp_path, monke
     _prepare(src, out, receipt)
     (out / "population.parquet").write_bytes(b"not the population")
     calls = []
-    _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, calls=calls))
+    assert _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert calls == []
 
 
