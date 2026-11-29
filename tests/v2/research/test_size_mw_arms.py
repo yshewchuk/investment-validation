@@ -1,0 +1,220 @@
+"""EXP-191 S2 arms, through the stage runs: the arm binding and its refusals, the common population and its coverage, and the M3
+inner and outer stages with their reference, population and freeze checks. The synthetic world of the inner and outer tests.
+
+Expected values are hand-written here; nothing calls the code under test to make an oracle."""
+import pandas as pd
+
+from experiments import size_mw_inner as inner, size_mw_prepare as prepare, size_pnl_driver as base, size_pnl_receipts as receipts
+from tests.v2.research import test_size_mw_prepare as mp
+from tests.v2.research import test_size_width_f_run as f_run
+from tests.v2.research.test_size_mw_inner import _inner, _prepare, _refused, _world  # noqa: F401
+from tests.v2.research.test_size_mw_outer import _inner_done, _no_outer_writes, _outer, pools  # noqa: F401
+from tests.v2.research.test_size_mw_prepare import isolated  # noqa: F401
+from tests.v2.research.test_size_width_f_run import m0, stubbed  # noqa: F401
+
+
+def _per_arm(m0_=0, m3=0, elog=0, nlog=0):
+    return {"M0": m0_, "M3": m3, "E-log": elog, "N-log": nlog}
+
+
+def _one_m3_event_short(monkeypatch):
+    """The stubbed simulate skips the first event carrying M3's 5.5: M3 simulates one event fewer than M0 does."""
+    real = f_run._sim
+
+    def sim(chunk, events, pool, **kw):
+        sims = real(chunk, events, pool, **kw)
+        skipped = [str(e) for e, p in zip(events["event_id"], events["pred_move"]) if p == 5.5][:1]
+        return {**sims, **{e: None for e in skipped}}
+    monkeypatch.setattr(f_run, "_sim", sim)
+
+
+# ---- the common population and the coverage, by hand -----------------------------------
+
+def test_the_population_is_the_intersection_of_every_arms_own_coverage(tmp_path, monkeypatch, capsys, m0):
+    full = m0.copy()  # the M0 table as the fixture holds it; the other arms are built from this copy
+    m0.drop("E2", inplace=True)  # M0 loses E2 (2024), which the other arms keep
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: full.drop("E1").assign(pred_move=5.5))  # M3 lacks E1 (2024)
+    monkeypatch.setitem(mp.OTHERS, "E-log", lambda t: full.drop("E3").assign(pred_move=6.5))  # E-log lacks E3 (2025); E4 stays
+    monkeypatch.setitem(mp.OTHERS, "N-log", lambda t: full.assign(pred_move=7.0))
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    summary = prepare.run(src, out, prereg=lambda: receipt)
+    coverage = {"2023": {"admitted": 0, "common": 0, "own": _per_arm(), "lost_only": _per_arm()},
+                "2024": {"admitted": 2, "common": 0, "own": _per_arm(1, 1, 2, 2), "lost_only": _per_arm(m0_=1, m3=1)},  # E2 is lost_only M0
+                "2025": {"admitted": 2, "common": 1, "own": _per_arm(2, 2, 1, 2), "lost_only": _per_arm(elog=1)}}  # E3 is lost_only E-log
+    assert summary == {"stage": "prepare", "events": 1, "coverage": coverage}
+    frame = pd.read_parquet(out / "population.parquet")
+    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_M3", "f_E-log", "f_N-log", "pred_crush"]
+    assert frame["event_id"].tolist() == ["E4"]
+    assert frame[["f_M0", "f_M3", "f_E-log", "f_N-log", "pred_crush"]].to_numpy().tolist() == [[6.0, 5.5, 6.5, 7.0, -12.0]]
+    assert "[size_mw] coverage 2025 admitted=2 common=1 excluded=1 own={'M0': 2, 'M3': 2, 'E-log': 1, 'N-log': 2} lost_only={'M0': 0, 'M3': 0, 'E-log': 1, 'N-log': 0}" in capsys.readouterr().err
+    body = receipts.load_receipt(out / "receipts" / "population.json")
+    assert body["coverage"] == coverage
+    assert body["arms"]["M3"] == {"model_id": "id-M3", "run_as": "M3", "names": ["M3"], "binding": {"model": "M3"}}
+    assert body["arms"]["M0"]["run_as"] == "M0" and body["arms"]["M0"]["names"] == ["M0"]
+
+
+# ---- arms sharing a model id -------------------------------------------------------------
+
+def test_arms_sharing_a_model_id_run_once_under_the_first_name(tmp_path, monkeypatch, m0, stubbed):  # noqa: ARG001
+    real = base._prepare
+
+    def shared(src, stage, ids=None):  # N-log's role moves onto E-log's model: one model id, two names
+        roster, bound, production = real(src, stage, ids)
+        models = [{**m, "roles": [*m["roles"], "N-log"]} if m["model_id"] == "id-E-log" else m for m in roster["models"] if m["model_id"] != "id-N-log"]
+        return {**roster, "models": models}, bound, production
+    monkeypatch.setattr(base, "_prepare", shared)
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    arms = receipts.load_receipt(out / "receipts" / "population.json")["arms"]
+    expected = {"model_id": "id-E-log", "run_as": "E-log", "names": ["E-log", "N-log"], "binding": {"model": "E-log"}}
+    assert arms["E-log"] == expected and arms["N-log"] == expected
+    _inner(src, out, frames, pins, receipt)  # M0's reference first
+    summary = _inner(src, out, frames, pins, receipt, model="N-log")  # the alias runs as E-log
+    assert summary == {"stage": "inner", "model": "E-log", "months": 1, "output_months": 1}
+    assert not (out / "models" / "N-log").exists()
+    body = receipts.load_receipt(out / "models" / "E-log" / "receipts" / "inner_summary.json")
+    assert body["model"] == "E-log" and body["model_id"] == "id-E-log" and body["arms"] == ["E-log", "N-log"]
+
+
+# ---- the arm binding's refusals: each writes nothing ---------------------------------------
+
+def test_model_unresolved_refuses_with_the_real_resolver_and_writes_nothing(tmp_path, monkeypatch, m0):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    monkeypatch.setattr(base, "_prepare", mp.REAL_PREPARE)  # the default selection resolves M0 only
+    exc = _refused("model_unresolved", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    assert "M3 is not in the resolved roster" in str(exc)
+    assert not out.exists()
+
+
+def test_an_unresolved_arm_wins_over_a_missing_input_of_an_earlier_arm(tmp_path, monkeypatch, m0):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    real = base._prepare
+
+    def short(src_, stage, ids=None):  # M3's inputs are missing, and N-log has no role
+        roster, bound, production = real(src_, stage, ids)
+        tables = {**bound["tables"], "id-M3": {"status": "excluded", "reason": "missing"}}
+        return {**roster, "models": [m for m in roster["models"] if m["model_id"] != "id-N-log"]}, {**bound, "tables": tables}, production
+    monkeypatch.setattr(base, "_prepare", short)
+    _refused("model_unresolved", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    assert not out.exists()
+
+
+def test_an_excluded_arm_refuses_model_inputs_missing_and_names_the_arm(tmp_path, monkeypatch, m0):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    real = base._prepare
+
+    def excluded(src_, stage, ids=None):
+        roster, bound, production = real(src_, stage, ids)
+        return roster, {**bound, "tables": {**bound["tables"], "id-E-log": {"status": "excluded", "reason": "partial"}}}, production
+    monkeypatch.setattr(base, "_prepare", excluded)
+    exc = _refused("model_inputs_missing", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    assert "E-log" in str(exc) and "partial" in str(exc)
+    assert not out.exists()
+
+
+def test_an_arm_without_a_2025_forecast_refuses_model_inputs_missing(tmp_path, monkeypatch, m0):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    monkeypatch.setitem(mp.OTHERS, "N-log", lambda t: t.loc[["E1", "E2"]])  # N-log has 2024 rows only
+    exc = _refused("model_inputs_missing", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    assert "N-log" in str(exc) and "2025" in str(exc)
+    assert not out.exists()
+
+
+# ---- the M3 inner stage ------------------------------------------------------------------
+
+def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=5.5))
+    _prepare(src, out, receipt)
+    _inner(src, out, frames, pins, receipt)  # M0 first: the reference M3 is checked against
+    pooled, seen = [], []
+    real_pool = inner.pool_inputs
+
+    def recorded_pool(table, labels, plan, period):
+        seen.append(table.copy())
+        return real_pool(table, labels, plan, period)
+    monkeypatch.setattr(inner, "pool_inputs", recorded_pool)
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: pooled.append(rows.copy()))
+    summary = _inner(src, out, frames, pins, receipt, model="M3")
+    assert summary == {"stage": "inner", "model": "M3", "months": 1, "output_months": 1}
+    assert len(seen) == 1 and set(seen[0].index.astype(str)) == {"E1", "E2", "E3", "E4"} and (seen[0]["pred_move"] == 5.5).all()
+    assert len(pooled) == 1 and pooled[0].empty  # no M3 row is dated before the 2024-02 cutoff
+    mdir = out / "models" / "M3"
+    scored = pd.read_parquet(mdir / "scored" / "2024-02.parquet")
+    assert "f_M3" in scored.columns and "f_M0" not in scored.columns
+    assert (scored["f_M3"] == 5.5).all() and set(scored["event_id"]) <= {"E1", "E2"}
+    body = receipts.load_receipt(mdir / "receipts" / "inner_summary.json")
+    assert body["model"] == "M3" and body["model_id"] == "id-M3" and body["arms"] == ["M3"]
+    assert receipts.load_receipt(mdir / "receipts" / "inputs_inner.json")["model"] == "M3"
+
+
+# ---- reference_missing: an arm before M0's stage writes nothing ----------------------------
+
+def test_an_arm_before_m0s_inner_refuses_reference_missing_and_writes_nothing(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    calls = []
+    _refused("reference_missing", lambda: _inner(src, out, frames, pins, receipt, model="M3", calls=calls))
+    assert not (out / "models" / "M3").exists() and calls == []
+
+
+def test_an_arm_before_m0s_outer_refuses_reference_missing_and_writes_nothing(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)  # every arm's inner is committed; M0's outer is not
+    m3 = out / "models" / "M3"  # M3's inner stage is committed, so the directory already exists
+    files_before = {p for p in m3.rglob("*") if p.is_file()}
+    calls = []
+    _refused("reference_missing", lambda: _outer(src, out, frames, pins, receipt, model="M3", calls=calls))
+    assert not (m3 / "months").exists()
+    assert not (m3 / "receipts" / "inputs_outer.json").exists()
+    assert not (m3 / "receipts" / "outer_summary.json").exists()
+    assert {p for p in m3.rglob("*") if p.is_file()} == files_before
+    assert calls == []
+
+
+# ---- inner_incomplete, then each arm's outer stage ---------------------------------------
+
+def test_an_outer_stage_needs_every_arms_inner_and_then_each_arm_runs(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    for arm in ("M0", "M3", "E-log"): _inner(src, out, frames, pins, receipt, model=arm)  # N-log's inner is missing
+    calls = []
+    _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, model="M0", calls=calls))
+    assert calls == []
+    _no_outer_writes(out)
+    _inner(src, out, frames, pins, receipt, model="N-log")
+    assert _outer(src, out, frames, pins, receipt, model="M0") == {"stage": "outer", "model": "M0", "months": 1, "output_months": 1}
+    assert _outer(src, out, frames, pins, receipt, model="M3") == {"stage": "outer", "model": "M3", "months": 1, "output_months": 1}
+    assert receipts.load_receipt(out / "models" / "M3" / "receipts" / "outer_summary.json")["model_id"] == "id-M3"
+
+
+# ---- population_mismatch: an arm simulating other events than M0 -------------------------
+
+def test_an_inner_arm_that_simulates_other_events_refuses_population_mismatch(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=5.5))
+    _prepare(src, out, receipt)
+    _inner(src, out, frames, pins, receipt)
+    _one_m3_event_short(monkeypatch)
+    _refused("population_mismatch", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    assert not (out / "models" / "M3" / "receipts" / "inner_summary.json").exists()
+
+
+def test_an_outer_arm_that_simulates_other_events_refuses_population_mismatch(tmp_path, monkeypatch, m0, stubbed):
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=5.5))
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
+    _outer(src, out, frames, pins, receipt, model="M0")
+    _one_m3_event_short(monkeypatch)
+    _refused("population_mismatch", lambda: _outer(src, out, frames, pins, receipt, model="M3"))
+    assert not (out / "models" / "M3" / "receipts" / "outer_summary.json").exists()
+
+
+# ---- population_changed: an arm's table moved after prepare ------------------------------
+
+def test_an_arm_table_that_moved_after_prepare_refuses_population_changed(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=5.5))
+    _prepare(src, out, receipt)
+    _inner(src, out, frames, pins, receipt)
+    monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=6.5))  # M3's forecasts change after prepare
+    _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    assert not (out / "models" / "M3").exists()

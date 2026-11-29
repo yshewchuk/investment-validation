@@ -1,0 +1,44 @@
+"""EXP-191 S2 model arms: the four stored arms (M0, M3, E-log, N-log), each bound to its roster model. Manual-only: consumed by size_mw_prepare/inner/outer/run.py."""
+import re
+
+import pandas as pd
+
+from engine.v2.ops.errors import fail
+from experiments import size_pnl_driver as base
+
+ARMS = ("M0", "M3", "E-log", "N-log")  # the EXP-188 roster roles; BC and Q_raw come in later slices
+_CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
+
+def outer_window(receipt):
+    """The outer year from the spec's periods (the last item, four digits) when (Y-01-01, (Y+1)-01-01) is the shared loader's OUTER; else windows_invalid."""
+    periods = receipt.get("periods")
+    year = periods[-1] if isinstance(periods, list) and periods and isinstance(periods[-1], str) else ""
+    if not (re.fullmatch(r"[0-9]{4}", year) and (f"{year}-01-01", f"{int(year) + 1}-01-01") == tuple(base.OUTER)):
+        raise fail("INVALID_EXPERIMENT_SPEC", "the spec's periods must end with the outer year, whose window must be the shared loader's", details={"reason": "windows_invalid"})
+    return year
+
+def _model_id(roster, arm):
+    mid = next((m["model_id"] for m in roster["models"] if arm in m["roles"]), None)
+    if mid is None: raise fail(_CONFLICT, f"{arm} is not in the resolved roster", details={"reason": "model_unresolved"})
+    return mid
+
+def bind(src, year):
+    """Each arm's model, run name, binding and outer table. Every arm resolves before any inputs are checked; an arm whose inputs are not ready, or (not M0) has no ``year`` forecast, refuses model_inputs_missing."""
+    roster, bound, _ = base._prepare(src, "outer", None)
+    ids = {arm: _model_id(roster, arm) for arm in ARMS}
+    for arm in ARMS:
+        entry = bound["tables"].get(ids[arm])
+        if entry is None or entry["status"] != "ready": raise fail(_CONFLICT, f"{arm} model inputs are not ready: {'missing' if entry is None else entry.get('reason', entry['status'])}", details={"reason": "model_inputs_missing"})
+        dates = pd.to_datetime(entry["table"]["event_date"])
+        if arm != "M0" and not ((dates >= pd.Timestamp(f"{year}-01-01")) & (dates < pd.Timestamp(f"{year + 1}-01-01"))).any(): raise fail(_CONFLICT, f"{arm} has no {year} forecast", details={"reason": "model_inputs_missing"})
+    group = {arm: [a for a in ARMS if ids[a] == ids[arm]] for arm in ARMS}
+    return {arm: {"model_id": ids[arm], "run_as": group[arm][0], "names": group[arm], "binding": bound["tables"][ids[arm]]["binding"], "table": bound["tables"][ids[arm]]["table"]} for arm in ARMS}
+
+def stage_table(src, stage, pop, arm, m0_table):
+    """The arm's table in ``stage`` (M0's is ``m0_table``); population_changed when the arm's model or inputs differ from the prepared population's."""
+    if arm == "M0": return m0_table
+    roster, bound, _ = base._prepare(src, stage, None)
+    mid = _model_id(roster, arm)
+    entry = bound["tables"].get(mid)
+    if mid != pop["arms"][arm]["model_id"] or entry is None or entry["status"] != "ready": raise base.Refusal(_CONFLICT, f"{arm} inputs differ from the prepared population's", {"reason": "population_changed"})
+    return entry["table"]
