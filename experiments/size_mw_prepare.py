@@ -40,7 +40,7 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
     print(f"[size_mw] stage=prepare loaded rows={len(loaded['table'])} elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
     plan = set(src.plan_frame["event_id"].astype(str))
     own = {"M0": set(loaded["table"].index.astype(str)) & plan}  # the loaded M0 table is already cut by the facts and label rules
-    missing, labelled = base._facts_missing(loaded["facts_all"]), set(loaded["labels"].index.astype(str))
+    missing, labelled = base._facts_missing(loaded["facts_all"]), set(loaded["labels"].index.astype(str))  # labelled covers every admitted pre-outer event, not only M0's rows: driver._load reads labels with event_ids=None
     for arm in arms.ARMS[1:]:
         t = bound_arms[arm]["table"]
         ids = set(t.index.astype(str)) & plan

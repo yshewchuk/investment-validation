@@ -401,8 +401,11 @@ def test_an_arm_only_event_obeys_the_facts_and_label_rules_in_coverage(tmp_path,
     facts = f_run.FACTS.copy()
     facts.loc["E3", "pre_iv30"] = np.nan  # the arm-only 2025 event E3 has a NaN fact
     label_rows = f_run.LABELS
+    label_requested = set()
 
     def fetch(columns, ids):  # E1 has no label row, so the shared loader drops it from M0's table too: M0 does not keep it
+        if "abs_move" in columns:
+            label_requested.update(ids)
         return label_rows[label_rows["event_id"].isin(list(ids)) & (label_rows["event_id"] != "E1")].copy()
     src = dataclasses.replace(src, facts=lambda ids: facts.reindex(list(ids)), fetch=fetch)
     summary = prepare.run(src, out, prereg=lambda: receipt)
@@ -413,3 +416,4 @@ def test_an_arm_only_event_obeys_the_facts_and_label_rules_in_coverage(tmp_path,
     frame = pd.read_parquet(out / "population.parquet")
     assert frame["event_id"].tolist() == ["E4"]
     assert frame[["f_M0", "f_M3", "f_E-log", "f_N-log", "pred_crush"]].to_numpy().tolist() == [[6.0, 5.5, 6.0, 6.0, -12.0]]
+    assert "E2" in label_requested  # the arm-only labelled E2 (dropped from M0, kept by M3) is among the label reads
