@@ -79,8 +79,10 @@ def test_pre_selection_series_binds_no_year_and_reads_nothing():
 def test_pre_selection_b3_quantiles_are_all_not_testable_with_nan_quantiles():
     table, labels = tb3._world()
     plan = tbind._plan()
+    events = tb3._events(table)
     bound = b3mod.bind_series(plan, _raise, binding.bind_b3(plan, None, binding_mode=PRE), _raise)
-    out = b3mod.b3_quantiles(table, labels, tb3._events(table), bound)
+    out = b3mod.b3_quantiles(table, labels, events, bound)
+    assert len(out) > 0 and out.index.equals(events.index)
     assert (out["reason"] == "not_testable").all()
     assert out[QCOLS].isna().all().all()
     assert (out["n_rows"] == 0).all()
@@ -225,12 +227,14 @@ def test_pre_selection_full_run_publishes_b3_as_selection_absent_and_gates_nothi
     assert b3["years"] == SELECTION_ABSENT_YEARS
     assert pre["reported"]["B3"]["status"] == "not_testable"
     assert pre["reported"]["B3"]["not_testable_reasons"][0] == "selection_absent"
+    assert len(pre["crps_rows"]) > 0
     assert all(row["B3"] is None for row in pre["crps_rows"])
+    pre_ids = sorted(row["event_id"] for row in pre["crps_rows"])
+    assert pre_ids == sorted(row["event_id"] for row in selected["crps_rows"])
     b3_flags = [row for row in pre["headline_flags"] if row["baseline"] == "B3"]
     assert len(b3_flags) == 2 and all(row["n"] == 0 and row["lost"] is None for row in b3_flags)
     assert pre["status"] == selected["status"] and pre["reasons"] == selected["reasons"]
     assert pre["arm_verdicts"] == selected["arm_verdicts"]
-    assert stage_a.NOT_SCORED["reported"] == {}
     assert "selection_absent" not in json.dumps(selected, sort_keys=True)
 
 
@@ -248,3 +252,17 @@ def test_selected_bound_b3_binding_refuses_a_pre_selection_spec_before_any_fit(m
                             bound_b3_binding=base.B3_BINDING)
     assert base._refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "stage_a_b3_changed")
     assert reads == [] and not out.exists()
+
+
+def test_unknown_selection_binding_refuses_run_stage_a_before_any_read_or_fetch(monkeypatch, tmp_path):
+    world_, guard, out = base._world(), base._guard(tmp_path, declare="sometimes"), tmp_path / "out"
+    reads = base._spy(monkeypatch, world_)
+    fetch_calls = []
+    fetch = base._fake_fetch(world_, out, fetch_calls)
+    with pytest.raises(OpsError) as exc:
+        stage_a.run_stage_a(world_["sealed"], base.YEARS, world_["admitted"], fetch, out,
+                            production_hash=base.TABLE_HASH, table_hash=base.TABLE_HASH, b3_read=_raise,
+                            b3_admit=_raise, spec_path=guard["spec_path"], ledger_path=guard["ledger_path"],
+                            run_log_path=guard["run_log_path"], experiments_dir=guard["experiments_dir"])
+    assert base._refusal(exc) == ("INVALID_EXPERIMENT_SPEC", "selection_binding_invalid")
+    assert reads == [] and fetch_calls == [] and not out.exists()

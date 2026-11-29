@@ -2,8 +2,9 @@
 [--spec-path SPEC]`. Writes run_inputs.json (size_quantile_run_inputs.v2, which also binds the panel and snapshot ids)
 before any fit, then fits/ and stage_a_report.json; a smoke writes fits/ and smoke_record.json (size_quantile_smoke.v1:
 timing, no verdict, score or ledger row). Years run from Y0 through the last sealed year; until W7 the full run refuses
-unless that year is 2025. A spec declaring `selection_binding: pre_selection` runs on an unrun search: B3 is
-not_testable (selection_absent) and the selection record is never read. Manual-only."""
+unless that year is 2025. A spec declaring `selection_binding: pre_selection` runs on a sealed, unrun search and
+refuses seal_unavailable unless the driver seal is recorded: B3 is not_testable (selection_absent) and the selection
+record is never read. Manual-only."""
 import argparse
 import functools
 import hashlib
