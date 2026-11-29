@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from engine.v2.foundation import content_hash
 from experiments import size_mw_inner as inner, size_mw_outer as outer, size_pnl_driver as base, size_pnl_readers as readers, size_pnl_receipts as receipts
 from experiments import size_width_f_select as sel
 from tests.v2.research import test_size_width_f_quotes as qt
@@ -87,6 +88,20 @@ def test_the_happy_run_freezes_scores_and_labels_the_2025_month_and_binds_its_su
     labelled = pd.read_parquet(mdir / "labels" / "2025-02.parquet")
     assert set(labelled["event_id"]) == {"E3", "E4"} and (labelled["abs_move"] == 4.0).all() and (labelled["crush"] == -10.0).all()
     assert (labelled["available_as_of_date"] == "2025-02-07").all()
+    assert month["pool_rows"] == 2 and month["pool_ids"] == content_hash(["E1", "E2"]) and month["simulated_ids"] == content_hash(["E3", "E4"])
+    inner_summary = receipts.load_receipt(mdir / "receipts" / "inner_summary.json")
+    assert body["stage"] == "outer" and body["model"] == "M0" and body["inputs_hash"] == inner_summary["inputs_hash"]
+    assert body["fill_model"]["fill_model_id"] == "A"
+    assert body["population_sha256"] == _sha(out / "population.parquet")
+    assert body["population_receipt"] == receipts.load_receipt(out / "receipts" / "population.json")["content_hash"]
+    assert body["outer_labels"] == content_hash([["E3", 4.0, -10.0, "2025-02-07"], ["E4", 4.0, -10.0, "2025-02-07"]])
+    inputs_outer = receipts.load_receipt(mdir / "receipts" / "inputs_outer.json")
+    assert inputs_outer["model"] == "M0" and inputs_outer["inner_summary"] == inner_summary["content_hash"] and inputs_outer["inputs_hash"] == body["inputs_hash"]
+    frozen_taken = pd.read_parquet(mdir / "months" / "2025-02.parquet")
+    frozen_taken = frozen_taken[frozen_taken["status"] == "taken"]
+    scored_taken = scored[scored["status"] == "taken"]
+    assert set(zip(frozen_taken["event_id"].astype(str), frozen_taken["structure"])) == set(zip(scored_taken["event_id"].astype(str), scored_taken["structure"]))
+    assert (frozen_taken["arm_or_rule"] == "1.0").all()
     before = (mdir / "receipts" / "outer_summary.json").read_bytes()
     _outer(src, out, frames, pins, receipt)  # an equal rerun succeeds and replays the same bytes
     assert (mdir / "receipts" / "outer_summary.json").read_bytes() == before
@@ -266,6 +281,24 @@ def test_a_2025_forecast_changed_after_inner_refuses_population_changed(tmp_path
     m0.loc["E3", column] = value  # the 2025 forecast moves after prepare and inner: the inner cut would not see it
     calls = []
     assert _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert calls == []
+    _no_outer_writes(out)
+
+
+def test_no_fill_model_selected_refuses_fill_model_missing_before_any_quote_is_read(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
+    monkeypatch.setattr(outer.select, "open_run", lambda *args, **kwargs: None)  # the spec selects no fill model
+    calls = []
+    assert _refused("fill_model_missing", lambda: _outer(src, out, frames, pins, receipt, calls=calls)).code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert calls == []
+    _no_outer_writes(out)
+
+
+def test_a_spec_hash_changed_after_inner_refuses_population_changed_on_the_inputs(tmp_path, monkeypatch, m0, stubbed):
+    frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)  # the loader's inputs hash binds spec_hash; the population does not
+    calls = []
+    exc = _refused("population_changed", lambda: _outer(src, out, frames, pins, {**receipt, "spec_hash": "OTHER"}, calls=calls))
+    assert exc.code == "EXPERIMENT_IDENTITY_CONFLICT" and "M0 inputs differ" in str(exc)
     assert calls == []
     _no_outer_writes(out)
 
