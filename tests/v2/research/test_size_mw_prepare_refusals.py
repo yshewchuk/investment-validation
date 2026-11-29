@@ -121,7 +121,7 @@ def test_coverage_counts_admitted_and_common_separately_in_2025(tmp_path, monkey
     _set_table(monkeypatch, _table())  # the plan lacks E4 (2025), which is admitted but not common
     src = sources(plan_frame=PLAN_FRAME[PLAN_FRAME["event_id"] != "E4"])
     summary = prepare.run(src, tmp_path / "out", prereg=lambda: RECEIPT)
-    assert summary["coverage"]["2025"] == {"admitted": 2, "common": 1}
+    assert summary["coverage"]["2025"] == {"admitted": 2, "common": 1, "own": {"M0": 1, "M3": 1, "E-log": 1, "N-log": 1}, "lost_only": {"M0": 0, "M3": 0, "E-log": 0, "N-log": 0}}
     assert "[size_mw] coverage 2025 admitted=2 common=1 excluded=1" in capsys.readouterr().err
 
 
@@ -135,7 +135,7 @@ def test_the_receipt_sources_hold_the_listed_files_with_their_hashes(tmp_path, m
     assert listed <= set(body["sources"])
     for name, digest in body["sources"].items():
         assert digest == _sha(EXP / name)
-    assert set(body) == {"stage", "inputs", "fill_model", "coverage", "events", "population_sha256", "sources", "content_hash"}
+    assert set(body) == {"stage", "inputs", "fill_model", "coverage", "events", "population_sha256", "sources", "arms", "content_hash"}
 
 
 # ---- run.py refusals of the parser and the inputs --------------------------------------

@@ -1,5 +1,6 @@
 """EXP-188 S9c: run.py --stage report hands the plan frame and the sources' admitted events to size_pnl_assemble.assemble.
 The happy path stubs the assembler; the malformed-plan cases run the real assemble, where check_plan refuses first."""
+import copy
 import json
 import sys
 import types
@@ -7,7 +8,7 @@ import types
 import pandas as pd
 import pytest
 
-from experiments import experiment_windows, size_pnl_assemble
+from experiments import experiment_windows, size_pnl_assemble, size_pnl_driver
 from tests.v2.research.test_size_pnl_driver import (  # noqa: F401  (bounded and registered_spec are autouse fixtures)
     OK, PLAN_FRAME, _install_sources, _run_main, bounded, registered_spec, sources)
 from tests.v2.research.test_size_pnl_driver_outer import _argv_for
@@ -211,3 +212,24 @@ def test_run_py_refuses_a_spec_that_differs_from_the_preregistered_one_before_th
     printed = json.loads(capsys.readouterr().out)
     assert printed["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and printed["reason"] == "spec_not_preregistered"
     assert calls == [] and not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("stage", ["inner", "outer"])
+@pytest.mark.parametrize("spec", [{"windows": experiment_windows.REGISTERED.block(), "selection_binding": "pre_selection"},
+                                  {"windows": experiment_windows.REGISTERED.block()}],
+                         ids=["pre-selection-binding", "windows-only"])
+def test_run_py_hands_the_hash_checked_spec_to_the_sources_factory(tmp_path, monkeypatch, capsys, stage, spec):
+    run_py = _run_main()
+    monkeypatch.setattr(run_py.size_pnl_prereg, "require_preregistration", OK)
+    monkeypatch.setattr(run_py.size_pnl_prereg, "load_spec", lambda spec_path=None: (spec, "SPEC"))
+    monkeypatch.setenv("BOUNDED_RUN_NESTED", "1")
+    calls = []
+    _recording_factory(monkeypatch, calls)
+    runs = []
+    monkeypatch.setattr(size_pnl_driver, "run", lambda *a, **k: runs.append((a, k)) or {"stage": stage})  # nothing is computed
+    expected_spec = copy.deepcopy(spec)
+    assert run_py.main(_argv_for(tmp_path, stage)) == 0
+    assert len(calls) == 1
+    assert calls[0].experiment_spec == expected_spec
+    assert len(runs) == 1 and runs[0][0][1] == stage
+    assert json.loads(capsys.readouterr().out) == {"stage": stage}

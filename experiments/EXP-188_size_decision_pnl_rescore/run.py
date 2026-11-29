@@ -70,6 +70,7 @@ def main(argv: list[str] | None = None) -> int:
                 spec, digest = size_pnl_prereg.load_spec()
                 if digest != receipt["spec_hash"]: raise Refusal(_CONFLICT, "the spec differs from the preregistered one", {"reason": "spec_not_preregistered"})
                 experiment_windows.parse_windows(spec)
+                args.experiment_spec = spec  # the hash-checked spec: the sources factory reads its declared selection binding
             if os.environ.get("BOUNDED_RUN_NESTED") != "1":  # refuse before reading inputs or importing --sources
                 raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
             args.expected_identities = _read_json(args.expected)

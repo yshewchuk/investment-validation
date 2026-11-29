@@ -219,11 +219,11 @@ def _guard(case, *, settled=True, min_donors=30):
     spec["amendments"] = []
     if settled:
         spec["preregistered_at"] = STAMP
-    spec_path = case / "spec.yaml"
+    (case / "exps" / "EXP-190_x").mkdir(parents=True)
+    spec_path = case / "exps" / "EXP-190_x" / "spec.yaml"
     spec_path.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
     ledger_path = case / "LEDGER.csv"
     lib.ledger_append([_planned_row(prereg.load_spec(spec_path)[1])], path=ledger_path)
-    (case / "exps" / "EXP-190_x").mkdir(parents=True)
     return {"spec_path": spec_path, "ledger_path": ledger_path, "run_log_path": case / "results" / "run_log.jsonl",
             "experiments_dir": case / "exps"}
 

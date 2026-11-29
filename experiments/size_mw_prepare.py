@@ -1,4 +1,4 @@
-"""EXP-191 S1a prepare stage: the M0 population (2023-2025 events), then its receipt as the stage commit."""
+"""EXP-191 S1a prepare stage: the population (2023-2025 events, the common event set of the stored arms: M0, M3, E-log, N-log), then its receipt as the stage commit."""
 import os
 import sys
 import time
@@ -8,7 +8,7 @@ import pandas as pd
 
 from engine.v2.foundation import ensure_directory
 from engine.v2.ops.errors import fail
-from experiments import size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base
+from experiments import size_mw_arms as arms, size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base
 from experiments import size_width_a_fills, size_width_driver as driver
 from experiments import size_width_f_report_inputs as report_inputs
 
@@ -26,8 +26,8 @@ def source_hashes() -> dict:
 
 
 def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
-    """Load the outer-stage M0 inputs, publish the population, then receipt it; returns a JSON-safe summary."""
-    receipt = prereg()
+    """Load the outer-stage M0 inputs, publish the population (the common event set of the stored arms: M0, M3, E-log, N-log), then receipt it; returns a JSON-safe summary."""
+    receipt = prereg(); year = arms.outer_window(receipt)
     if os.environ.get("BOUNDED_RUN_NESTED") != "1": raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     base.check_sources(src)
     probe = Path(out_dir) / "receipts"  # refuse a bad --out-dir before loading; creates nothing (a symlink to a directory is fine)
@@ -35,22 +35,43 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
     if not probe.is_dir(): raise fail("INVALID_EXPERIMENT_SPEC", "--out-dir must be a directory or a new path under one", details={"reason": "out_dir_invalid"})
     started = time.monotonic()
     print(f"[size_mw] stage=prepare start rss={base._rss_mb():.0f}MB", file=sys.stderr)
+    bound_arms = arms.bind(src, int(year))
     loaded = driver._load(src, "outer", None, receipt)
     print(f"[size_mw] stage=prepare loaded rows={len(loaded['table'])} elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
-    table = loaded["table"].loc[lambda t: t.index.astype(str).isin(set(src.plan_frame["event_id"].astype(str)))]
+    plan = set(src.plan_frame["event_id"].astype(str))
+    own = {"M0": set(loaded["table"].index.astype(str)) & plan}  # the loaded M0 table is already cut by the facts and label rules
+    missing, labelled = base._facts_missing(loaded["facts_all"]), set(loaded["labels"].index.astype(str))  # labelled covers every admitted pre-outer event, not only M0's rows: driver._load reads labels with event_ids=None
+    for arm in arms.ARMS[1:]:
+        t = bound_arms[arm]["table"]
+        ids = set(t.index.astype(str)) & plan
+        extra = ids - set(loaded["facts_all"].index.astype(str))
+        miss = missing | (base._facts_missing(base._load_facts(src, extra)) if extra else set())
+        pre = {str(e) for e, d in zip(t.index, pd.to_datetime(t["event_date"])) if d < pd.Timestamp(base.OUTER[0])}
+        own[arm] = ids - miss - (pre - labelled)
+    common = set.intersection(*own.values())  # E is within own["M0"], the loaded M0 rows: the rows driver._load fetches facts for
+    table = loaded["table"][loaded["table"].index.astype(str).isin(common)]
     if not (pd.to_datetime(table["event_date"]) >= pd.Timestamp(base.OUTER[0])).any(): raise fail("EXPERIMENT_IDENTITY_CONFLICT", "the planned population is empty or has no 2025 event", details={"reason": "empty_population" if table.empty else "outer_predictions_unbound"})
-    population = pd.DataFrame({"event_id": table.index.astype(str), "event_date": pd.to_datetime(table["event_date"]).to_numpy(),
-                               "f_M0": table["pred_move"].to_numpy(dtype=float), "pred_crush": table["pred_crush"].to_numpy(dtype=float)})
+    eids = table.index.astype(str)
+    population = pd.DataFrame({"event_id": eids, "event_date": pd.to_datetime(table["event_date"]).to_numpy(), "f_M0": table["pred_move"].to_numpy(dtype=float),
+                               **{f"f_{a}": bound_arms[a]["table"]["pred_move"].set_axis(bound_arms[a]["table"].index.astype(str)).reindex(eids).to_numpy(dtype=float) for a in arms.ARMS[1:]}, "pred_crush": table["pred_crush"].to_numpy(dtype=float)})
     population = population.sort_values("event_id", kind="mergesort", ignore_index=True)
     out = Path(out_dir)
     ensure_directory(out / "receipts")
     digest = report_inputs._publish(out, "population", population)
-    admitted, common = pd.to_datetime(src.admitted["events"]["event_date"]).dt.year, pd.to_datetime(population["event_date"]).dt.year
-    coverage = {str(y): {"admitted": int((admitted == y).sum()), "common": int((common == y).sum())} for y in (2023, 2024, 2025)}
-    for year, row in coverage.items():
-        print(f"[size_mw] coverage {year} admitted={row['admitted']} common={row['common']} excluded={row['admitted'] - row['common']}", file=sys.stderr)
+    admitted = pd.to_datetime(src.admitted["events"]["event_date"]).dt.year
+    years, year_of = sorted({int(p[:4]) for p in receipt["periods"]}), {str(e): pd.Timestamp(d).year for e, d in zip(src.plan_frame["event_id"], src.plan_frame["event_date"])}
+    coverage = {}
+    for y in years:
+        own_y = {a: {e for e in own[a] if year_of[e] == y} for a in own}
+        lost = {}
+        for a in arms.ARMS:
+            others = [own_y[b] for b in arms.ARMS if bound_arms[b]["model_id"] != bound_arms[a]["model_id"]]
+            lost[a] = len(set.intersection(*others) - own_y[a]) if others else 0
+        coverage[str(y)] = row = {"admitted": int((admitted == y).sum()), "common": sum(year_of[e] == y for e in common), "own": {a: len(own_y[a]) for a in own}, "lost_only": lost}
+        print(f"[size_mw] coverage {y} admitted={row['admitted']} common={row['common']} excluded={row['admitted'] - row['common']} own={row['own']} lost_only={row['lost_only']}", file=sys.stderr)
     body = {"stage": "prepare", "inputs": loaded["inputs"], "fill_model": receipt["fill_model"], "coverage": coverage,
-            "events": len(population), "population_sha256": digest, "sources": source_hashes()}
+            "events": len(population), "population_sha256": digest, "sources": source_hashes(),
+            "arms": {a: {k: bound_arms[a][k] for k in ("model_id", "run_as", "names", "bindings")} for a in arms.ARMS}}
     base._receipt(out / "receipts" / "population.json", body, "population_changed")
     print(f"[size_mw] stage=prepare end elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
     return {"stage": "prepare", "events": len(population), "coverage": coverage}
