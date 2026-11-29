@@ -2,8 +2,9 @@
 --stage-a-dir DIR --out-dir DIR [--tickers N] [--f-pins PINS] [--no-ledger]`. K1 (once F6 is complete) binds the pass
 receipt and publishes stage_b_run_inputs.json; K2 rebuilds quantiles (stage_b_quantiles.json); K3 opens the model A
 fill inputs (sources_config and --f-pins, no quote) and publishes stage_b_fill_inputs.json; K3b runs the TWIN-P entry on
-those inputs (no artifact); then refuses stage_b_stage_not_built; no report yet. Shipped, runs passing the argument and
-pre-registration checks refuse stage_b_amendment_pending before Stage A I/O."""
+those inputs (no artifact); then refuses stage_b_stage_not_built; no report yet. After the argument and
+pre-registration checks and before Stage A I/O, require_f6_complete refuses stage_b_amendment_pending unless the spec's
+F6 amendment is complete and seals the A1b model A."""
 import argparse
 import os
 import sys
@@ -24,10 +25,30 @@ from experiments.size_quantile_stage_b_receipt import bind_pass_receipt
 
 CAP_BYTES = 8 * 2**30
 
+F6_ANSWERS = ("residual_pools", "exp189_version", "spread050", "fill_gate")
+
+
 def require_f6_complete(spec):
-    """Design section 11 says A0 fixes the F6 completion key; no merged spec fixes it yet (issue #3179 S7, #3183),
-    so no key is read or invented: fail closed. The slice after A0 fixes the key and replaces this body."""
-    raise _refuse("stage_b_amendment_pending", "the F6 Stage B amendment has not fixed its completion key")
+    """Design section 11 R1 and spec A1c: pending lifts only when exactly one amendments entry has f6_complete true
+    with all four answers, and (A0 question 4) its fill_gate says model A, as pinned by the one A1b entry, satisfies
+    'F recalibrated'. Spec only, no file read: K3 refuses an unbound constants file or fill table
+    under its own reason."""
+    try:
+        entries = [a for a in spec["amendments"] if isinstance(a, dict)]
+        (done,) = [a for a in entries if a.get("f6_complete") is True]
+        (model,) = [a["f6_fill"]["model"] for a in entries if a.get("id") == "A1b"]
+        answers = done["answers"]
+        gate = answers["fill_gate"]
+        sealed = (all(key in answers for key in F6_ANSWERS) and gate["answer"] == "yes"
+                  and gate["model_a_satisfies_gate"] is True and model["id"] == "A"
+                  and isinstance(model["constants_id"], str) and model["constants_id"] != ""
+                  and gate["constants_id"] == model["constants_id"])
+    except (KeyError, TypeError, ValueError, AttributeError):
+        sealed = False
+    if not sealed:
+        raise _refuse("stage_b_amendment_pending",
+                      "the spec lacks one complete F6 amendment whose fill gate seals the pinned model A")
+    decision("stage B run", f"F6 complete: model A satisfies the fill gate, constants_id={model['constants_id']}")
 
 def run(sources_config, stage_a_dir, out_dir, tickers=None, *, f_pins=None, cap_bytes=CAP_BYTES, **paths):
     try:

@@ -131,6 +131,26 @@ def _gate_open(monkeypatch):
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
 
 
+def _a1c(constants_id):
+    """A1c as design section 12 records it: the four answers, with the fill gate's constants_id."""
+    return {"id": "A1c", "f6_complete": True, "answers": {"residual_pools": "r", "exp189_version": "e",
+            "spread050": "s", "fill_gate": {"answer": "yes", "model_a_satisfies_gate": True,
+                                            "constants_id": constants_id}}}
+
+
+def _seal(spec):
+    """The A1b model A fill pin and one complete A1c entry whose gate names the same constants_id."""
+    spec["amendments"][0]["f6_fill"] = {"model": {"id": "A", "constants_id": "c" * 64}}
+    spec["amendments"].append(_a1c("c" * 64))
+
+
+def _seal_then(mutate):
+    def edit(spec):
+        _seal(spec)
+        mutate(spec)
+    return edit
+
+
 def _permission_denied(*args, **kwargs):
     raise PermissionError("secret-detail")
 
@@ -291,7 +311,7 @@ def test_a_failure_after_the_link_leaves_the_complete_file_and_replays_by_reason
 
 
 # --------------------------------------------------------------------------
-# the pending gate comes first and is never opened by the spec
+# the F6 gate comes before the receipt; only a complete, sealed F6 amendment opens it
 # --------------------------------------------------------------------------
 
 
@@ -317,10 +337,88 @@ def test_pending_comes_before_the_receipt(tmp_path):
     assert not out.exists()
 
 
-def test_committed_spec_with_a_synthetic_ledger_is_pending(tmp_path):
+def test_the_committed_spec_passes_the_real_f6_gate_and_stops_at_the_pass_receipt(tmp_path, capsys):
+    stage_dir = tmp_path / "stage_a"
+    stage_dir.mkdir()
     out = tmp_path / "out"
-    err = _refusal(lambda: run_module.run(CFG, tmp_path / "stage_a", out, 50, **_committed(tmp_path)))
+    err = _refusal(lambda: run_module.run(CFG, stage_dir, out, 50, **_committed(tmp_path)))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "stage_a_report_amendment1_d67c35665cbe.json" in str(err)
+    assert not out.exists()
+    assert "constants_id=22e1bc6823ee05ffd3b08130c39f9b48a9c22364e0e256d7482bb4ecb19d67fb" in capsys.readouterr().err
+
+
+def test_a_sealed_f6_amendment_opens_the_real_gate(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    fx = _build(tmp_path, spec_edit=_seal)
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    assert (out / "stage_b_run_inputs.json").is_file()
+
+
+def test_the_f6_gate_ignores_a_non_mapping_amendment_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    fx = _build(tmp_path, spec_edit=_seal_then(lambda s: s["amendments"].append("stray")))
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    assert (out / "stage_b_run_inputs.json").is_file()
+
+
+def _both_ids(value):
+    def mutate(spec):
+        spec["amendments"][0]["f6_fill"]["model"]["constants_id"] = value
+        spec["amendments"][1]["answers"]["fill_gate"]["constants_id"] = value
+    return mutate
+
+
+def _second_complete(spec):
+    spec["amendments"].append({**copy.deepcopy(spec["amendments"][1]), "id": "A1d"})
+
+
+@pytest.mark.parametrize("mutate", [
+    pytest.param(lambda s: s["amendments"][1].pop("f6_complete"), id="no_f6_complete_key"),
+    pytest.param(lambda s: s["amendments"][1].update(f6_complete=False), id="f6_complete_false"),
+    pytest.param(lambda s: s["amendments"][1].update(f6_complete="true"), id="f6_complete_string"),
+    pytest.param(lambda s: s["amendments"][1].update(f6_complete=1), id="f6_complete_int"),
+    pytest.param(_second_complete, id="two_complete_entries"),
+    pytest.param(lambda s: s["amendments"][1]["answers"].pop("residual_pools"), id="missing_residual_pools"),
+    pytest.param(lambda s: s["amendments"][1]["answers"].pop("exp189_version"), id="missing_exp189_version"),
+    pytest.param(lambda s: s["amendments"][1]["answers"].pop("spread050"), id="missing_spread050"),
+    pytest.param(lambda s: s["amendments"][1]["answers"].pop("fill_gate"), id="missing_fill_gate"),
+    pytest.param(lambda s: s["amendments"][1].update(
+        answers=["residual_pools", "exp189_version", "spread050", "fill_gate"]), id="answers_not_a_mapping"),
+    pytest.param(lambda s: s["amendments"][1]["answers"].update(fill_gate="yes"), id="fill_gate_not_a_mapping"),
+    pytest.param(lambda s: s["amendments"][1]["answers"]["fill_gate"].update(answer="no"), id="fill_gate_answer_no"),
+    pytest.param(lambda s: s["amendments"][1]["answers"]["fill_gate"].update(model_a_satisfies_gate=False),
+                 id="model_a_satisfies_gate_false"),
+    pytest.param(lambda s: s["amendments"][1]["answers"]["fill_gate"].update(model_a_satisfies_gate="yes"),
+                 id="model_a_satisfies_gate_string"),
+    pytest.param(lambda s: s["amendments"][1]["answers"]["fill_gate"].pop("constants_id"),
+                 id="gate_constants_id_absent"),
+    pytest.param(lambda s: s["amendments"][1]["answers"]["fill_gate"].update(constants_id="d" * 64),
+                 id="gate_constants_id_differs"),
+    pytest.param(lambda s: s["amendments"][0]["f6_fill"]["model"].pop("constants_id"),
+                 id="model_constants_id_absent"),
+    pytest.param(_both_ids(""), id="both_constants_ids_empty"),
+    pytest.param(_both_ids(None), id="both_constants_ids_null"),
+    pytest.param(lambda s: s["amendments"][0]["f6_fill"]["model"].update(id="F"), id="model_id_f"),
+    pytest.param(lambda s: s["amendments"][0].pop("f6_fill"), id="f6_fill_absent"),
+    pytest.param(lambda s: s["amendments"][0]["f6_fill"].pop("model"), id="model_absent"),
+    pytest.param(lambda s: s["amendments"][1]["answers"]["fill_gate"].update(model_a_satisfies_gate=1),
+                 id="model_a_satisfies_gate_int"),
+    pytest.param(lambda s: s["amendments"].append(copy.deepcopy(s["amendments"][0])), id="two_a1b_entries"),
+    pytest.param(lambda s: s["amendments"].pop(0), id="no_a1b_entry"),
+])
+def test_an_incomplete_or_unsealed_f6_amendment_refuses_the_gate(tmp_path, mutate):
+    fx = _build(tmp_path, spec_edit=_seal_then(mutate))
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
     assert _reason(err) == "stage_b_amendment_pending"
+    assert "the spec lacks one complete F6 amendment whose fill gate seals the pinned model A" in str(err)
     assert not out.exists()
 
 
@@ -541,15 +639,33 @@ def test_memory_error_in_the_receipt_is_a_resource_limit_with_no_output(tmp_path
 # --------------------------------------------------------------------------
 
 
-def test_main_refuses_at_the_pending_gate_with_the_real_spec(tmp_path, monkeypatch, capsys):
+def test_main_with_the_real_spec_passes_the_f6_gate_and_refuses_the_missing_receipt(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(run_module, "require_preregistration", lambda **kw: {"spec_hash": prereg.load_spec()[1]})
+    stage_dir = tmp_path / "stage_a"
+    stage_dir.mkdir()
     out = tmp_path / "out"
-    argv = ["--sources-config", CFG, "--stage-a-dir", str(tmp_path / "stage_a"), "--out-dir", str(out),
+    argv = ["--sources-config", CFG, "--stage-a-dir", str(stage_dir), "--out-dir", str(out),
             "--tickers", "50", "--no-ledger"]
     assert run_module.main(argv) == 1
     captured = capsys.readouterr()
     assert captured.out == ""
-    assert "refused: EXPERIMENT_IDENTITY_CONFLICT: stage_b_amendment_pending" in captured.err
+    assert "refused: EXPERIMENT_IDENTITY_CONFLICT: stage_a_not_passed" in captured.err
+    assert "stage_b_amendment_pending" not in captured.err
+    assert not out.exists()
+
+
+def test_main_refuses_a_pending_f6_amendment_with_the_reason_on_stderr(tmp_path, monkeypatch, capsys):
+    fx = _build(tmp_path, spec_edit=_seal_then(lambda s: s["amendments"][1].update(f6_complete=False)))
+    monkeypatch.setattr(run_module, "require_preregistration", lambda **kw: {"spec_hash": fx["digest"]})
+    monkeypatch.setattr(run_module, "load_spec", lambda *a, **k: prereg.load_spec(fx["paths"]["spec_path"]))
+    out = tmp_path / "out"
+    argv = ["--sources-config", CFG, "--stage-a-dir", str(fx["stage"]), "--out-dir", str(out),
+            "--tickers", "50", "--no-ledger"]
+    assert run_module.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert ("refused: EXPERIMENT_IDENTITY_CONFLICT: stage_b_amendment_pending: "
+            "the spec lacks one complete F6 amendment whose fill gate seals the pinned model A") in captured.err
     assert not out.exists()
 
 
