@@ -27,13 +27,14 @@ STUB_REGISTRY = [
     {"id": "decoy_crush", "role": "iv_crush", "champion": False, "strategy": "*"},
 ]
 CLEAN_CHECKS = {
-    "pred_abs_move": {"rows": 11, "bad_fold_start": 0, "bad_model_id": 0},
-    "pred_iv_crush_30": {"rows": 11, "bad_fold_start": 0, "bad_model_id": 0},
+    "pred_abs_move": {"rows": 11, "bad_fold_start": 0, "bad_model_id": 0, "cutoff_not_before_event": 0, "failed_years": []},
+    "pred_iv_crush_30": {"rows": 11, "bad_fold_start": 0, "bad_model_id": 0, "cutoff_not_before_event": 0, "failed_years": []},
 }
 
 
-def _counts(bad_start, bad_model):
-    return {"rows": 11, "bad_fold_start": bad_start, "bad_model_id": bad_model}
+def _counts(bad_start, bad_model, cutoff, years):
+    return {"rows": 11, "bad_fold_start": bad_start, "bad_model_id": bad_model, "cutoff_not_before_event": cutoff,
+            "failed_years": years}
 
 
 @pytest.fixture(autouse=True)
@@ -132,14 +133,17 @@ def test_dropped_row_is_incomplete_read(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("over, expected", [
     ({2017: {"pred_abs_move_fold_start": pd.Timestamp("2017-01-01")}},
-     {"pred_abs_move": _counts(1, 0), "pred_iv_crush_30": _counts(0, 0)}),
+     {"pred_abs_move": _counts(1, 0, 0, [2017]), "pred_iv_crush_30": _counts(0, 0, 0, [])}),
     ({2017: {"pred_abs_move_fold_start": None}},
-     {"pred_abs_move": _counts(1, 0), "pred_iv_crush_30": _counts(0, 0)}),
+     {"pred_abs_move": _counts(1, 0, 1, [2017]), "pred_iv_crush_30": _counts(0, 0, 0, [])}),
     ({2017: {"pred_abs_move_model_id": "other_v9"}},
-     {"pred_abs_move": _counts(0, 1), "pred_iv_crush_30": _counts(0, 0)}),
+     {"pred_abs_move": _counts(0, 1, 0, [2017]), "pred_iv_crush_30": _counts(0, 0, 0, [])}),
     ({2015: {"pred_iv_crush_30_fold_start": pd.Timestamp("2015-04-01")}},
-     {"pred_abs_move": _counts(0, 0), "pred_iv_crush_30": _counts(1, 0)}),
-], ids=["wrong_fold_start", "null_fold_start", "wrong_model_id", "bad_2015_row"])
+     {"pred_abs_move": _counts(0, 0, 0, []), "pred_iv_crush_30": _counts(1, 0, 1, [2015])}),
+    ({2018: {"pred_abs_move_fold_start": pd.Timestamp("2018-04-01")},
+      2022: {"pred_abs_move_fold_start": pd.Timestamp("2023-01-01")}},
+     {"pred_abs_move": _counts(2, 0, 2, [2018, 2022]), "pred_iv_crush_30": _counts(0, 0, 0, [])}),
+], ids=["wrong_fold_start", "null_fold_start", "wrong_model_id", "bad_2015_row", "lookahead_two_years"])
 def test_provenance_mismatch_stops_at_fold_rows(tmp_path, over, expected):
     snap = _snapshot(tmp_path, _clean_rows(over))
     assert tier4.main(_argv(tmp_path, snap)) == 1
@@ -147,6 +151,14 @@ def test_provenance_mismatch_stops_at_fold_rows(tmp_path, over, expected):
     assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("fold_rows", "fold_row_mismatch")
     assert doc["row_checks"] == expected
     assert json.loads(doc["failure"]["detail"]) == expected
+
+
+def test_cutoff_equal_to_event_on_first_day_is_clean(tmp_path):
+    rows = _clean_rows() + [_forecast("EDGE", "2019-06-01", 5.0, pd.Timestamp("2019-06-01"))]
+    snap = _snapshot(tmp_path, rows)
+    assert tier4.main(_argv(tmp_path, snap)) == 3
+    clean = {"rows": 12, "bad_fold_start": 0, "bad_model_id": 0, "cutoff_not_before_event": 0, "failed_years": []}
+    assert _receipt(tmp_path)["row_checks"] == {"pred_abs_move": clean, "pred_iv_crush_30": clean}
 
 
 def test_rows_outside_the_check_are_not_counted(tmp_path):

@@ -1,5 +1,5 @@
-"""Tier-4 out-of-sample check, part 1 of W0b (guides/experiment_widening_design.md sections 3 and 8). Stages: inputs, fold_rows.
-A clean run is "incomplete" (exit 3), never a pass. 2015 rows are checked (design Q10 default). Manual CLI under bounded_run."""
+"""Tier-4 out-of-sample check, part 1 of W0b (guides/experiment_widening_design.md). Each row's fold_start must not be after its event;
+training-row dates need the refit. A clean run is "incomplete" (exit 3), never a pass. 2015 is checked. Manual CLI under bounded_run."""
 import argparse, contextlib, hashlib, json, os, resource, sqlite3, sys, tempfile, time
 from pathlib import Path
 
@@ -39,7 +39,7 @@ def champion_ids(registry_bytes):
     return out
 
 
-def _load(args, inputs, state):
+def _load(args, inputs):
     raw = Path(registry.REGISTRY_PATH).read_bytes()
     inputs["registry_sha256"], inputs["champions"] = hashlib.sha256(raw).hexdigest(), champion_ids(raw)
     if not Path(args.store_root).is_dir():
@@ -67,18 +67,20 @@ def _load(args, inputs, state):
     for p in PRODUCERS:
         if not set(range(2016, 2026)) <= set(t4.loc[t4[p].notna(), "event_date"].dt.year):
             raise Failed("empty_year", f"{p}: a year 2016-2025 has no stored forecast")
-    state.update(t4=t4, champions=inputs["champions"])
+    return t4, inputs["champions"]
 
 
 def _fold_rows(t4, champions, rec):
     checks, started, failures = {}, time.monotonic(), 0
     for done, p in enumerate(PRODUCERS, start=1):
         rows = t4[t4[p].notna() & t4["event_date"].dt.year.between(*YEARS)]
-        month_start = rows["event_date"].dt.to_period("M").dt.to_timestamp()
-        bad_start = int((pd.to_datetime(rows[f"{p}_fold_start"], errors="coerce") != month_start).sum())
-        bad_model = int((rows[f"{p}_model_id"] != champions[p]).sum())
-        checks[p] = {"rows": len(rows), "bad_fold_start": bad_start, "bad_model_id": bad_model}
-        failures += bool(bad_start or bad_model)
+        fold_start = pd.to_datetime(rows[f"{p}_fold_start"], errors="coerce")
+        masks = {"bad_fold_start": fold_start != rows["event_date"].dt.to_period("M").dt.to_timestamp(),
+                 "bad_model_id": rows[f"{p}_model_id"] != champions[p], "cutoff_not_before_event": ~(fold_start <= rows["event_date"])}
+        bad = pd.concat(masks, axis=1).any(axis=1)
+        years = sorted({int(y) for y in rows.loc[bad, "event_date"].dt.year})
+        checks[p] = {"rows": len(rows), **{k: int(m.sum()) for k, m in masks.items()}, "failed_years": years}
+        failures += bool(bad.any())
         rate = done / max(time.monotonic() - started, 1e-9)
         _log(f"producers done {done}/{len(PRODUCERS)}, rate {rate:.2f}/s, ETA {(len(PRODUCERS) - done) / rate:.0f} s, failures {failures}")
     rec["row_checks"] = checks
@@ -88,9 +90,8 @@ def _fold_rows(t4, champions, rec):
 
 def _run(args, rec):
     """Runs the stages in order, logging each start and end. The first failure is recorded on rec and stops the run."""
-    state, failure = {}, None
-    stages = (("inputs", lambda: _load(args, rec["inputs"], state)),
-              ("fold_rows", lambda: _fold_rows(state["t4"], state["champions"], rec)))
+    state, failure = [], None
+    stages = (("inputs", lambda: state.extend(_load(args, rec["inputs"]))), ("fold_rows", lambda: _fold_rows(*state, rec)))
     for stage, run in stages:
         started = time.monotonic()
         _log(f"stage {stage} start")
@@ -132,9 +133,8 @@ def main(argv=None) -> int:
     if out.exists() or not out.parent.is_dir():
         _log(f"refused: {out} exists or its parent is not a directory. Nothing read or written.")
         return 2
-    rec = {"schema": SCHEMA, "status": None, "failure": None, "stages_not_run": NOT_RUN, "years": list(YEARS),
-           "inputs": dict.fromkeys(["snapshot_id", "table_manifest_hashes", "registry_sha256", "champions", "table_rows"]),
-           "row_checks": None}
+    rec = {"schema": SCHEMA, "status": None, "failure": None, "stages_not_run": NOT_RUN, "years": list(YEARS), "row_checks": None,
+           "inputs": dict.fromkeys(["snapshot_id", "table_manifest_hashes", "registry_sha256", "champions", "table_rows"])}
     _run(args, rec)
     try:
         _publish(out, rec)
