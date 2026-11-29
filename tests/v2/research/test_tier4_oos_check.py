@@ -149,9 +149,10 @@ def _daily(ticker, day, iv30):
                 src_spot="orats", src_iv="orats", src_mcap="orats")
 
 
-def _world(stored, *, extra_panel=(), edits=None, skip=()):
+def _world(stored, *, extra_panel=(), edits=None, skip=(), post_nan=()):
     """Base: 600 events in 2014 (BMO, pre 100 / post 90 => crush -10; size 4). Each in-check stored row: AMC, pre 100 / post 150
-    => crush +50; size label 100. `edits` maps ticker to panel overrides; `skip` drops a ticker's earnings and daily rows."""
+    => crush +50; size label 100. `edits` maps ticker to panel overrides; `skip` drops a ticker's earnings and daily rows;
+    `post_nan` nulls a ticker's post-print iv30."""
     panel, events, daily = [], [], []
     for i in range(600):
         ticker = f"B{i:03d}"
@@ -166,7 +167,7 @@ def _world(stored, *, extra_panel=(), edits=None, skip=()):
         panel.append(_panel(ticker, day, 100.0) | (edits or {}).get(ticker, {}))
         if ticker not in skip:
             events.append(_earnings(ticker, day, "AMC"))
-            daily += [_daily(ticker, day, 100.0), _daily(ticker, day + ONE_DAY, 150.0)]
+            daily += [_daily(ticker, day, 100.0), _daily(ticker, day + ONE_DAY, np.nan if ticker in post_nan else 150.0)]
     return panel + list(extra_panel), events, daily
 
 
@@ -183,9 +184,9 @@ def _publish(store, name, rows, by_year):
     return contract, fragments
 
 
-def _snapshot(tmp_path, rows, *, extra_panel=(), edits=None, skip=(), drop=()):
+def _snapshot(tmp_path, rows, *, extra_panel=(), edits=None, skip=(), drop=(), post_nan=()):
     conn, clock, store = catalog_and_store(tmp_path)
-    panel, events, daily = _world(rows, extra_panel=extra_panel, edits=edits, skip=skip)
+    panel, events, daily = _world(rows, extra_panel=extra_panel, edits=edits, skip=skip, post_nan=post_nan)
     data = {TABLE: (rows, False), PANEL: (panel, False), EARN: (events, True), DAILY: (daily, True)}
     built = {name: _publish(store, name, *data[name]) for name in data if name not in drop}
     snap = commit_tables(conn, clock, {n: frags for n, (_, frags) in built.items()},
@@ -284,6 +285,17 @@ def test_small_offsets_on_two_producers(tmp_path, delta, code):
         assert doc["refit"][p]["mismatches"] == (1 if code == 1 else 0)
 
 
+def test_positive_max_abs_diff_is_recorded(tmp_path):
+    over = {2018: {"pred_abs_move": _pred(3)["pred_abs_move"] + 0.25}}
+    snap = _snapshot(tmp_path, _clean_rows(over))
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    fold = doc["refit"]["pred_abs_move"]["folds"][3]
+    assert fold["fold_start"] == "2018-03-01"
+    assert fold["mismatches"] == 1
+    assert fold["max_abs_diff"] == pytest.approx(0.25)
+
+
 def test_nan_panel_features_are_no_features_mismatch(tmp_path):
     snap = _snapshot(tmp_path, _clean_rows(), edits={"EVT2025": {"mcap_log": np.nan}})
     assert tier4.main(_argv(tmp_path, snap)) == 1
@@ -315,6 +327,41 @@ def test_missing_daily_pair_is_crush_no_features(tmp_path):
     assert doc["refit"]["pred_abs_move"]["folds"][-1]["mismatches"] == 0
     last = doc["refit"]["pred_iv_crush_30"]["folds"][-1]
     assert (last["no_features"], last["mismatches"]) == (1, 1)
+
+
+def test_crush_pair_without_post_label_is_not_no_features(tmp_path):
+    # The 2025 pair exists but its post-print iv30 is NaN, so the crush target is NaN. The row stays scorable.
+    # 2025 is the last fold, so no later fold sees the missing label. Expected: 610 training rows (600 base + 2015-2024).
+    snap = _snapshot(tmp_path, _clean_rows(), post_nan={"EVT2025"})
+    assert tier4.main(_argv(tmp_path, snap)) == 3
+    doc = _receipt(tmp_path)
+    last = doc["refit"]["pred_iv_crush_30"]["folds"][-1]
+    assert _strip(last) == {"fold_start": "2025-03-01", "rows": 1, "train_rows": 610, "latest_train_date": "2024-03-01",
+                            "no_features": 0, "mismatches": 0}
+    assert doc["refit"]["pred_iv_crush_30"]["failed_years"] == []
+
+
+def test_size_short_history_is_no_features_and_leaves_crush_alone(tmp_path):
+    # size.prepare drops n_prior < 4, so the 2025 size row is not scorable. crush FEATURES include n_prior, but 3 is finite, so it stays scorable.
+    snap = _snapshot(tmp_path, _clean_rows(), edits={"EVT2025": {"n_prior": 3}})
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("refit", "refit_mismatch")
+    assert json.loads(doc["failure"]["detail"]) == {"pred_abs_move": [2025], "pred_iv_crush_30": []}
+    size_last = doc["refit"]["pred_abs_move"]["folds"][-1]
+    assert (size_last["rows"], size_last["no_features"], size_last["mismatches"]) == (1, 1, 1)
+    crush_last = doc["refit"]["pred_iv_crush_30"]["folds"][-1]
+    assert (crush_last["no_features"], crush_last["mismatches"]) == (0, 0)
+
+
+def test_size_label_over_bounds_is_excluded_from_training(tmp_path):
+    # BIG's abs_move 500 exceeds the size BOUNDS of 200, so prepare nulls its target and the 2015 fold trains on 600 rows only.
+    extra = [_panel("BIG", BASE, 500.0)]
+    snap = _snapshot(tmp_path, _clean_rows(), extra_panel=extra)
+    assert tier4.main(_argv(tmp_path, snap)) == 3
+    first = _receipt(tmp_path)["refit"]["pred_abs_move"]["folds"][0]
+    assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
+                             "no_features": 0, "mismatches": 0}
 
 
 def test_fewer_than_min_rows_is_mismatch_without_fit(tmp_path, monkeypatch, models):
@@ -654,6 +701,17 @@ def test_registry_over_cap_refused_at_inputs(tmp_path, monkeypatch):
     assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", "SIZE_LIMIT")
     assert doc["inputs"]["registry_sha256"] is None
     assert doc["row_checks"] is None
+
+
+def test_module_source_over_cap_refused_at_inputs(tmp_path, monkeypatch, models):
+    snap = _snapshot(tmp_path, _clean_rows())
+    monkeypatch.setattr(tier4, "MAX_SOURCE_BYTES", 10)
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", "SIZE_LIMIT")
+    assert doc["inputs"]["module_sha256"] is None
+    assert doc["row_checks"] is None and doc["refit"] is None
+    assert models["size"] == [] and models["crush"] == []
 
 
 def test_producer_fold_months_are_its_own_event_months(tmp_path, capsys):

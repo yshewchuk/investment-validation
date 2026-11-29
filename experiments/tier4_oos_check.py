@@ -20,7 +20,7 @@ SCHEMA, YEARS, TABLE, KEY = "tier4_oos.v1", (2015, 2025), "tier4_forecasts", ["t
 PRODUCERS = {"pred_abs_move": "size", "pred_iv_crush_30": "iv_crush"}
 COLUMNS = [*KEY, *PRODUCERS, *(f"{p}_{s}" for p in PRODUCERS for s in ("model_id", "fold_start"))]
 ALL_TIME = TimeInterval(column="event_date", start_inclusive="1900-01-01", end_exclusive="2100-01-01")
-MAX_REGISTRY_BYTES, MAX_OBJECT_BYTES, MAX_TABLE_ROWS = 16 << 20, 512 << 20, 2_000_000
+MAX_REGISTRY_BYTES, MAX_OBJECT_BYTES, MAX_TABLE_ROWS, MAX_SOURCE_BYTES = 16 << 20, 512 << 20, 2_000_000, 1 << 20
 
 
 def champion_rows(registry_bytes):
@@ -66,7 +66,7 @@ def _load(args, inputs):
         for p in PRODUCERS:
             if not set(range(2016, 2026)) <= set(t4.loc[t4[p].notna(), "event_date"].dt.year):
                 raise Failed("empty_year", f"{p}: a year 2016-2025 has no stored forecast")
-        inputs["module_sha256"] = {Path(m.__file__).name: hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest()
+        inputs["module_sha256"] = {Path(m.__file__).name: hashlib.sha256(read_bounded_state(Path(m.__file__), MAX_SOURCE_BYTES)).hexdigest()
                                    for m in (size_model, iv_crush, common, refit, sys.modules[__name__])}
         rows = refit.load_refit(repo, snap, champs, inputs)
     return (t4, inputs["champions"], *rows)
