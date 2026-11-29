@@ -96,7 +96,7 @@ def calib_shift(arm_spec):
 
 # ---------- rules and the period map ----------
 
-@pytest.mark.parametrize("n, want", [(6, (5, 3)), (10, (8, 5)), (14, (12, 7)), (34, (28, 17))])
+@pytest.mark.parametrize("n, want", [(6, (5, 3)), (10, (8, 5)), (13, (11, 7)), (14, (12, 7)), (34, (28, 17))])
 def test_required_quarters_are_the_integer_ceilings(n, want):
     assert tables.required_quarters(n) == want
 
@@ -183,6 +183,7 @@ def test_score_crps_exclusion_years_and_the_in_period_dates_follow_the_shifted_w
     rows = [r for r in exclusions if r["arm"] == "B0"]
     assert [r["year"] for r in rows] == [2018, 2019, 2020, 2021]
     assert [r["scored"] for r in rows] == [1, 0, 0, 1]
+    assert [r["crps_excluded"] for r in rows] == [1, 0, 0, 1]
 
 
 def test_in_period_is_emit_from_up_to_outer_end_for_the_shifted_window():
@@ -200,7 +201,10 @@ def _spec(windows=SHIFT_BLOCK, periods=SHIFT_PERIODS, quarters=14, share=0.80):
 
 
 def test_stage_a_windows_accepts_the_shifted_block():
-    assert stage_a.stage_a_windows(_spec()).outer_year == 2021
+    got = stage_a.stage_a_windows(_spec())
+    assert got.outer_year == 2021
+    assert got.block() == SHIFT_BLOCK
+    assert got.emit_from == "2018-07-01"
 
 
 def _renamed_h2():
