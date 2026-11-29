@@ -1,4 +1,4 @@
-"""EXP-191 inner stage: an arm's stage at k = 1 under model A (M0, BC, M3, E-log, N-log). BC's table is M0's scaled by its bias ratios (size_mw_bias). Manual-only: no production entrypoint calls it.
+"""EXP-191 inner stage: an arm's stage at k = 1 under model A (M0, BC, M3, E-log, N-log, Q_raw). BC's table is M0's scaled by its bias ratios (size_mw_bias); Q_raw's is the population's own f_Q_raw. Manual-only: no production entrypoint calls it.
 Refusals in order: prereg, bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's inner), then population_mismatch in the loop.
 Nothing is written before the reference check. The summary is written last (the commit). No resume or skip logic (a later slice)."""
 import os
@@ -25,7 +25,7 @@ class _AtP(sweep_mod.Sweep):
     def _frames(self, chunk, events, sims, name): return [(1.0, self.pricing.score_events(chunk, sweep_mod.scaled(events, 1.0), sims, name, alpha=sweep_mod.ALPHA))]
 
 def check_model(model):
-    """The five arms (M0, BC, M3, E-log, N-log) are available; None and every other name refuse before any input is read."""
+    """The arms in arms.ARMS are available; None and every other name refuse before any input is read."""
     if model not in arms.ARMS: raise fail(_CONFLICT, "unknown model", details={"reason": "model_unknown"})
 
 def pool_inputs(table, labels, plan_frame, period):
@@ -109,7 +109,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     loaded = driver._load(src, "inner", None, receipt)
     if loaded["inputs_hash"] != pop["inputs"]["inputs_hash"]: raise _refuse("population_changed", "the M0 inputs differ from the prepared population's")
     ids = set(src.plan_frame["event_id"].astype(str)) & set(stored["event_id"].astype(str))  # the population E: every table, pool and comparison is on it
-    table, arm_binding = arms.stage_table(src, "inner", pop, model, loaded["table"])
+    table, arm_binding = arms.stage_table(src, "inner", pop, model, loaded["table"], stored, receipt)
     table = table[table.index.astype(str).isin(ids)]
     if model == "BC": table = bias.scale(table, bias_entries(src, pop, int(base.OUTER[0][:4]))[0])  # each row at its own month's r, before any check or pool
     _check_forecasts(table, stored, model, pd.Timestamp(base.OUTER[0]))  # 2023-24 rows only: the 2025 forecasts are the outer stage's to bind

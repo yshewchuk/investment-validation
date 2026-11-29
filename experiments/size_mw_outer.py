@@ -1,5 +1,5 @@
-"""EXP-191 outer stage: an arm's 2025 stage at k = 1 under model A (M0, BC, M3, E-log, N-log). BC's 2025 ratios are computed monthly, after each earlier month's decisions are frozen and its labels read (R6). Manual-only: no production entrypoint calls it.
-Refusals in order: prereg, the outer window from the spec's periods, bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's outer), inner_incomplete (every arm's inner must be committed), then population_mismatch in the loop.
+"""EXP-191 outer stage: an arm's 2025 stage at k = 1 under model A (M0, BC, M3, E-log, N-log, Q_raw). BC's 2025 ratios are computed monthly, after each earlier month's decisions are frozen and its labels read (R6). Manual-only: no production entrypoint calls it.
+Refusals in order: prereg, the outer window from the spec's periods, bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's outer), inner_incomplete (every model's inner must be committed), then population_mismatch in the loop.
 Nothing is written before the checks. Each output month is frozen (R6) before its labels are read; the outer summary is written last (the commit)."""
 import os
 import sys
@@ -32,7 +32,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     loaded = driver._load(src, "outer", None, receipt)
     if loaded["inputs_hash"] != pop["inputs"]["inputs_hash"]: raise inner._refuse("population_changed", "the M0 inputs differ from the prepared population's")
     ids = set(src.plan_frame["event_id"].astype(str)) & set(stored["event_id"].astype(str))  # the population E
-    table, arm_binding = arms.stage_table(src, "outer", pop, model, loaded["table"])
+    table, arm_binding = arms.stage_table(src, "outer", pop, model, loaded["table"], stored, receipt)
     table = table[table.index.astype(str).isin(ids)]
     bc = model == "BC"
     if bc:  # before any write: BC's ratios through January (fixed, R6) and the 2025 production, which is a forecast source only

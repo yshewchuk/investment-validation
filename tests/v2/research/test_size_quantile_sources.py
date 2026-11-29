@@ -76,7 +76,7 @@ def world(monkeypatch):
 
     def registration(conn, store, spec):
         st.calls.append("registration")
-        return types.SimpleNamespace(document=copy.deepcopy(st.document),
+        return types.SimpleNamespace(document=copy.deepcopy(st.document), run_id="RUN",
                                      binding_json=json.dumps({"size_panel": st.binding_doc}))
 
     def plan(store, reg, ref):

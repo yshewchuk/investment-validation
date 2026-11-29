@@ -1,10 +1,11 @@
 """EXP-190 Stage B slice K3a: binds the model A fill inputs for the driver's fill stage. Order: fill_spec, load_pins,
 load_sources, size_width_f_select.open_run (A1b model A load order, then manifest and snapshot), all before any quote
-read; publishes stage_b_fill_inputs.json (stage_b_fill_inputs.v1). Prices nothing: TWIN-P entry, guard, coverage, exit
-and worst-case marking are not built (K3b). Refusals: f_inputs_missing, f_pins_unreadable, input_too_large,
-fill_model_invalid, fill_model_id, input_unreadable, pins_invalid, constants_id_mismatch, variant_unknown,
+read; publishes stage_b_fill_inputs.json (stage_b_fill_inputs.v1). Prices nothing: TWIN-P entry is in
+size_quantile_stage_b_entry; exit and worst-case marking are not built. Refusals: f_inputs_missing, f_pins_unreadable,
+input_too_large, fill_model_invalid, fill_model_id, input_unreadable, pins_invalid, constants_id_mismatch, variant_unknown,
 manifest_binding, snapshot_binding, fill_inputs_changed, plus the upstream sources refusals (unchanged codes); no
-fill_inputs file on a refusal."""
+fill_inputs file on a refusal.
+The ladder's option_chains reads are decode-capped like the F reader's (_chain_loader)."""
 import contextlib
 import json
 import os
@@ -23,6 +24,7 @@ from engine.v2.research.progress import decision, stage
 from experiments import fair_value_inputs as fvi
 from experiments import fair_value_legs as fvl
 from experiments import (
+    size_pnl_ladder,
     size_pnl_readers,
     size_pnl_tables,
     size_quantile_sources,
@@ -78,6 +80,30 @@ def load_pins(path):
         raise qa._refuse("f_pins_unreadable", "the f pins are missing, not a regular file or not JSON") from None
 
 
+class _CappedScans:
+    """A repository whose every scan passes the decode cap; everything else is the wrapped repository's."""
+
+    def __init__(self, repository, cap):
+        self._repository, self._cap = repository, cap
+
+    def scan(self, query, *, table_name, max_object_bytes=None):
+        return self._repository.scan(query, table_name=table_name, max_object_bytes=self._cap)
+
+    def __getattr__(self, name):
+        return getattr(self._repository, name)
+
+
+def _chain_loader(repo, snap):
+    """The ladder's load_index over ``repo``; each option_chains fragment decode is capped at the F reader's cap."""
+    cap = size_width_f_chains.MAX_OBJECT_BYTES
+    load = size_pnl_ladder.default_load_index(_CappedScans(repo, cap), snap)
+
+    def load_index(keys):
+        with stage("stage B TWIN-P chain load"), sources.chain_decode_cap(cap):
+            return load(keys)
+    return load_index
+
+
 def load_sources(sources_config):
     cfg = sources._config(sources_config)
     try:
@@ -98,12 +124,13 @@ def load_sources(sources_config):
         tables = size_pnl_tables.tables(repo, snap, admitted, crush_snapshot=crush, max_object_bytes=cap,
                                         expected_hash=cfg["production_hash"])
         read = size_width_f_chains.option_chain_reader(repo, snap, max_object_bytes=size_width_f_chains.MAX_OBJECT_BYTES)
+        index = _chain_loader(repo, snap)
     except BaseException:
         conn.close()
         raise
     return types.SimpleNamespace(plan=tables.plan_frame, read_quotes=read, snapshot_id=cfg["snapshot_id"],
                                  expected_snapshot_id=snap.snapshot_id, sealed_binding=sealed["binding"],
-                                 close=conn.close)
+                                 close=conn.close, admitted=admitted, load_index=index, fetch=tables.fetch)
 
 
 def open_fill_stage(spec, spec_hash, run_inputs_hash, sources_config, f_pins, out_dir):

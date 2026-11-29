@@ -1,33 +1,29 @@
-"""Tier-4 out-of-sample check, part 1 of W0b (guides/experiment_widening_design.md). Each row needs fold_start = event month's first day
-Never after event; champion model id; training dates need refit. 2015 checked. Exit 3 = incomplete, never pass. Manual CLI, bounded_run."""
+"""Tier-4 out-of-sample check, parts 1-2 of W0b (guides/experiment_widening_design.md). Each row needs fold_start = event month's first day
+Never after event; champion model id. Part 2 (tier4_oos_refit) refits each champion: each fold trains only on rows dated strictly before fold_start <= event date.
+Late-printing labels are not yet counted. Exit 3 = incomplete, never pass. Manual CLI, bounded_run."""
 import argparse, contextlib, hashlib, json, os, resource, sqlite3, sys, tempfile, time
 from pathlib import Path
 
 import pandas as pd
 
 from engine.models import registry
+from engine.models.training import common, iv_crush, size_model
 from engine.v2.contracts.data import TimeInterval
 from engine.v2.data.repository import Repository
 from engine.v2.foundation import ArtifactStore
 from engine.v2.models.frozen_state_io import read_bounded_state
 from engine.v2.research._scan import _scan_interval
+from experiments import tier4_oos_refit as refit
+from experiments.tier4_oos_refit import Failed, _log
 
 SCHEMA, YEARS, TABLE, KEY = "tier4_oos.v1", (2015, 2025), "tier4_forecasts", ["ticker", "event_date"]
 PRODUCERS = {"pred_abs_move": "size", "pred_iv_crush_30": "iv_crush"}
 COLUMNS = [*KEY, *PRODUCERS, *(f"{p}_{s}" for p in PRODUCERS for s in ("model_id", "fold_start"))]
 ALL_TIME = TimeInterval(column="event_date", start_inclusive="1900-01-01", end_exclusive="2100-01-01")
-MAX_REGISTRY_BYTES, MAX_OBJECT_BYTES, MAX_TABLE_ROWS = 16 << 20, 512 << 20, 2_000_000
+MAX_REGISTRY_BYTES, MAX_OBJECT_BYTES, MAX_TABLE_ROWS, MAX_SOURCE_BYTES = 16 << 20, 512 << 20, 2_000_000, 1 << 20
 
 
-class Failed(Exception):
-    pass
-
-
-def _log(msg):
-    print(f"[tier4_oos] {msg}", file=sys.stderr)
-
-
-def champion_ids(registry_bytes):
+def champion_rows(registry_bytes):
     models = json.loads(registry_bytes)["models"]
     rows = list(models.values()) if isinstance(models, dict) else models
     out = {}
@@ -35,13 +31,14 @@ def champion_ids(registry_bytes):
         hits = [r for r in rows if r.get("champion") and r.get("role") == role and r.get("strategy") == "*"]
         if len(hits) != 1:
             raise Failed("champion_missing", f"{role}: {len(hits)} champion rows")
-        out[producer] = hits[0]["id"]
+        out[producer] = hits[0]
     return out
 
 
 def _load(args, inputs):
     raw = read_bounded_state(Path(registry.REGISTRY_PATH), MAX_REGISTRY_BYTES)
-    inputs["registry_sha256"], inputs["champions"] = hashlib.sha256(raw).hexdigest(), champion_ids(raw)
+    champs = champion_rows(raw)
+    inputs["registry_sha256"], inputs["champions"] = hashlib.sha256(raw).hexdigest(), {p: r["id"] for p, r in champs.items()}
     if not Path(args.store_root).is_dir():
         raise Failed("store_missing", args.store_root)
     with contextlib.closing(sqlite3.connect(Path(args.catalog).resolve().as_uri() + "?mode=ro", uri=True, isolation_level=None)) as conn:
@@ -64,12 +61,15 @@ def _load(args, inputs):
         if len(t4) != expected:
             raise Failed("incomplete_read", f"read {len(t4)} of {expected} manifest rows")
         inputs["table_rows"] = len(t4)
-    if t4.duplicated(KEY).any():
-        raise Failed("duplicate_keys", "a tier4 key repeats")
-    for p in PRODUCERS:
-        if not set(range(2016, 2026)) <= set(t4.loc[t4[p].notna(), "event_date"].dt.year):
-            raise Failed("empty_year", f"{p}: a year 2016-2025 has no stored forecast")
-    return t4, inputs["champions"]
+        if t4.duplicated(KEY).any():
+            raise Failed("duplicate_keys", "a tier4 key repeats")
+        for p in PRODUCERS:
+            if not set(range(2016, 2026)) <= set(t4.loc[t4[p].notna(), "event_date"].dt.year):
+                raise Failed("empty_year", f"{p}: a year 2016-2025 has no stored forecast")
+        inputs["module_sha256"] = {Path(m.__file__).name: hashlib.sha256(read_bounded_state(Path(m.__file__), MAX_SOURCE_BYTES)).hexdigest()
+                                   for m in (size_model, iv_crush, common, refit, sys.modules[__name__])}
+        rows = refit.load_refit(repo, snap, champs, inputs)
+    return (t4, inputs["champions"], *rows)
 
 
 def _fold_rows(t4, champions, rec):
@@ -92,7 +92,8 @@ def _fold_rows(t4, champions, rec):
 
 def _run(args, rec):
     state, failure = [], None
-    stages = (("inputs", lambda: state.extend(_load(args, rec["inputs"]))), ("fold_rows", lambda: _fold_rows(*state, rec)))
+    stages = (("inputs", lambda: state.extend(_load(args, rec["inputs"]))), ("fold_rows", lambda: _fold_rows(*state[:2], rec)),
+              ("refit", lambda: refit.refit(*state, rec)))
     for stage, run in stages:
         started = time.monotonic()
         _log(f"stage {stage} start")
@@ -125,7 +126,7 @@ def _publish(out, doc):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Tier-4 out-of-sample check, part 1: writes one tier4_oos.json receipt.")
+    parser = argparse.ArgumentParser(description="Tier-4 out-of-sample check, parts 1-2: writes one tier4_oos.json receipt.")
     for flag in ("--catalog", "--store-root", "--snapshot-id", "--out"):
         parser.add_argument(flag, required=True)
     args = parser.parse_args(argv)
@@ -133,8 +134,8 @@ def main(argv=None) -> int:
     if out.exists() or not out.parent.is_dir():
         _log(f"refused: {out} exists or its parent is not a directory. Nothing read or written.")
         return 2
-    rec = {"schema": SCHEMA, "status": None, "failure": None, "stages_not_run": ["v2_equality", "refit"], "years": list(YEARS),
-        "row_checks": None, "inputs": dict.fromkeys(["snapshot_id", "table_manifest_hashes", "registry_sha256", "champions", "table_rows"])}
+    rec = {"schema": SCHEMA, "status": None, "failure": None, "stages_not_run": ["v2_equality", "late_labels"], "years": list(YEARS),
+        "row_checks": None, "refit": None, "inputs": dict.fromkeys(["snapshot_id", "table_manifest_hashes", "registry_sha256", "champions", "table_rows", "module_sha256", "refit_rows"])}
     _run(args, rec)
     try:
         _publish(out, rec)

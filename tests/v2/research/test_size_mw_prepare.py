@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 
 from engine.v2.ops.errors import OpsError
-from experiments import lib, size_mw_prepare as prepare, size_mw_prereg as guard
+from experiments import lib, size_mw_prepare as prepare, size_mw_prereg as guard, size_mw_qraw as qraw
 from experiments import size_pnl_driver as base, size_pnl_readers as readers, size_pnl_receipts as receipts
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research.test_size_pnl_driver import EXPECTED, FACTS, PLAN_FRAME, sources
@@ -29,6 +29,9 @@ RECEIPT = {"spec_hash": "SPEC", "spec_hash_checked": True, "preregistered_at": "
 # event id -> (event_date, M0 pred_move, M0 pred_crush): the hand-written oracle of the population
 ROWS = {"E1": ("2023-06-10", 5.0, -12.0), "E2": ("2024-08-07", 6.0, -11.0),
         "E3": ("2025-01-15", 7.0, -10.0), "E4": ("2025-02-12", 8.0, -9.0)}
+# the older tests' stand-in for the Q_raw fit files (the real loader is tested in test_size_mw_qraw): hand-written pins and forecasts
+QPINS = {"fit_2023.json": "sha256:" + "1" * 64, "fit_2024.json": "sha256:" + "2" * 64, "fit_2025.json": "sha256:" + "3" * 64}
+QRAW = {"E1": 4.0, "E2": 4.5, "E3": 5.0, "E4": 6.25}
 
 
 def _load_run():
@@ -65,6 +68,8 @@ def isolated(monkeypatch, tmp_path):
     monkeypatch.setattr(base.outer_inputs, "bind_outer", lambda plan, read, bound, roster, admit, **kw: bound)
     monkeypatch.setattr(sys.modules[__name__], "OTHERS", {})
     monkeypatch.setattr(base, "_prepare", _with_arms)
+    monkeypatch.setattr(qraw, "pins", lambda receipt: dict(QPINS))  # the older tests' Q_raw stand-ins; test_size_mw_qraw uses the real ones
+    monkeypatch.setattr(qraw, "load_fits", lambda fits_dir, pins: (dict(QPINS), list(QRAW.items())))
 
 
 def _per_arm(n):
@@ -104,12 +109,13 @@ def test_the_population_receipt_and_logs_of_a_happy_run(tmp_path, monkeypatch, c
     captured = capsys.readouterr()
     assert captured.out == ""
     frame = pd.read_parquet(out / "population.parquet")
-    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_BC", "f_M3", "f_E-log", "f_N-log", "pred_crush"]
+    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_BC", "f_M3", "f_E-log", "f_N-log", "f_Q_raw", "pred_crush"]
     assert frame["event_id"].tolist() == ["E1", "E2", "E3", "E4"]
     assert frame["event_date"].tolist() == list(pd.to_datetime(["2023-06-10", "2024-08-07", "2025-01-15", "2025-02-12"]))
     assert frame["f_M0"].tolist() == [5.0, 6.0, 7.0, 8.0]
     assert frame["f_BC"].tolist()[:3] == [5.0, 6.0, 7.0] and np.isnan(frame["f_BC"].iloc[3])  # default MIN_N: every month falls back to r = 1.0; E4 is after January 2025
     for arm in ("M3", "E-log", "N-log"): assert frame[f"f_{arm}"].tolist() == [5.0, 6.0, 7.0, 8.0]  # the fake arms copy M0's table
+    assert frame["f_Q_raw"].tolist() == [4.0, 4.5, 5.0, 6.25]  # the stand-in fit values, by event_id
     assert frame["pred_crush"].tolist() == [-12.0, -11.0, -10.0, -9.0]
     coverage = {"2023": {"admitted": 1, "common": 1, "own": _per_arm(1), "lost_only": _per_arm(0)},
                 "2024": {"admitted": 1, "common": 1, "own": _per_arm(1), "lost_only": _per_arm(0)},

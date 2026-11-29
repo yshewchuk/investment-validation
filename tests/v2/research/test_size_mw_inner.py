@@ -161,7 +161,7 @@ def test_the_inner_run_walks_the_ladder_once(tmp_path, monkeypatch, m0, stubbed)
 
 # ---- refusals: each leaves no models/ directory and reads no quote ---------------------
 
-@pytest.mark.parametrize("model", ["bc", "Q_raw", None])  # wrong case is unknown: "BC" is a real arm
+@pytest.mark.parametrize("model", ["bc", None])  # wrong case is unknown: "BC" is a real arm
 def test_an_unknown_model_refuses_before_any_input(tmp_path, monkeypatch, m0, stubbed, model):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     calls = []

@@ -12,13 +12,13 @@ import yaml
 
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
-from experiments import size_mw_bias as bias, size_mw_inner as inner, size_mw_prepare as prepare, size_pnl_readers as readers, size_pnl_receipts as receipts
+from experiments import size_mw_bias as bias, size_mw_inner as inner, size_mw_prepare as prepare, size_mw_qraw as qraw, size_pnl_readers as readers, size_pnl_receipts as receipts
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research import test_size_width_f_quotes as qt
 from tests.v2.research import test_size_width_f_run as f_run
 from tests.v2.research.test_size_mw_inner import _inner, _prepare, _refused, _world  # noqa: F401
 from tests.v2.research.test_size_mw_outer import _inner_done, _outer, _with_march, pools  # noqa: F401
-from tests.v2.research.test_size_mw_prepare import RECEIPT, _set_table, _table, isolated  # noqa: F401
+from tests.v2.research.test_size_mw_prepare import QPINS, RECEIPT, _set_table, _table, isolated  # noqa: F401
 from tests.v2.research.test_size_pnl_driver import sources
 from tests.v2.research.test_size_width_f_run import m0, stubbed  # noqa: F401
 
@@ -297,6 +297,8 @@ def _world_of(monkeypatch, plan_rows, extra=()):
     monkeypatch.setattr(f_run, "LABELS", labels)
     monkeypatch.setattr(f_run, "FACTS", pd.DataFrame({"pre_iv30": 40.0, "mcap_usd": 2e10, "implied_move": 5.0}, index=pd.Index(all_ids, name="event_id")))
     monkeypatch.setattr(f_run, "_frames", frames)
+    # the Q_raw stub of the autouse fixture covers only the older tests' E1..E4: cover every id of this world with a finite value
+    monkeypatch.setattr(qraw, "load_fits", lambda fits_dir, pins: (dict(QPINS), [(e, 4.0) for e in all_ids]))
     return plan
 
 
