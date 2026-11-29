@@ -149,7 +149,7 @@ def test_the_shifted_inner_run_writes_the_shifted_block_and_labels_every_output_
         assert set(inner["results"][label]) == {"2019H2", "2020"}
         assert set(inner["stats"][label]) == {"2019H2", "2020"}
     used = {row["window"] for key in ("quantiles", "buckets", "declines") for row in inner["t8"][key]}
-    assert used <= {"2019-20"}
+    assert used == {"2019-20"}
     assert receipts.load_receipt(receipts_dir / "tuning_band.json")["window"] == "2019H2-2020"
     for arm in "ABDE":
         assert receipts.load_receipt(receipts_dir / f"tuning_{arm}.json")["window"] == "2019H2-2020"
@@ -238,6 +238,7 @@ def test_require_pins_without_any_2019_pin_refuses_table_absent_with_one_stderr_
     pinned = {p: "sha" for p in PIN_PATHS if "year=2019" not in p}
     with pytest.raises(fvi.FairValueRefusal) as caught:
         wf.require_pins(PIN_PLAN, pinned)
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "table_absent" and caught.value.details["years"] == [2019]
     assert caught.value.details["paths"] == ["quotes/year=2019/month=12.parquet", "rates/year=2019/month=12.parquet"]
     err = capsys.readouterr().err
@@ -252,6 +253,7 @@ def test_an_f_inner_run_missing_its_2024_pins_refuses_in_require_pins_before_any
     reader = qt._reader(qt._base(frames), calls)  # records every call; a refused run makes none
     with pytest.raises(fvi.FairValueRefusal) as caught:
         fr._f_run(src, out, "inner", fr._fill(pins), sel.FInputs(dropped, reader, "snap-1"))
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "table_absent" and caught.value.details["years"] == [2024]
     assert caught.value.details["paths"] == ["quotes/year=2024/month=02.parquet", "rates/year=2024/month=01.parquet",
                                              "rates/year=2024/month=02.parquet"]
@@ -305,6 +307,7 @@ def test_the_entry_coverage_log_counts_the_quote_files_built_so_far_with_an_eta(
     lines = [line for line in capsys.readouterr().err.splitlines() if "entry chunk=" in line]
     assert len(lines) == 2
     assert "quote_files=2/4" in lines[0] and "quote_files=4/4" in lines[1]
+    assert lines[1].endswith("quote_files=4/4 eta=0s")
     assert all("eta=" in line for line in lines)
 
 
@@ -348,3 +351,19 @@ def test_run_py_hands_the_registered_spec_to_the_sources_factory(tmp_path, monke
     assert run_py.main(runmod._argv(tmp_path, sources=runmod.FAKE)) == 0
     assert json.loads(capsys.readouterr().out) == {"stage": "inner"}
     assert len(calls) == 1 and calls[0].experiment_spec == {"windows": REG_BLOCK}
+
+
+def test_run_py_refuses_a_spec_that_differs_from_the_preregistered_one_before_the_sources_factory(tmp_path, monkeypatch, capsys):
+    run_py, calls = runmod._run_main(), []
+
+    def make(args):
+        calls.append(args)
+        return pnl.sources()
+    monkeypatch.setattr(size_width_prereg, "require_preregistration", OK)
+    monkeypatch.setattr(size_width_prereg, "load_spec", lambda spec_path=None: ({"windows": copy.deepcopy(REG_BLOCK)}, "OTHER"))
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
+    runmod._install(monkeypatch, make)
+    assert run_py.main(runmod._argv(tmp_path, sources=runmod.FAKE)) == 2
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refused["reason"] == "spec_not_preregistered"
+    assert calls == []
