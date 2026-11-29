@@ -12,6 +12,7 @@ import pytest
 
 from experiments import fair_value_inputs as fvi
 from experiments import size_pnl_readers as readers
+from experiments import size_pnl_tables
 from experiments import size_quantile_stage_b_entry as stage_b_entry
 from experiments import size_quantile_stage_b_fills as fills
 from experiments import size_quantile_stage_b_run as run_module
@@ -62,11 +63,12 @@ def _expected_rel(quotes, strikes=tuple(k for _, _, k in LEGS)):
     return sum(values) / len(values)
 
 
-def _world_for(tmp_path, monkeypatch, frames, plan, preds, *, fail_at=None, drop_pin=None):
+def _world_for(tmp_path, monkeypatch, frames, plan, preds, *, fail_at=None, drop_pin=None, real_fetch=None):
     """The fills fixtures (pinned tables, constants, A1b spec, pins file) with load_sources faked to the chain index,
     the M0 fetch and the admission, and the real enter_twin_p wrapped so each returned frame is kept in w.out_frames.
     ``preds`` maps event id to the M0 pred_abs_move (a NaN value or a missing id is no forecast). ``fail_at`` makes the
-    chain index raise on that call; ``drop_pin`` removes one table from the pins file."""
+    chain index raise on that call; ``drop_pin`` removes one table from the pins file. ``real_fetch``, when given,
+    is the fetch load_sources hands the driver instead of the fake."""
     w = sbf._world(tmp_path, monkeypatch, frames)
     w.index_calls, w.fetched, w.out_frames = [], [], []
     pred_frame = pd.DataFrame({"event_id": list(preds), "pred_abs_move": [float(v) for v in preds.values()],
@@ -92,7 +94,7 @@ def _world_for(tmp_path, monkeypatch, frames, plan, preds, *, fail_at=None, drop
         return types.SimpleNamespace(plan=plan, read_quotes=w.reader, snapshot_id="snap-1",
                                      expected_snapshot_id="snap-1", sealed_binding=w.sealed,
                                      close=lambda: w.closed.append(True), admitted=admitted, load_index=load_index,
-                                     fetch=fetch)
+                                     fetch=fetch if real_fetch is None else real_fetch)
 
     monkeypatch.setattr(fills, "load_sources", load_sources)
     real = stage_b_entry.enter_twin_p
@@ -328,3 +330,69 @@ def test_an_entry_chain_without_vol_input_is_a_counted_f_no_fair_value_non_trade
     assert _statuses(w.out_frames[0]) == {"E1": ("non_trade", "f_no_fair_value")}
     row = w.out_frames[0].iloc[0]
     assert pd.isna(row["debit"]) and pd.isna(row["rel_spread"])
+
+
+# ---------------------------------------------------------------------------
+# h. the REAL forecast adapter: size_pnl_tables.tables builds the fetch; only its table reads, calendar and label
+#    reads are fakes, and nothing in the adapter is stubbed
+# ---------------------------------------------------------------------------
+FORECAST_HASH = "tier4-manifest-entry-test"
+MAIN = types.SimpleNamespace(snapshot_id="snap-1", table_versions={
+    "tier4_forecasts": types.SimpleNamespace(manifest_hash=FORECAST_HASH)})
+CRUSH = types.SimpleNamespace(snapshot_id="crush-1", table_versions={
+    "iv_crush_targets": types.SimpleNamespace(manifest_hash="iv-crush-entry-test")})
+FORECAST_COLS = ["ticker", "event_date", "pred_abs_move", "pred_iv_crush_30"]
+
+
+def _real_fetch(plan, forecast_rows):
+    """The .fetch of a real size_pnl_tables.tables namespace over the plan's events and the given tier4_forecasts rows
+    (ticker, event_date, pred_abs_move, pred_iv_crush_30). The fake reads return whole tables and apply the batch
+    filter they are handed, as a scan does per batch; the adapter's own filtering and checks run unchanged."""
+    events = plan[["event_id", "ticker", "event_date", "session"]].assign(date_conflict=False,
+                                                                          event_cluster_id=plan["event_id"])
+    tables_by_name = {"earnings_events": events, "tier4_forecasts": pd.DataFrame(forecast_rows, columns=FORECAST_COLS)}
+
+    def read(repository, snapshot, table_name, columns, *, batch_filter=None, key_filter=(), max_object_bytes=None):
+        frame = tables_by_name[table_name][list(columns)]
+        return frame if batch_filter is None else batch_filter(frame)
+
+    def no_labels(*args, **kwargs):
+        raise AssertionError("the production fetch reads no label rows")
+
+    cal = types.SimpleNamespace(last_pre_print=lambda day, sess: day,
+                                first_post_print=lambda day, sess: day + pd.Timedelta(days=3))
+    admitted = readers.Admitted({"events": events[["event_id", "event_date"]], "excluded": {}})
+    no_records = types.SimpleNamespace(fragment_records=lambda snapshot, table_name: ())
+    ns = size_pnl_tables.tables(no_records, MAIN, admitted, crush_snapshot=CRUSH, max_object_bytes=1 << 20,
+                                expected_hash=FORECAST_HASH, read=read, label_rows=no_labels,
+                                calendar=lambda repository, snapshot, *, max_object_bytes: cal)
+    return ns.fetch
+
+
+def test_the_real_adapter_leaves_an_event_without_the_production_pair_undetermined_and_the_run_goes_on(
+        tmp_path, monkeypatch):
+    # The adapter requires the production forecast pair: P0's exp_pnl_sim cannot score without the crush forecast, and
+    # size_pnl_pool.put_means returns None. So E3 (a move but a NaN crush forecast) and E4 (a NaN move) are excluded
+    # like E2 (no tier4_forecasts row). The driver is not aborted by them.
+    forecasts = [("AAA", "2024-02-06", 6.0, -12.0),  # E1: both forecasts
+                 ("AAA", "2025-02-06", 6.0, np.nan),  # E3: move only
+                 ("BBB", "2025-02-06", np.nan, -12.0)]  # E4: NaN move
+    w = _world_for(tmp_path, monkeypatch, tfr._frames(), tfr.PLAN, {}, real_fetch=_real_fetch(tfr.PLAN, forecasts))
+    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    assert _statuses(w.out_frames[0]) == {
+        "E1": ("entered", None), "E2": ("undetermined", "forecast_missing"),
+        "E3": ("undetermined", "forecast_missing"), "E4": ("undetermined", "forecast_missing")}
+    entered = w.out_frames[0].set_index("event_id").loc["E1"]
+    assert float(entered["debit"]) == pytest.approx(EXPECTED_DEBIT, abs=1e-9)
+
+
+def test_the_real_adapter_with_no_event_holding_a_pair_refuses_the_run_as_empty_population(
+        tmp_path, monkeypatch, capsys):
+    forecasts = [("AAA", "2025-02-06", 6.0, np.nan), ("BBB", "2025-02-06", np.nan, -12.0)]  # no pair for any event
+    w = _world_for(tmp_path, monkeypatch, tfr._frames(), tfr.PLAN, {}, real_fetch=_real_fetch(tfr.PLAN, forecasts))
+    out = tmp_path / "out"
+    err = _refusal(lambda: sbf._drive(w, out, w.f_pins))
+    assert err.code == "EXPERIMENT_IDENTITY_CONFLICT" and err.problem.details["reason"] == "empty_population"
+    assert sorted(p.name for p in out.iterdir()) == [sbf.NAME, "stage_b_run_inputs.json"]
+    assert w.closed == [True] and w.out_frames == []
+    assert "entry coverage" not in capsys.readouterr().err

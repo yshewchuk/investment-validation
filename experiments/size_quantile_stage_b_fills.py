@@ -4,7 +4,8 @@ read; publishes stage_b_fill_inputs.json (stage_b_fill_inputs.v1). Prices nothin
 size_quantile_stage_b_entry; exit and worst-case marking are not built. Refusals: f_inputs_missing, f_pins_unreadable,
 input_too_large, fill_model_invalid, fill_model_id, input_unreadable, pins_invalid, constants_id_mismatch, variant_unknown,
 manifest_binding, snapshot_binding, fill_inputs_changed, plus the upstream sources refusals (unchanged codes); no
-fill_inputs file on a refusal."""
+fill_inputs file on a refusal.
+The ladder's option_chains reads are decode-capped like the F reader's (_chain_loader)."""
 import contextlib
 import json
 import os
@@ -79,6 +80,30 @@ def load_pins(path):
         raise qa._refuse("f_pins_unreadable", "the f pins are missing, not a regular file or not JSON") from None
 
 
+class _CappedScans:
+    """A repository whose every scan passes the decode cap; everything else is the wrapped repository's."""
+
+    def __init__(self, repository, cap):
+        self._repository, self._cap = repository, cap
+
+    def scan(self, query, *, table_name, max_object_bytes=None):
+        return self._repository.scan(query, table_name=table_name, max_object_bytes=self._cap)
+
+    def __getattr__(self, name):
+        return getattr(self._repository, name)
+
+
+def _chain_loader(repo, snap):
+    """The ladder's load_index over ``repo``; each option_chains fragment decode is capped at the F reader's cap."""
+    cap = size_width_f_chains.MAX_OBJECT_BYTES
+    load = size_pnl_ladder.default_load_index(_CappedScans(repo, cap), snap)
+
+    def load_index(keys):
+        with sources.chain_decode_cap(cap):
+            return load(keys)
+    return load_index
+
+
 def load_sources(sources_config):
     cfg = sources._config(sources_config)
     try:
@@ -99,7 +124,7 @@ def load_sources(sources_config):
         tables = size_pnl_tables.tables(repo, snap, admitted, crush_snapshot=crush, max_object_bytes=cap,
                                         expected_hash=cfg["production_hash"])
         read = size_width_f_chains.option_chain_reader(repo, snap, max_object_bytes=size_width_f_chains.MAX_OBJECT_BYTES)
-        index = size_pnl_ladder.default_load_index(repo, snap)
+        index = _chain_loader(repo, snap)
     except BaseException:
         conn.close()
         raise
