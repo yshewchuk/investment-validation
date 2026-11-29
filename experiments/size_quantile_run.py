@@ -1,7 +1,8 @@
 """EXP-190 Q6c: `python -m experiments.size_quantile_run --sources-config CFG --out-dir DIR [--tickers 50]
-[--spec-path SPEC]`. Writes run_inputs.json (size_quantile_run_inputs.v3, which also binds the panel and snapshot ids)
+[--spec-path SPEC]`. Writes run_inputs.json (size_quantile_run_inputs.v2, which also binds the panel and snapshot ids)
 before any fit, then fits/ and stage_a_report.json; a smoke writes fits/ and smoke_record.json (size_quantile_smoke.v1:
-timing, no verdict, score or ledger row). Years run from Y0 through the last sealed year. Manual-only."""
+timing, no verdict, score or ledger row). Years run from Y0 through the last sealed year; until W7 the full run refuses
+unless that year is 2025. Manual-only."""
 import argparse
 import functools
 import hashlib
@@ -98,7 +99,7 @@ def _run(sources_config, out_dir, tickers, **paths):
         sealed, chosen = (inputs["sealed"], None) if tickers is None else smoke_subset(inputs["sealed"], tickers)
         if tickers is not None:  # the full path runs this in run_stage_a, after run_inputs.json
             check_decision_dates(sealed, years)
-        body = {"schema_version": "size_quantile_run_inputs.v3", "mode": "full" if tickers is None else "smoke",
+        body = {"schema_version": "size_quantile_run_inputs.v2", "mode": "full" if tickers is None else "smoke",
                 "spec_hash": guard["spec_hash"], "preregistered_at": guard["preregistered_at"],
                 "plan_id": sealed["plan"]["plan_id"], "panel_id": sealed["panel_id"],
                 "snapshot_id": sealed["snapshot"].snapshot_id, "sealed_binding": sealed["binding"], "years": years,

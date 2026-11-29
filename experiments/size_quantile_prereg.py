@@ -1,5 +1,6 @@
-"""Pre-registration guard for EXP-190 (Stage A) and for a widened spec under its own new-id <id>_ directory. Fail-closed:
-a receipt with spec_hash_checked True, or OpsError. Refuses stage_b_pending before the ledger is read. Never writes
+"""Pre-registration guard for EXP-190 (Stage A) and for a widened spec under its own new-id <id>_ directory. The spec
+must be that registered <id>_/spec.yaml itself, not a copy elsewhere. Fail-closed: a receipt with spec_hash_checked True,
+or OpsError. Refuses stage_b_pending before the ledger is read. Never writes
 LEDGER.csv (no register function). Run with --check, optionally --spec-path SPEC.
 """
 import argparse
@@ -97,7 +98,9 @@ def require_preregistration(spec_path=SPEC_PATH, ledger_path=None, run_log_path=
     run_log = spec_path.parent / "results" / "run_log.jsonl" if run_log_path is None else Path(run_log_path)
     spec, digest = load_spec(spec_path)
     experiment_id = spec["id"]
-    check_id_free(experiments_dir, experiment_id)
+    own = check_id_free(experiments_dir, experiment_id)
+    if spec_path.resolve() != (own / "spec.yaml").resolve():
+        raise _refuse("spec_location_mismatch", f"spec is not {own.name}/spec.yaml in the experiments directory")
     stage_b = spec.get("stage_b")
     if not (isinstance(stage_b, dict) and stage_b.get("status") == "settled"):
         raise _refuse("stage_b_pending", "stage_b is not settled: part 2 has not merged")
