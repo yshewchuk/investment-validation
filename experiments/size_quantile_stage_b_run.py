@@ -12,6 +12,8 @@ from engine.v2.ops.errors import OpsError, fail
 from engine.v2.research.progress import decision, stage
 from experiments.memory_guard import rss_watchdog
 from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
+# Private on purpose until #3198: reuse Stage A's one atomic publisher and typed refusal (a copy would diverge).
+# Making them public means editing their provider module and its other importers, outside the K1 cleanup.
 from experiments.size_quantile_stage_a import _publish, _refuse
 from experiments.size_quantile_stage_b_receipt import bind_pass_receipt
 
