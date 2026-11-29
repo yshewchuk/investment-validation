@@ -98,6 +98,7 @@ def _setup(tmp, monkeypatch, *, pinned=None, written=None, skip_fit=False, input
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(quantiles_module, "open_sealed", fake_open)
     monkeypatch.setattr(quantiles_module, "training_labels", fake_labels)
+    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
     return SimpleNamespace(fx=fx, calls=calls, sealed=sealed)
 
 

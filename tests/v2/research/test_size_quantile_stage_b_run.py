@@ -7,6 +7,7 @@ import errno
 import json
 import os
 import shutil
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -128,6 +129,7 @@ def _snapshot(folder):
 def _gate_open(monkeypatch):
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
 
 
 def _permission_denied(*args, **kwargs):
@@ -561,7 +563,7 @@ def test_main_passes_the_arguments_positionally_to_run(monkeypatch, extra, ticke
     monkeypatch.setattr(run_module, "run", lambda *args, **kwargs: calls.append((args, kwargs)))
     argv = ["--sources-config", "sources-a.yaml", "--stage-a-dir", "stage-dir-b", "--out-dir", "out-dir-c", *extra]
     assert run_module.main(argv) == 0
-    assert calls == [(("sources-a.yaml", "stage-dir-b", "out-dir-c", tickers), {})]
+    assert calls == [(("sources-a.yaml", "stage-dir-b", "out-dir-c", tickers), {"f_pins": None})]
 
 
 def test_main_refuses_a_publish_failure_with_the_reason_on_stderr(tmp_path, monkeypatch, capsys):
