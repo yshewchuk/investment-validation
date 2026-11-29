@@ -1,7 +1,7 @@
-"""EXP-190 Stage B driver, slice K1: `python -m experiments.size_quantile_stage_b_run --sources-config CFG
---stage-a-dir DIR --out-dir DIR [--tickers N] [--no-ledger]`. K1 (once F6 is complete) binds the pass receipt, publishes
-stage_b_run_inputs.json, then refuses stage_b_stage_not_built. K1 loads no ticker panel and does not read
-sources_config (K2 does). Only artifact: stage_b_run_inputs.json (stage_b_run_inputs.v1); no report exists yet.
+"""EXP-190 Stage B driver, slice K2: `python -m experiments.size_quantile_stage_b_run --sources-config CFG
+--stage-a-dir DIR --out-dir DIR [--tickers N] [--no-ledger]`. K2 (once F6 is complete) binds the pass receipt,
+publishes stage_b_run_inputs.json, rebuilds the quantiles from sources_config (stage_b_quantiles.json), then
+refuses stage_b_stage_not_built. Artifacts: stage_b_run_inputs.json and stage_b_quantiles.json; no report yet.
 Shipped, runs passing the argument and pre-registration checks refuse stage_b_amendment_pending before Stage A I/O."""
 import argparse
 import os
@@ -13,6 +13,7 @@ from engine.v2.research.progress import decision, stage
 from experiments.memory_guard import rss_watchdog
 from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
 from experiments.size_quantile_stage_a import _publish, _refuse
+from experiments.size_quantile_stage_b_quantiles import rebuild_quantiles
 from experiments.size_quantile_stage_b_receipt import bind_pass_receipt
 
 CAP_BYTES = 8 * 2**30
@@ -39,8 +40,10 @@ def run(sources_config, stage_a_dir, out_dir, tickers=None, *, cap_bytes=CAP_BYT
             body = {"schema_version": "stage_b_run_inputs.v1", "spec_hash": digest, "pins": receipt["pins"],
                     "sources": receipt["sources"], "label": receipt["label"], "tickers": tickers}
             _publish(out, body, "stage_b_run_inputs.json", "run_inputs_changed")
-            decision("stage B run", "published stage_b_run_inputs.json; the first unbuilt stage is K2 (quantiles)")
-            raise _refuse("stage_b_stage_not_built", "K1 writes no report; the driver ends at the first unbuilt stage")
+            with stage("stage B quantiles"): rebuild_quantiles(sources_config, stage_a_dir, out, receipt["pins"], digest)
+            decision("stage B run", "published stage_b_run_inputs.json and stage_b_quantiles.json; the first unbuilt "
+                     "stage is K3 (fills)")
+            raise _refuse("stage_b_stage_not_built", "no report is written yet; the driver ends at the first unbuilt stage")
     except MemoryError:
         raise fail("RESOURCE_LIMIT_EXCEEDED", "stage B ran out of memory") from None
 
