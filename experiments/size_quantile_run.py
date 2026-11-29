@@ -1,10 +1,11 @@
 """EXP-190 Q6c: `python -m experiments.size_quantile_run --sources-config CFG --out-dir DIR [--tickers 50]
-[--spec-path SPEC]`. Writes run_inputs.json (size_quantile_run_inputs.v2, which also binds the panel and snapshot ids)
-before any fit, then fits/ and stage_a_report.json; a smoke writes fits/ and smoke_record.json (size_quantile_smoke.v1:
-timing, no verdict, score or ledger row). Years run from Y0 through the last sealed year; until W7 the full run refuses
-unless that year is 2025. A spec declaring `selection_binding: pre_selection` runs on a sealed, unrun search and
-refuses seal_unavailable unless the driver seal is recorded: B3 is not_testable (selection_absent) and the selection
-record is never read. Manual-only."""
+[--spec-path SPEC]`. Writes run_inputs.json (size_quantile_run_inputs.v2, which also binds the panel, snapshot ids
+and the windows block) before any fit, then fits/ and stage_a_report.json; a smoke writes fits/ and smoke_record.json
+(size_quantile_smoke.v1: timing, no verdict, score or ledger row). Years run from Y0 through the last sealed year. The
+spec's windows block (stage_a_windows) gives Y0 and outer_year: a computed Y0 that differs from its emit_from year
+refuses, and the full run refuses unless the last sealed year is outer_year. A spec declaring
+`selection_binding: pre_selection` runs on a sealed, unrun search and refuses seal_unavailable unless the driver
+seal is recorded: B3 is not_testable (selection_absent) and the selection record is never read. Manual-only."""
 import argparse
 import functools
 import hashlib
@@ -30,7 +31,7 @@ from experiments.size_quantile_b3 import bind_series
 from experiments.size_quantile_binding import bind_b3
 from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
 from experiments.size_quantile_sources import load_sealed_panel
-from experiments.size_quantile_stage_a import _publish, check_decision_dates, run_stage_a
+from experiments.size_quantile_stage_a import _publish, check_decision_dates, run_stage_a, stage_a_windows
 from experiments.size_quantile_walk import fit_walk_forward
 from experiments.size_quantile_y0 import y0_report
 
@@ -90,6 +91,7 @@ def _run(sources_config, out_dir, tickers, **paths):
     spec, digest = load_spec(paths.get("spec_path", SPEC_PATH))
     if digest != guard["spec_hash"]:
         raise fail("EXPERIMENT_IDENTITY_CONFLICT", "spec changed", details={"reason": "spec_changed"})
+    windows = stage_a_windows(spec)
     mode = size_pnl_inputs.selection_binding(spec)
     if mode:
         decision("quantile B3",
@@ -101,18 +103,21 @@ def _run(sources_config, out_dir, tickers, **paths):
     try:
         inputs = load_inputs(cfg, conn, store, binding_mode=mode)
         y0 = y0_report(inputs["sealed"], spec)
+        if int(y0["y0"]) != int(windows.emit_from[:4]):  # refuse before any artifact, for full and smoke alike
+            raise fail("INVALID_EXPERIMENT_SPEC", f"windows invalid: computed Y0 {y0['y0']} differs from the spec's "
+                       f"emit_from year {windows.emit_from[:4]}", details={"reason": "windows_invalid"})
         years = [str(y) for y in range(int(y0["y0"]), int(y0["sealed_years"][-1]) + 1)]
-        # Stage A's periods end in 2025 until W7; refuse before any artifact
-        if tickers is None and y0["sealed_years"][-1] != "2025":
+        # the full run's periods end in the spec's outer_year; refuse before any artifact
+        if tickers is None and y0["sealed_years"][-1] != str(windows.outer_year):
             raise fail("INVALID_EXPERIMENT_SPEC", "years invalid", details={"reason": "stage_a_years_invalid"})
         sealed, chosen = (inputs["sealed"], None) if tickers is None else smoke_subset(inputs["sealed"], tickers)
         if tickers is not None:  # the full path runs this in run_stage_a, after run_inputs.json
-            check_decision_dates(sealed, years)
+            check_decision_dates(sealed, years, windows)
         body = {"schema_version": "size_quantile_run_inputs.v2", "mode": "full" if tickers is None else "smoke",
                 "spec_hash": guard["spec_hash"], "preregistered_at": guard["preregistered_at"],
                 "plan_id": sealed["plan"]["plan_id"], "panel_id": sealed["panel_id"],
                 "snapshot_id": sealed["snapshot"].snapshot_id, "sealed_binding": sealed["binding"], "years": years,
-                "y0": y0,
+                "y0": y0, "windows": windows.block(),
                 "production_binding": inputs["production"]["binding"], "production_table_hash": inputs["table_hash"],
                 "b3_binding": inputs["b3"]["binding"], "smoke_tickers": chosen}
         record = _publish(out_dir, body, "run_inputs.json", "run_inputs_changed")

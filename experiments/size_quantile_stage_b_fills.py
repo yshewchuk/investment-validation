@@ -1,10 +1,10 @@
 """EXP-190 Stage B slice K3a: binds the model A fill inputs for the driver's fill stage. Order: fill_spec, load_pins,
 load_sources, size_width_f_select.open_run (A1b model A load order, then manifest and snapshot), all before any quote
 read; publishes stage_b_fill_inputs.json (stage_b_fill_inputs.v1). Prices nothing: TWIN-P entry is in
-size_quantile_stage_b_entry; exit and worst-case marking are not built. Refusals: f_inputs_missing, f_pins_unreadable,
-input_too_large, fill_model_invalid, fill_model_id, input_unreadable, pins_invalid, constants_id_mismatch, variant_unknown,
-manifest_binding, snapshot_binding, fill_inputs_changed, plus the upstream sources refusals (unchanged codes); no
-fill_inputs file on a refusal.
+size_quantile_stage_b_entry and its exit and worst-case marking in size_quantile_stage_b_exit. Refusals:
+f_inputs_missing, f_pins_unreadable, input_too_large, fill_model_invalid, fill_model_id, input_unreadable, pins_invalid,
+constants_id_mismatch, variant_unknown, manifest_binding, snapshot_binding, fill_inputs_changed, plus the
+upstream sources refusals (unchanged codes); no fill_inputs file on a refusal.
 The ladder's option_chains reads are decode-capped like the F reader's (_chain_loader)."""
 import contextlib
 import json

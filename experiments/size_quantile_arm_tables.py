@@ -2,33 +2,47 @@
 
 Pure over caller-loaded frames: no file I/O, no stored artifacts, no production caller yet (Q6 first).
 Part 1 only: per-rule `passed` flags for pass rules 1 (accuracy) and 3 (calibration), no combined pass verdict.
-Rule 2, conditional tests and Stage A verdict are part 2; the 8-of-10 and 5-of-10 quarter counts are design section 5.
+Rule 2, conditional tests and Stage A verdict are part 2. The periods and quarters come from `windows` (the spec's
+windows block; default REGISTERED); the quarter counts are required_quarters(number of quarters): 8 and 5 of 10
+when registered.
 """
 import numpy as np
 import pandas as pd
 
 from engine.v2.ops.errors import fail
-from engine.v2.research.progress import decision, stage
+from engine.v2.research.progress import Progress, decision, stage
+from experiments.experiment_windows import REGISTERED
 from experiments.size_pnl_contrast import RESAMPLES, SEED, bootstrap_interval
 from experiments.size_quantile_calibration import QCOLS
 from experiments.size_quantile_metrics import BANDS, Rules, coverage, crossing_rate, pinball
 
 LEVELS = Rules().levels
 NAMES = [f"p{round(a * 100)}" for a in LEVELS]
-PERIODS = {"2023H2": ("2023Q3", "2023Q4"), "2024": tuple(f"2024Q{k}" for k in range(1, 5)),
-           "2025": tuple(f"2025Q{k}" for k in range(1, 5))}
-QUARTERS = [q for qs in PERIODS.values() for q in qs]
-QUARTER_PERIOD = {q: p for p, qs in PERIODS.items() for q in qs}
-MIN_SCORED_SHARE, MIN_ACCURACY_QUARTERS, MIN_CALIBRATION_QUARTERS = 0.80, 8, 5
+MIN_SCORED_SHARE = 0.80
 NAN = float("nan")
+
+
+def period_quarters(windows):
+    """{period name: its quarters as "YYYYQk"} from windows.periods (each end exclusive)."""
+    return {name: tuple(str(q) for q in pd.period_range(pd.Timestamp(start), pd.Timestamp(end) - pd.Timedelta(days=1),
+                                                        freq="Q")) for name, start, end in windows.periods}
+
+
+PERIODS = period_quarters(REGISTERED)
+
+
+def required_quarters(n):
+    """(accuracy, calibration) quarters needed out of n: ceil(0.8 n) and ceil(0.5 n), in integer arithmetic."""
+    return (4 * n + 4) // 5, (n + 1) // 2
 
 
 def _mean(x):
     return float(np.mean(x)) if len(x) else NAN
 
 
-def _pair(arm, b0, events, raw):
-    """Input checks, then the admitted in-period events and each side's reason per event."""
+def _pair(arm, b0, events, raw, qp):
+    """Input checks, then the admitted in-period events (qp maps each in-period quarter to its period) and each
+    side's reason per event."""
     frames = [events, arm, b0] + ([] if raw is None else [raw])
     if not {"event_date", "ticker", "y", "m0", "m3"} <= set(events.columns) or not all(
             set(QCOLS + ["reason"]) <= set(f.columns) for f in (arm, b0)) or (
@@ -42,8 +56,8 @@ def _pair(arm, b0, events, raw):
     if dates.isna().any():
         raise ValueError("event_date must not be null")
     quarter = dates.dt.to_period("Q").astype(str)
-    inper = quarter.isin(QUARTERS)
-    ev = events[inper].assign(quarter=quarter[inper], period=quarter[inper].map(QUARTER_PERIOD),
+    inper = quarter.isin(list(qp))
+    ev = events[inper].assign(quarter=quarter[inper], period=quarter[inper].map(qp),
                               year=dates[inper].dt.year)
     y = ev["y"].to_numpy(dtype=float)
     if ev["ticker"].isna().any() or np.isinf(y).any() or (y < 0).any():
@@ -84,24 +98,27 @@ def _row(slice_name, label, m, a):
             "b0_crps": _mean(bc[np.isfinite(bc)]), "b0_n_crps": int(np.isfinite(bc).sum())}
 
 
-def accuracy_rule(periods_below, quarters_below, quarter_interval, ticker_interval) -> bool:
-    return bool(all(periods_below.values()) and quarters_below >= MIN_ACCURACY_QUARTERS
+def accuracy_rule(periods_below, quarters_below, quarter_interval, ticker_interval, quarters=10) -> bool:
+    return bool(all(periods_below.values()) and quarters_below >= required_quarters(quarters)[0]
                 and quarter_interval[1] < 0 and ticker_interval[1] < 0)
 
 
-def calibration_rule(quarters_no_worse) -> bool:
-    return all(c >= MIN_CALIBRATION_QUARTERS for c in quarters_no_worse.values())
+def calibration_rule(quarters_no_worse, quarters=10) -> bool:
+    return all(c >= required_quarters(quarters)[1] for c in quarters_no_worse.values())
 
 
-def evaluate_arm(name, arm, b0, events, *, raw=None, resamples=RESAMPLES, seed=SEED):
-    """Tables, scored share and pass rules 1 and 3 for one arm against B0; no verdict for the arm."""
+def evaluate_arm(name, arm, b0, events, *, raw=None, resamples=RESAMPLES, seed=SEED, windows=REGISTERED):
+    """Tables, scored share and pass rules 1 and 3 for one arm against B0 over the windows; no verdict for the arm."""
     try:
         with stage(f"quantile arm tables {name}"):
             if isinstance(resamples, bool) or not isinstance(resamples, (int, np.integer)) or resamples < 1:
                 raise ValueError("resamples must be an integer >= 1")
             if isinstance(seed, bool) or not isinstance(seed, (int, np.integer)) or seed < 0:
                 raise ValueError("seed must be a non-negative integer")
-            ev, arm_lab, b0_lab = _pair(arm, b0, events, raw)
+            pq = period_quarters(windows)
+            qp = {q: p for p, qs in pq.items() for q in qs}
+            quarters = list(qp)
+            ev, arm_lab, b0_lab = _pair(arm, b0, events, raw, qp)
             paired = (arm_lab == "scored") & (b0_lab == "scored")
             pid, sub = ev.index[paired], ev[paired]
             rawq = None if raw is None else raw.reindex(pid)[QCOLS].to_numpy(dtype=float)
@@ -119,7 +136,7 @@ def evaluate_arm(name, arm, b0, events, *, raw=None, resamples=RESAMPLES, seed=S
                  "quarter": sub["quarter"].to_numpy(), "period": sub["period"].to_numpy(),
                  "ticker": sub["ticker"].to_numpy()}
             share = []
-            for p in [*PERIODS, "pooled"]:
+            for p in [*pq, "pooled"]:
                 pm = np.ones(len(ev), bool) if p == "pooled" else (ev["period"] == p).to_numpy()
                 adm, pai = int(pm.sum()), int((paired & pm).sum())
                 s = pai / adm if adm else NAN
@@ -129,18 +146,23 @@ def evaluate_arm(name, arm, b0, events, *, raw=None, resamples=RESAMPLES, seed=S
             if len(set(a["quarter"])) < 2 or len(set(a["ticker"])) < 2:
                 reasons.append("bootstrap_too_few_groups")
             rows = [_row("pooled", "pooled", np.ones(len(y), bool), a)]
-            rows += [_row("period", p, a["period"] == p, a) for p in PERIODS]
-            rows += [_row("quarter", qq, a["quarter"] == qq, a) for qq in QUARTERS]
-            qmask = [a["quarter"] == qq for qq in QUARTERS]
+            progress, periods_below = Progress(f"quantile periods {name}", len(pq)), {}
+            for p in pq:
+                m = a["period"] == p
+                rows.append(_row("period", p, m, a))
+                periods_below[p] = _mean(a["pa"][m]) < _mean(a["pb"][m])
+                progress.tick()
+            rows += [_row("quarter", qq, a["quarter"] == qq, a) for qq in quarters]
+            qmask = [a["quarter"] == qq for qq in quarters]
             d = pa.mean(axis=1) - pb.mean(axis=1)
-            periods_below = {p: _mean(a["pa"][a["period"] == p]) < _mean(a["pb"][a["period"] == p]) for p in PERIODS}
             quarters_below = sum(_mean(a["pa"][m]) < _mean(a["pb"][m]) for m in qmask)
             iv = {k: bootstrap_interval(d, a[k], resamples=resamples, seed=seed)[1:] if len(set(a[k])) > 1
                   else (NAN, NAN) for k in ("quarter", "ticker")}
-            acc = accuracy_rule(periods_below, quarters_below, iv["quarter"], iv["ticker"]) if not reasons else None
+            acc = accuracy_rule(periods_below, quarters_below, iv["quarter"], iv["ticker"],
+                                quarters=len(quarters)) if not reasons else None
             no_worse = {b: sum(abs(_mean(a["cov"][b][m]) - nom) <= abs(_mean(a["covb"][b][m]) - nom) + 1e-12
                                for m in qmask) for b, (_, _, nom) in BANDS.items()}
-            cal = calibration_rule(no_worse) if not reasons else None
+            cal = calibration_rule(no_worse, quarters=len(quarters)) if not reasons else None
             drops = pd.DataFrame({"year": ev["year"].to_numpy(dtype=int)[~paired], "arm_reason": arm_lab[~paired],
                                   "b0_reason": b0_lab[~paired]})
             drops = drops.groupby(["year", "arm_reason", "b0_reason"]).size().reset_index(name="n")

@@ -181,7 +181,8 @@ def test_unknown_selection_binding_refuses_before_the_config_is_read(monkeypatch
 
 @pytest.mark.parametrize("declare", [PRE, None])
 def test_run_passes_the_declared_binding_mode_to_load_inputs(monkeypatch, tmp_path, declare):
-    world_, guard, out = rt._world(), base._guard(tmp_path, declare=declare), tmp_path / "out"
+    world_ = rt._world()  # the y0 stub is 2022, so the spec's windows start in 2022 too
+    guard, out = base._guard(tmp_path, declare=declare, windows=base.WINDOWS_2022, quarters=14), tmp_path / "out"
     inputs, seen = rt._inputs(world_, out), []
     rt._env(monkeypatch, world_, out)
 
