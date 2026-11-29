@@ -70,6 +70,7 @@ def _rows(scored, summary, months, started):
     order = {name: i for i, name in enumerate(sv.NAMES)}
     if taken["structure"].map(order).isna().any(): raise _bad("a taken row has a structure outside NAMES")
     if not np.isfinite(taken[list(MONEY)].to_numpy(dtype=float)).all(): raise _bad("a taken row has a non-finite money value")
+    if any(pd.to_datetime(taken[col]).isna().any() for col in ("entry_date", "exit_date")): raise _bad("a taken row has a missing entry_date or exit_date")
     return taken.sort_values("structure", key=lambda s: s.map(order), kind="mergesort", ignore_index=True)
 
 
@@ -79,7 +80,6 @@ def _table(rows, periods):
     for period in periods:
         window = sweep.WINDOWS[period]
         part = sweep.in_window(rows, window)
-        if part["exit_date"].isna().any(): raise _bad(f"a taken row of {period} has no exit_date")
         part = part[pd.to_datetime(part["exit_date"]) < window[1]]
         if part.empty: continue
         for label, mark in VIEW_ROWS:

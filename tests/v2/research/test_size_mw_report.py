@@ -440,6 +440,26 @@ def test_a_bad_scored_row_leaves_an_existing_report_byte_identical(tmp_path, edi
     assert (out / "REPORT.md").read_bytes() == b"an earlier report\n" and not list(out.glob("*.tmp"))
 
 
+def _text_date(months, month, col, value, row=0):
+    """``months[month]`` with ``col`` written as a text column: each date as YYYY-MM-DD, a missing date as null, and row ``row`` holding ``value``."""
+    frame = months[month].copy()
+    dates = [d.strftime("%Y-%m-%d") if pd.notna(d) else None for d in frame[col]]
+    dates[row] = value
+    frame[col] = pd.Series(dates, index=frame.index, dtype=pd.ArrowDtype(pa.string()))
+    months[month] = frame
+
+
+@pytest.mark.parametrize("value", [None, ""], ids=["null", "blank"])
+@pytest.mark.parametrize("placement", ["inside_a_window", "outside_every_window"])
+@pytest.mark.parametrize("col", ["entry_date", "exit_date"])
+def test_a_taken_row_with_a_missing_entry_or_exit_date_refuses_wherever_it_sits(tmp_path, col, placement, value):
+    months = _months()
+    months["2023-03"] = pd.DataFrame([_row("E10", NAMES[0], ("2023-03-05", "2023-03-05", "2023-03-20"), 10000, ((1.0, 2.0),) * 3)])
+    month = "2023-07" if placement == "inside_a_window" else "2023-03"  # 2023-03 is in no report window
+    _text_date(months, month, col, value)
+    _refused_message(_out(tmp_path, months), "a taken row has a missing entry_date or exit_date")
+
+
 def test_a_refusal_leaves_an_existing_report_byte_identical(tmp_path):
     out = _out(tmp_path)
     (out / "REPORT.md").write_bytes(b"an earlier report\n")
