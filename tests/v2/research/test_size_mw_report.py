@@ -1,0 +1,364 @@
+"""EXP-191 report tests (size_mw_report, the one-table M0 report at k = 1), the run.py report gates, and the end-to-end report of the
+synthetic world of the inner tests. Synthetic only: tmp_path, no ledger, no data/.
+
+Expected values are hand-written, or computed in this file from the quotes, the model A fills and the sizing rule. Nothing here calls
+size_mw_report, size_width_account or margin to make an expected value."""
+import hashlib
+import json
+import math
+
+import numpy as np
+import pandas as pd
+import pyarrow.parquet as pq
+import pytest
+
+from experiments import size_mw_prereg as guard, size_pnl_decisions as decisions, size_pnl_receipts as receipts
+from experiments import size_mw_report as report
+from experiments.size_pnl_shortvol import NAMES, Refusal
+from tests.v2.research.test_size_mw_inner import _chunk_2024, _inner, _prepare, _world
+from tests.v2.research.test_size_mw_prepare import FILL, RECEIPT, RUN_MODULE, _argv, _expected_file, isolated, passed_guard  # noqa: F401
+from tests.v2.research.test_size_width_a_run import _a_oracle
+from tests.v2.research.test_size_width_f_run import _quote, _traded, m0, stubbed  # noqa: F401
+
+FILL_BINDING = {"fill_model_id": "A", "constants_id": FILL["constants_id"], "fvf_id": FILL["fvf_id"], "variant": "primary"}
+HEADER = "| period | fill view | trades | funded | final equity $ | return % | max drawdown % |"
+SEP = "|---|---|---|---|---|---|---|"
+ROWS = ["| 2023H2 | model A | 2 | 2 | 199700.00 | -0.15 | -0.30 |", "| 2023H2 | mid | 2 | 2 | 199820.00 | -0.09 | -0.27 |",
+        "| 2023H2 | harsh | 2 | 2 | 199220.00 | -0.39 | -0.43 |", "| 2024 | model A | 2 | 1 | 200500.00 | 0.25 | 0.00 |",
+        "| 2024 | mid | 2 | 1 | 200520.00 | 0.26 | 0.00 |", "| 2024 | harsh | 2 | 1 | 200460.00 | 0.23 | 0.00 |"]
+
+
+def _sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _ts(d):
+    return None if d is None else pd.Timestamp(d)
+
+
+def _row(eid, structure, dates, secured, prices, status="taken"):
+    """One scored row: ``dates`` (event, entry, exit; None when declined), ``secured`` per contract, and each view's (entry debit, exit value)."""
+    (pe, px), (me, mx), (he, hx) = prices
+    return {"structure": structure, "event_id": eid, "event_date": _ts(dates[0]), "status": status, "entry_date": _ts(dates[1]),
+            "exit_date": _ts(dates[2]), "entry_cost": pe, "exit_value": px, "entry_cost_mid": me, "exit_value_mid": mx,
+            "entry_cost_harsh": he, "exit_value_harsh": hx, "secured_per_contract": secured}
+
+
+def _months():
+    """The five output months of the report world: 2023-07, 2023-08 (2023H2), 2023-12 (a trade that exits in 2024), 2024-02, 2024-03."""
+    t1 = _row("E1", NAMES[0], ("2023-07-05", "2023-07-05", "2023-07-20"), 10000, ((2.0, 3.0), (1.8, 3.0), (2.5, 2.8)))
+    t2 = _row("E2", NAMES[0], ("2023-08-10", "2023-08-10", "2023-08-25"), 10000, ((4.0, 2.0), (3.8, 2.0), (4.5, 1.6)))
+    dec = _row("E9", NAMES[0], ("2023-12-15", "2023-12-15", "2024-01-10"), 10000, ((1.0, 100.0),) * 3)  # huge P&L, in no period's account
+    t3 = _row("E3", NAMES[1], ("2024-02-05", "2024-02-05", "2024-02-20"), 20000, ((2.0, 7.0), (1.8, 7.0), (2.2, 6.8)))
+    declined = _row("E5", NAMES[2], ("2024-02-10", None, None), np.nan, ((np.nan, np.nan),) * 3, status="not_taken")
+    t4 = _row("E4", NAMES[1], ("2024-03-04", "2024-03-04", "2024-03-20"), 200000, ((2.0, 3.0),) * 3)  # unfunded: 200,000 secured
+    return {"2023-07": pd.DataFrame([t1]), "2023-08": pd.DataFrame([t2]), "2023-12": pd.DataFrame([dec]),
+            "2024-02": pd.DataFrame([t3, declined]), "2024-03": pd.DataFrame([t4])}
+
+
+def _build(out, months):
+    """A bound out-dir: population.json (its parquet is never read by the report) and the inner summary over ``months``, where a
+    False month is a burn-in month with no file."""
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "population.parquet").write_bytes(b"population parquet, not read by the report")
+    pop = receipts.write_receipt(out / "receipts" / "population.json", {"stage": "prepare", "inputs": {"spec_hash": RECEIPT["spec_hash"]},
+                                                                       "fill_model": FILL, "events": 4, "sources": {},
+                                                                       "population_sha256": _sha(out / "population.parquet")})
+    record = {}
+    for month, frame in months.items():
+        if frame is False:
+            record[month] = {"output": False}
+            continue
+        path = out / "models" / "M0" / "scored" / f"{month}.parquet"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        frame.to_parquet(path, index=False)
+        record[month] = {"output": True, "scored_sha256": _sha(path)}
+    receipts.write_receipt(_summary(out), {"stage": "inner", "model": "M0", "inputs_hash": "I", "population_receipt": pop["content_hash"],
+                                           "population_sha256": pop["population_sha256"], "fill_model": FILL_BINDING, "months": record,
+                                           "sources": {}, "report_inputs": "R"})
+
+
+def _out(tmp_path, months=None):
+    out = tmp_path / "out"
+    _build(out, _months() if months is None else months)
+    return out
+
+
+def _pop(out):
+    return out / "receipts" / "population.json"
+
+
+def _summary(out):
+    return out / "models" / "M0" / "receipts" / "inner_summary.json"
+
+
+def _rewrite(path, **changes):
+    """``path`` rewritten self-consistently: its body with ``changes`` and a fresh content_hash (write_receipt replays an existing receipt, so it goes first)."""
+    body = {k: v for k, v in receipts.load_receipt(path).items() if k != "content_hash"}
+    path.unlink()
+    return receipts.write_receipt(path, {**body, **changes})
+
+
+def _edit_text(path, old, new):
+    path.write_text(path.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+
+def _refused_as(out, reason, receipt=RECEIPT):
+    with pytest.raises(Refusal) as caught:
+        report.run(out, prereg=lambda: receipt)
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT" and caught.value.details["reason"] == reason
+    assert not (out / "REPORT.md").exists() and not list(out.glob("*.tmp"))
+
+
+def _frame(rows):
+    return pd.DataFrame(rows)
+
+
+# ---- A. the report of a bound world ------------------------------------------------------
+
+def test_the_report_writes_one_table_and_the_bound_text_and_a_rerun_is_identical(tmp_path, capsys):
+    out = _out(tmp_path)
+    (out / "models" / "M0" / "scored" / "2024-06.parquet").write_bytes(b"\x00 garbage, not parquet")  # unbound: never read
+    capsys.readouterr()
+    summary = report.run(out, prereg=lambda: RECEIPT)
+    captured = capsys.readouterr()
+    assert summary == {"stage": "report", "model": "M0", "months": 5, "periods": ["2023H2", "2024"]}
+    assert captured.out == ""
+    assert "[size_mw] stage=report start" in captured.err and "[size_mw] stage=report end" in captured.err
+    assert "[size_mw] report decision variant=primary output_months=5 unavailable=none" in captured.err
+    assert "size_mw report month 1/5" in captured.err and "size_mw report month 5/5" in captured.err and "eta=" in captured.err and "rss=" in captured.err
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    assert text.startswith("# EXP-191 report: M0 at production widths (k = 1)\n")
+    pop_hash = receipts.load_receipt(_pop(out))["content_hash"]
+    inner_hash = receipts.load_receipt(_summary(out))["content_hash"]
+    assert f"Bound: spec hash SPEC, population receipt hash {pop_hash}, inner summary content_hash {inner_hash}." in text
+    assert "Model A variant `primary`; structures " + ", ".join(NAMES) in text
+    assert [line for line in text.splitlines() if line.startswith("|")] == [HEADER, SEP, *ROWS]
+    assert text.count("| period |") == 1 and "**POST-HOC (EXP-191, model A)**" in text.splitlines()
+    assert "2025: not available (this report reads the inner stage only)." in text
+    assert "## Seven-structure $200,000 accounts, M0 at P" in text
+    assert str(out) not in text and not list(out.glob("*.tmp"))
+    before = (out / "REPORT.md").read_bytes()
+    report.run(out, prereg=lambda: RECEIPT)
+    assert (out / "REPORT.md").read_bytes() == before and not list(out.glob("*.tmp"))
+
+
+def test_a_summary_with_only_2024_months_marks_2023h2_unavailable_and_never_reads_a_burn_in_month(tmp_path, capsys):
+    months = {"2023-07": False, "2024-02": _months()["2024-02"]}
+    out = _out(tmp_path, months)
+    (out / "models" / "M0" / "scored" / "2023-07.parquet").write_bytes(b"garbage")  # a burn-in month is never read
+    summary = report.run(out, prereg=lambda: RECEIPT)
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    assert summary == {"stage": "report", "model": "M0", "months": 1, "periods": ["2024"]}
+    assert "2023H2: not available (no bound output month)." in text and "| 2023H2 |" not in text
+    assert [line for line in text.splitlines() if line.startswith("|")] == [
+        HEADER, SEP, "| 2024 | model A | 1 | 1 | 200500.00 | 0.25 | 0.00 |", "| 2024 | mid | 1 | 1 | 200520.00 | 0.26 | 0.00 |",
+        "| 2024 | harsh | 1 | 1 | 200460.00 | 0.23 | 0.00 |"]
+    assert "2025: not available" in text
+
+
+# ---- B. refusals: population_changed, and no REPORT.md or tmp file -------------------------
+
+@pytest.mark.parametrize("drop_population", [False, True], ids=["population_present", "population_missing"])
+def test_no_inner_summary_refuses_model_stage_missing_before_anything_else_is_read(tmp_path, monkeypatch, drop_population):
+    out = _out(tmp_path)
+    _summary(out).unlink()
+    if drop_population:
+        _pop(out).unlink()
+
+    def no_read(*args, **kwargs):
+        raise AssertionError("a scored file was read without an inner summary")
+    monkeypatch.setattr(report.frozen_state_io, "read_hashed", no_read)
+    _refused_as(out, "model_stage_missing")
+
+
+@pytest.mark.parametrize("mutate, receipt", [
+    pytest.param(lambda out: _pop(out).unlink(), None, id="population_missing"),
+    pytest.param(lambda out: _edit_text(_pop(out), '"events": 4', '"events": 5'), None, id="population_edited"),
+    pytest.param(lambda out: _rewrite(_pop(out), events=5), None, id="population_rewritten"),
+    pytest.param(lambda out: _rewrite(_summary(out), population_sha256="0" * 64), None, id="summary_population_sha256_differs"),
+    pytest.param(lambda out: _edit_text(_summary(out), '"model": "M0"', '"model": "M1"'), None, id="summary_edited"),
+    pytest.param(lambda out: _rewrite(_summary(out), stage="prepare"), None, id="summary_stage_wrong"),
+    pytest.param(lambda out: _rewrite(_summary(out), model="M1"), None, id="summary_model_wrong"),
+    pytest.param(lambda out: None, {**RECEIPT, "spec_hash": "OTHER"}, id="spec_hash_differs"),
+    pytest.param(lambda out: None, {**RECEIPT, "fill_model": {**FILL, "fvf_id": "0" * 64}}, id="guard_fill_differs"),
+    pytest.param(lambda out: _rewrite(_summary(out), fill_model={**FILL_BINDING, "fill_model_id": "F"}), None, id="binding_fill_model_id"),
+    pytest.param(lambda out: _rewrite(_summary(out), fill_model={**FILL_BINDING, "constants_id": "0" * 64}), None, id="binding_constants_id"),
+    pytest.param(lambda out: _rewrite(_summary(out), fill_model={**FILL_BINDING, "fvf_id": "1" * 64}), None, id="binding_fvf_id"),
+    pytest.param(lambda out: _rewrite(_summary(out), fill_model={**FILL_BINDING, "variant": "bogus"}), None, id="binding_variant"),
+    pytest.param(lambda out: _rewrite(_summary(out), months={**receipts.load_receipt(_summary(out))["months"], "../x": {"output": True, "scored_sha256": "0" * 64}}),
+                 None, id="bad_month_key"),
+    pytest.param(lambda out: (out / "models" / "M0" / "scored" / "2024-03.parquet").unlink(), None, id="bound_scored_file_missing"),
+])
+def test_a_changed_binding_refuses_population_changed(tmp_path, mutate, receipt):
+    out = _out(tmp_path)
+    mutate(out)
+    _refused_as(out, "population_changed", receipt or RECEIPT)
+
+
+def test_a_scored_file_replaced_by_a_symlink_to_an_identical_copy_is_refused(tmp_path):
+    out = _out(tmp_path)
+    path = out / "models" / "M0" / "scored" / "2023-08.parquet"
+    copy = tmp_path / "copy.parquet"
+    copy.write_bytes(path.read_bytes())
+    path.unlink()
+    path.symlink_to(copy)
+    _refused_as(out, "population_changed")
+
+
+def test_a_scored_file_whose_bytes_changed_is_never_parsed(tmp_path, monkeypatch):
+    out = _out(tmp_path)
+    other = tmp_path / "other.parquet"
+    _frame([_row("E8", NAMES[0], ("2023-08-11", "2023-08-11", "2023-08-26"), 10000, ((1.0, 2.0),) * 3)]).to_parquet(other, index=False)
+    bad = other.read_bytes()
+    (out / "models" / "M0" / "scored" / "2023-08.parquet").write_bytes(bad)  # the second bound file, with other bytes
+    real = pq.read_metadata
+
+    def spy(source, *args, **kwargs):
+        if source.getvalue() == bad:
+            raise AssertionError("parsed a scored file whose sha256 does not match")
+        return real(source, *args, **kwargs)
+    monkeypatch.setattr(pq, "read_metadata", spy)
+    _refused_as(out, "population_changed")
+
+
+def test_a_scored_file_that_decodes_past_the_cap_is_refused_before_it_is_decoded(tmp_path, monkeypatch):
+    months = _months()
+    months["2024-03"] = _frame([_row("E4", NAMES[1], ("2024-03-04", "2024-03-04", "2024-03-20"), 200000, ((2.0, 3.0),) * 3)]).assign(event_id="E" + "x" * 200000)
+    out = _out(tmp_path, months)  # the file is small on disk, large once decoded
+    monkeypatch.setattr(decisions, "MAX_DECISIONS_BYTES", 50_000)
+    with pytest.raises(Refusal) as caught:
+        report.run(out, prereg=lambda: RECEIPT)
+    assert caught.value.details["reason"] == "population_changed" and "MAX_DECISIONS_BYTES" in str(caught.value)
+    assert not (out / "REPORT.md").exists()
+
+
+def _drop_harsh_exit(months):
+    months["2024-02"] = months["2024-02"].drop(columns="exit_value_harsh")
+
+
+def _nan_mid_entry(months):
+    months["2023-08"] = months["2023-08"].assign(entry_cost_mid=np.nan)
+
+
+def _null_exit(months):
+    months["2023-07"] = months["2023-07"].assign(exit_date=None)
+
+
+def _unknown_structure(months):
+    months["2024-02"] = months["2024-02"].replace({NAMES[1]: "XX"})
+
+
+@pytest.mark.parametrize("edit", [_drop_harsh_exit, _nan_mid_entry, _null_exit, _unknown_structure],
+                         ids=["missing_column", "nan_money_on_a_taken_row", "null_exit_date", "unknown_structure"])
+def test_a_bad_scored_row_refuses_population_changed(tmp_path, edit):
+    months = _months()
+    edit(months)
+    _refused_as(_out(tmp_path, months), "population_changed")
+
+
+def test_a_refusal_leaves_an_existing_report_byte_identical(tmp_path):
+    out = _out(tmp_path)
+    (out / "REPORT.md").write_bytes(b"an earlier report\n")
+    with pytest.raises(Refusal):
+        report.run(out, prereg=lambda: {**RECEIPT, "spec_hash": "OTHER"})
+    assert (out / "REPORT.md").read_bytes() == b"an earlier report\n" and not list(out.glob("*.tmp"))
+
+
+def test_a_late_failure_at_the_write_leaves_no_report_and_no_tmp(tmp_path, monkeypatch):
+    out = _out(tmp_path)
+
+    def boom(*args, **kwargs):
+        raise OSError("late failure")
+    monkeypatch.setattr(report.os, "replace", boom)
+    with pytest.raises(OSError):
+        report.run(out, prereg=lambda: RECEIPT)
+    assert not (out / "REPORT.md").exists() and not list(out.glob("*.tmp"))
+
+
+# ---- C. run.py: the report stage gates ------------------------------------------------------
+
+def _report_argv(tmp_path, *extra):
+    """The report argv with a missing --expected file and a sources module that does not exist: neither is read by the report stage."""
+    argv = _argv(tmp_path, tmp_path / "missing.json", sources_spec="no_such_module_exp191:make")
+    argv[1] = "report"
+    return argv + list(extra)
+
+
+def test_the_report_stage_succeeds_unbounded_without_expected_or_sources(tmp_path, monkeypatch, capsys, passed_guard):
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
+    _out(tmp_path)
+    code = RUN_MODULE.main(_report_argv(tmp_path))
+    captured = capsys.readouterr()
+    assert code == 0 and json.loads(captured.out) == {"stage": "report", "model": "M0", "months": 5, "periods": ["2023H2", "2024"]}
+
+
+def test_the_guard_refuses_the_report_stage_first_on_an_empty_out_dir(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)
+    code = RUN_MODULE.main(_report_argv(tmp_path))
+    refusal = json.loads(capsys.readouterr().out)
+    assert code == 2 and refusal["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refusal["reason"] == "planned_row_missing"
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("extra", [["--model", "M0"], ["--f-pins", "x.json"], ["--f-quotes", "m:f"], ["--fill-variant", "primary"]])
+def test_an_inner_only_flag_on_report_refuses_before_anything_is_read(tmp_path, capsys, passed_guard, extra):
+    code = RUN_MODULE.main(_report_argv(tmp_path, *extra))
+    refusal = json.loads(capsys.readouterr().out)
+    assert code == 2 and refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "inner_only_flags"
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_report_refusal_exits_two_with_its_reason(tmp_path, capsys, passed_guard):
+    code = RUN_MODULE.main(_report_argv(tmp_path))  # no inner stage has run
+    refusal = json.loads(capsys.readouterr().out)
+    assert code == 2 and refusal["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refusal["reason"] == "model_stage_missing"
+
+
+# ---- D. end to end through the real inner stage and run.py ---------------------------------
+
+def _walk(oracles):
+    """The test's own account walk: every trade is open at once, equity stays at 200,000 while they are open, and trades are visited by
+    secured cash, largest first. A trade funds floor(min(max(0.25 * headroom / secured, 1), headroom / secured)) contracts, with
+    headroom = 0.66 * equity - open secured, when that is at least 1."""
+    open_secured, funded = 0.0, []
+    for o in sorted(oracles, key=lambda x: -x["secured"]):
+        headroom = 0.66 * 200000.0 - open_secured
+        contracts = math.floor(min(max(0.25 * headroom / o["secured"], 1.0), headroom / o["secured"]))
+        if contracts >= 1:
+            open_secured += contracts * o["secured"]
+            funded.append((contracts, o))
+    return funded
+
+
+def test_the_report_of_the_synthetic_world_matches_the_account_oracle(tmp_path, monkeypatch, capsys, m0, stubbed):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    _prepare(src, out, receipt)
+    _inner(src, out, frames, pins, receipt)
+    monkeypatch.setattr(guard, "require_preregistration", lambda *a, **k: receipt)
+    capsys.readouterr()
+    argv = _argv(tmp_path, _expected_file(tmp_path))
+    argv[1] = "report"
+    assert RUN_MODULE.main(argv) == 0
+    assert json.loads(capsys.readouterr().out) == {"stage": "report", "model": "M0", "months": 1, "periods": ["2024"]}
+    scored = pd.read_parquet(out / "models" / "M0" / "scored" / "2024-02.parquet")
+    taken = scored[scored["status"] == "taken"]
+    chunk, pos = _chunk_2024()
+    oracles = []
+    for rec in taken.to_dict("records"):
+        traded = _traded(chunk, pos, str(rec["event_id"]), rec["structure"])
+        legs = [(float(chunk["strike"][leg["idx"]]), leg["side"] == "buy", float(leg["qty"])) for leg in traded]
+        debit, proceeds = _a_oracle(traded, chunk, "primary")
+        mid = sum(q * (1.0 if buy else -1.0) * _quote(k)[0] for k, buy, q in legs)  # the quotes are the same on entry and exit: mid exit = mid entry
+        oracles.append({"secured": sum(100.0 * q * k for k, buy, q in legs if not buy), "primary": (debit, proceeds), "mid": (mid, mid),
+                        # the harsh exit is not priced independently here: it is taken from the scored row
+                        "harsh": (sum(q * (_quote(k)[2] if buy else -_quote(k)[1]) for k, buy, q in legs), float(rec["exit_value_harsh"]))})
+    assert oracles and all(o["secured"] > 0 for o in oracles)
+    funded, rows = _walk(oracles), []
+    for label, view in (("model A", "primary"), ("mid", "mid"), ("harsh", "harsh")):
+        pnl = sum(c * 100.0 * (o[view][1] - o[view][0]) for c, o in funded)
+        final = 200000.0 + pnl
+        rows.append(f"| 2024 | {label} | {len(oracles)} | {len(funded)} | {final:.2f} | {100 * (final / 200000.0 - 1):.2f} | {100 * min(0.0, final / 200000.0 - 1):.2f} |")
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    assert [line for line in text.splitlines() if line.startswith("|")] == [HEADER, SEP, *rows]
+    assert "2023H2: not available (no bound output month)." in text
