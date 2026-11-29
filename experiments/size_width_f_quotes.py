@@ -58,6 +58,21 @@ def _admit(plan):
         raise fvi.FairValueRefusal("plan_invalid", "plan: null, duplicate event_id, bad ticker, bad date, or misordered dates")
 
 
+def table_paths(dates):  # The sorted relative table paths the observation dates need: quotes for each normalised date, rates for each date and its lookback.
+    obs = [pd.Timestamp(d).normalize() for d in dates]
+    lagged = obs + [d - pd.Timedelta(days=fvi.RATE_LOOKBACK_DAYS) for d in obs]
+    return sorted({f"quotes/year={d.year}/month={d.month:02d}.parquet" for d in obs} | {f"rates/year={d.year}/month={d.month:02d}.parquet" for d in lagged})
+
+
+def require_pins(plan, pinned):  # The table paths the stage plan needs for its entry and exit dates; a path with no F pin refuses table_absent (after one stderr line) before any quote is read.
+    needed = table_paths([*plan["entry_date"], *plan["exit_date"]])
+    if missing := [r for r in needed if r not in pinned]:
+        years = sorted({int(r.split("year=")[1][:4]) for r in missing})
+        _LOG.warning("[f_pins] refused: reason=table_absent years=%s missing=%d", years, len(missing))
+        raise fvi.FairValueRefusal("table_absent", "no F pin for tables the stage plan needs", years=years, paths=missing)
+    return needed
+
+
 def _price(rows, vols, side, price=None):
     """batches start about every fvr.BATCH_ROWS rows and never split an expiry (a batch may exceed it); input order kept."""
     price = price or fvf.leg_fills
@@ -121,10 +136,7 @@ class FQuotes:
         rows = fvi.bind_quotes(rows, snapshot_id=self._ids[0], expected_snapshot_id=self._ids[1]).reset_index(drop=True)
         rows[fvi.VOL_KEYS] = fvi._norm(rows, fvi.VOL_KEYS)
         rows = rows.merge(expiries, on=_EXPIRY, how="inner").reset_index(drop=True)
-        obs = expiries["obs_date"]
-        lagged = pd.concat([obs, obs - pd.Timedelta(days=fvi.RATE_LOOKBACK_DAYS)])
-        rels = sorted({f"quotes/year={d.year}/month={d.month:02d}.parquet" for d in obs}
-                      | {f"rates/year={d.year}/month={d.month:02d}.parquet" for d in lagged})
+        rels = table_paths(expiries["obs_date"])
         if missing := [r for r in rels if r not in self._pins["files"]]:
             raise fvi.FairValueRefusal("table_absent", "no pin for a needed table", paths=missing)
         tables = fvi.load_tables(self._root, manifest_sha256=self._pins["manifest_sha256"], vol_scale=self._scales[0],
