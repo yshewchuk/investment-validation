@@ -1,4 +1,4 @@
-"""EXP-191 S1a part 2b: the minimal one-table report of M0 at production widths (k = 1), manual-only. Refusal order: the guard, model_stage_missing, then
+"""EXP-191 S1a part 2b: the minimal one-table report of M0 at production widths (k = 1), manual-only; the P rows are the taken rows with width_arm '1.0'. Refusal order: the guard, model_stage_missing, then
 population_changed. It reads only the bound receipts and scored files (never a source, the population parquet or an unbound file); REPORT.md is written last, on success only."""
 import os, sys, tempfile, time
 from pathlib import Path
@@ -16,7 +16,7 @@ from experiments.size_pnl_shortvol import Refusal
 
 PERIODS, VIEW_ROWS = ("2023H2", "2024"), (("model A", "primary"), ("mid", "mid"), ("harsh", "harsh"))
 MONEY = ("entry_cost", "exit_value", "entry_cost_mid", "exit_value_mid", "entry_cost_harsh", "exit_value_harsh", "secured_per_contract")
-COLUMNS = ["event_id", "event_date", "structure", "status", "entry_date", "exit_date", *MONEY]
+COLUMNS = ["event_id", "event_date", "structure", "status", "width_arm", "entry_date", "exit_date", *MONEY]
 HEADERS = ["period", "fill view", "trades", "funded", "final equity $", "return %", "max drawdown %"]
 
 
@@ -56,15 +56,15 @@ def _decode(data, month, used):
 
 
 def _rows(scored, summary, months, started):
-    """The taken rows of the bound output months, by structure in NAMES order, then month, then file order. Each file is hashed
-    before anything parses it, and _decode bounds what it decodes, across all files."""
+    """The P rows (taken, width_arm '1.0') of the bound output months, by structure in NAMES order, then month, then file order. Each file is hashed
+    before anything parses it, and _decode bounds what it decodes, across all files; the month check covers all rows."""
     parts, used = [], [0, 0]
     for done, month in enumerate(months, start=1):
         found = frozen_state_io.read_hashed(scored / f"{month}.parquet", decisions.MAX_DECISIONS_BYTES, "scored file is larger than MAX_DECISIONS_BYTES")
         if found is None or found[0] != "sha256:" + summary["months"][month]["scored_sha256"]: raise _bad(f"scored file {month} does not match its bound sha256")
         frame = _decode(found[1], month, used)
         if not (pd.to_datetime(frame["event_date"]).dt.strftime("%Y-%m").eq(month).fillna(False)).all(): raise _bad(f"scored file {month} has a row dated outside its month")
-        parts.append(frame[frame["status"] == "taken"])
+        parts.append(frame[(frame["status"] == "taken") & (frame["width_arm"] == "1.0")])
         driver._progress("size_mw report", done, len(months), started)
     taken = pd.concat(parts or [pd.DataFrame(columns=COLUMNS)], ignore_index=True)
     order = {name: i for i, name in enumerate(sv.NAMES)}

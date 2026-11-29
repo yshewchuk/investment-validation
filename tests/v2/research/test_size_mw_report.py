@@ -37,10 +37,10 @@ def _ts(d):
     return None if d is None else pd.Timestamp(d)
 
 
-def _row(eid, structure, dates, secured, prices, status="taken"):
-    """One scored row: ``dates`` (event, entry, exit; None when declined), ``secured`` per contract, and each view's (entry debit, exit value)."""
+def _row(eid, structure, dates, secured, prices, status="taken", width_arm="1.0"):
+    """One scored row: ``dates`` (event, entry, exit; None when declined), ``secured`` per contract, each view's (entry debit, exit value), and the width arm ("1.0" is the P rule)."""
     (pe, px), (me, mx), (he, hx) = prices
-    return {"structure": structure, "event_id": eid, "event_date": _ts(dates[0]), "status": status, "entry_date": _ts(dates[1]),
+    return {"structure": structure, "event_id": eid, "event_date": _ts(dates[0]), "status": status, "width_arm": width_arm, "entry_date": _ts(dates[1]),
             "exit_date": _ts(dates[2]), "entry_cost": pe, "exit_value": px, "entry_cost_mid": me, "exit_value_mid": mx,
             "entry_cost_harsh": he, "exit_value_harsh": hx, "secured_per_contract": secured}
 
@@ -196,6 +196,48 @@ def test_a_trade_exiting_on_the_window_end_is_excluded_and_one_exiting_the_day_b
     text = (out / "REPORT.md").read_text(encoding="utf-8")
     # hand count: 2023-07 E1, 2023-08 E2 and E7 (exits 2023-12-31) are in 2023H2; E6 exits on 2024-01-01 and is out
     assert [line.split("|")[3].strip() for line in text.splitlines() if line.startswith("| 2023H2 |")] == ["3", "3", "3"]
+
+
+def _base_months():
+    """The report world with 2024-03 unbound and 2024-02 holding only the declined row: 2024 has no P trade, and 2023H2 is ROWS[:3]."""
+    months = _months()
+    del months["2024-03"]
+    months["2024-02"] = pd.DataFrame([_row("E5", NAMES[2], ("2024-02-10", None, None), np.nan, ((np.nan, np.nan),) * 3, status="not_taken")])
+    return months
+
+
+def _other_arms(months):
+    """Other width arms of the events in the P rows, with very large P&L: a 0.5 row and an E row for E1 in 2023-07, and an E row for E5 in
+    2024-02, where E5's only P row is declined. Every row of the two files carries k = 1.0, so a filter on k would take them in."""
+    huge, e1, e5 = ((2.0, 1000.0), (1.8, 1000.0), (2.5, 1000.0)), ("2023-07-05", "2023-07-05", "2023-07-20"), ("2024-02-10", "2024-02-10", "2024-02-25")
+    months["2023-07"] = pd.concat([months["2023-07"], _frame([_row("E1", NAMES[0], e1, 10000, huge, width_arm="0.5"),
+                                                             _row("E1", NAMES[0], e1, 10000, huge, width_arm="E")])], ignore_index=True).assign(k=1.0)
+    months["2024-02"] = pd.concat([months["2024-02"], _frame([_row("E5", NAMES[2], e5, 10000, huge, width_arm="E")])], ignore_index=True).assign(k=1.0)
+
+
+def _report(out_dir, months):
+    out = _out(out_dir, months)
+    report.run(out, prereg=lambda: RECEIPT)
+    return out, (out / "REPORT.md").read_text(encoding="utf-8")
+
+
+def test_taken_rows_of_other_width_arms_never_enter_the_p_account(tmp_path):
+    plain_out, plain = _report(tmp_path / "plain", _base_months())
+    months = _base_months()
+    _other_arms(months)
+    arms_out, arms = _report(tmp_path / "arms", months)
+    scored = pd.read_parquet(arms_out / "models" / "M0" / "scored" / "2023-07.parquet")
+    assert set(scored.loc[scored["status"] == "taken", "width_arm"]) == {"1.0", "0.5", "E"}  # the other arms are really in the file
+    lines = [line for line in arms.splitlines() if "population receipt hash" not in line]
+    assert lines == [line for line in plain.splitlines() if "population receipt hash" not in line]  # equal but for the bound hashes line
+    assert [line for line in lines if line.startswith("|")] == [HEADER, SEP, *ROWS[:3]]
+    assert "2024: not available (no reportable trade in its bound months)." in arms
+
+
+def test_a_bound_scored_file_without_width_arm_refuses_population_changed(tmp_path):
+    out = _out(tmp_path)
+    _scored(out, "2023-07", lambda path: _months()["2023-07"].drop(columns="width_arm").to_parquet(path, index=False))
+    _refused_message(out, "lacks a needed column")
 
 
 # ---- B. refusals: population_changed, and no REPORT.md or tmp file -------------------------
@@ -547,7 +589,9 @@ def test_the_report_of_the_synthetic_world_matches_the_account_oracle(tmp_path, 
     assert RUN_MODULE.main(argv) == 0
     assert json.loads(capsys.readouterr().out) == {"stage": "report", "model": "M0", "months": 1, "periods": ["2024"]}
     scored = pd.read_parquet(out / "models" / "M0" / "scored" / "2024-02.parquet")
-    taken = scored[scored["status"] == "taken"]
+    arms = set(scored.loc[scored["status"] == "taken", "width_arm"])
+    assert "E" in arms and arms - {"1.0"}  # the file holds taken rows of other width arms, E among them: the P filter is not vacuous
+    taken = scored[(scored["status"] == "taken") & (scored["width_arm"] == "1.0")]
     chunk, pos = _chunk_2024()
     oracles = []
     for rec in taken.to_dict("records"):

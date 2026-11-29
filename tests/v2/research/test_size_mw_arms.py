@@ -13,13 +13,18 @@ from experiments import size_mw_arms as arms, size_mw_inner as inner, size_mw_pr
 from experiments import size_pnl_shortvol as sv
 from tests.v2.research import test_size_mw_prepare as mp
 from tests.v2.research import test_size_width_f_run as f_run
-from tests.v2.research.test_size_mw_inner import _chunk_2024, _inner, _prepare, _refused, _world  # noqa: F401
+from tests.v2.research.test_size_mw_inner import _chunk_2024, _inner, _narrow, _prepare, _refused, _world  # noqa: F401
 from tests.v2.research.test_size_mw_outer import _inner_done, _no_outer_writes, _outer, pools  # noqa: F401
 from tests.v2.research.test_size_mw_prepare import isolated  # noqa: F401
 from tests.v2.research.test_size_width_a_run import _a_oracle
 from tests.v2.research.test_size_width_f_run import _quote, m0, stubbed  # noqa: F401
 
 CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
+
+
+@pytest.fixture(autouse=True)
+def _narrow_grid(monkeypatch):
+    _narrow(monkeypatch)
 
 
 def _per_arm(m0_=0, m3=0, elog=0, nlog=0):
@@ -181,7 +186,11 @@ def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts
     assert not scored.empty
     assert set(scored["event_id"].astype(str)) == {"E1", "E2"}
     assert set(scored["structure"]) == {"TWIN-P", "TWIN-P5", "CND-PS", "BFLY-P", "BFLY-P5", "RAMP7", "CTR5"}
-    pairs = list(zip(scored["event_id"].astype(str), scored["structure"]))
+    assert set(scored["width_arm"]) == {"1.0", "1.5", "E"}
+    triples = list(zip(scored["event_id"].astype(str), scored["structure"], scored["width_arm"]))
+    assert len(triples) == 14 * 3 and len(set(triples)) == 14 * 3  # 2 events x 7 structures x 3 width arms, one row each
+    base_rows = scored[scored["width_arm"] == "1.0"]
+    pairs = list(zip(base_rows["event_id"].astype(str), base_rows["structure"]))
     assert len(pairs) == 14 and len(set(pairs)) == 14  # 2 events x 7 structures, one row each
     assert (scored["f_M3"] == 5.5).all()
     body = receipts.load_receipt(mdir / "receipts" / "inner_summary.json")
@@ -207,7 +216,7 @@ def test_the_m3_inner_taken_rows_match_an_independent_oracle_at_its_own_forecast
     _inner(src, out, frames, pins, receipt)  # M0 first
     _inner(src, out, frames, pins, receipt, model="M3")
     scored = pd.read_parquet(out / "models" / "M3" / "scored" / "2024-02.parquet")
-    taken = scored[scored["status"] == "taken"]
+    taken = scored[(scored["status"] == "taken") & (scored["width_arm"] == "1.0")]
     assert len(taken) >= 1
     chunk, pos = _chunk_2024()
     # Hand pin, TWIN-P on E1 at 5.5: width_moneyness = (5.5 / 100) / 1.5 = 0.0367 of spot 100, so up1 sits at 103.67 and snaps to the
