@@ -153,7 +153,7 @@ def _patch_b3(monkeypatch, b3, calls=None):
     binding = {"rule": b3["rule"], "m3_candidate_id": b3["m3_candidate_id"],
                "b3_candidate_id": b3["b3_candidate_id"]}
 
-    def fake_bind_b3(plan, selection):
+    def fake_bind_b3(plan, selection, binding_mode=None):
         if calls is not None:
             calls.append(("bind_b3", plan, selection, binding))
         return binding
@@ -210,13 +210,16 @@ def _planned_row(digest):
             "sharpe_trade": "", "promoted": "False"}
 
 
-def _guard(case, *, settled=True, min_donors=30):
+def _guard(case, *, settled=True, min_donors=30, declare=None):
     """A tmp copy of the real spec (settled unless told otherwise, tail minimum set to min_donors), its PLANNED ledger
-    row and one EXP-190 directory. stage_b.status is set explicitly either way."""
+    row and one EXP-190 directory. stage_b.status is set explicitly either way. declare, when given, is the spec's
+    top-level selection_binding (hash-covered)."""
     spec = yaml.safe_load(REAL_SPEC.read_text(encoding="utf-8"))
     spec["distribution_tails"]["min_donors"] = min_donors
     spec["stage_b"] = {**spec["stage_b"], "status": "settled" if settled else "pending_decisions"}
     spec["amendments"] = []
+    if declare is not None:
+        spec["selection_binding"] = declare
     if settled:
         spec["preregistered_at"] = STAMP
     (case / "exps" / "EXP-190_x").mkdir(parents=True)
