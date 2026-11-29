@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
+import pyarrow as pa
 
 from engine.v2.data.errors import DataError, fail
 from engine.v2.foundation import ArtifactError, canonical_json, to_document
@@ -192,6 +193,65 @@ def test_workers_never_publish_beyond_cumulative_cap(tmp_path, monkeypatch, cap)
         data.conn.close()
 
 
+@pytest.mark.parametrize("cap, k", [(lambda sizes: sum(sizes[:2]) - 1, 1), (lambda sizes: sum(sizes) - 1, 3)],
+                         ids=["refuse_at_second", "refuse_at_last"])
+def test_adverse_reservation_order_cannot_move_parent_refusal(tmp_path, monkeypatch, cap, k):
+    sizes = _serial_sizes(tmp_path / "control")
+    assert len(sizes) == 4
+    data, request, _ = _fixture(tmp_path / "capped")
+    ran, calls, armed = {}, [], [False]
+    real_admit = internal._admit_object
+
+    def recording_admit(size, total, limits):
+        if armed[0]:
+            calls.append((size, total))
+        return real_admit(size, total, limits)
+
+    class ReverseExecutor:
+        def __init__(self, workers, *, mp_context, initializer, initargs):
+            initializer(*initargs)
+
+        def map(self, fn, starts, stops):
+            units = list(zip(starts, stops))
+            done = {unit: fn(*unit) for unit in reversed(units)}
+            ran.update(done)
+            armed[0] = True
+            return iter([done[unit] for unit in units])
+
+        def shutdown(self, **kwargs):
+            pass
+
+    monkeypatch.setattr(internal, "admit_source", lambda *args, **kwargs: None)
+    monkeypatch.setattr(internal, "_admit_object", recording_admit)
+    monkeypatch.setattr(pool, "ProcessPoolExecutor", ReverseExecutor)
+    monkeypatch.setattr(pool, "_SETUP", None)
+    cpu, io = pa.cpu_count(), pa.io_thread_count()
+    pool._worker.cache_clear()
+    request = {**request, "limits": {**request["limits"], "max_total_bytes": cap(sizes)}}
+    build = partial(pool.records, repository=data.repository, request=request,
+                    admit_producer=_without_source_admission, workers=2)
+    try:
+        before_rows = catalog_rows(data.conn)
+        before_objects = _object_bytes(data)
+        with pytest.raises(DataError) as caught:
+            internal._materialize(data.repository, data.snapshot,
+                                  producer=history._admitted_producer(request),
+                                  build_records=build, **request)
+        assert str(caught.value) == "RESULT_LIMIT_EXCEEDED: history output exceeds physical byte limits"
+        assert calls == [(sizes[i], sum(sizes[:i + 1])) for i in range(k + 1)]
+        flat = [record for unit in sorted(ran) for record in ran[unit][0]]
+        assert any(flat[i] is None for i in range(k))
+        assert catalog_rows(data.conn) == before_rows
+        after_objects = _object_bytes(data)
+        published = sum(len(v) for key, v in after_objects.items() if key not in before_objects)
+        assert published <= request["limits"]["max_total_bytes"]
+    finally:
+        pool._worker.cache_clear()
+        pa.set_cpu_count(cpu)
+        pa.set_io_thread_count(io)
+        data.conn.close()
+
+
 def test_worker_object_refusal_publishes_no_objects(tmp_path, monkeypatch):
     sizes = _serial_sizes(tmp_path / "control")
     data, request, _ = _fixture(tmp_path / "refused")
@@ -248,6 +308,7 @@ def test_cumulative_cap_precedes_a_later_packed_failure(tmp_path, monkeypatch):
     with pytest.raises(DataError) as caught:
         _call(tmp_path, TWO_UNITS, limits=limits)
     assert caught.value.code == "RESULT_LIMIT_EXCEEDED"
+    assert str(caught.value) == "RESULT_LIMIT_EXCEEDED: history output exceeds physical byte limits"
 
 
 def test_records_concatenate_in_unit_order(tmp_path, monkeypatch):
