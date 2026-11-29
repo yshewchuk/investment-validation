@@ -9,6 +9,7 @@ import math
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
@@ -262,15 +263,16 @@ def test_a_scored_file_whose_bytes_changed_is_never_parsed(tmp_path, monkeypatch
     _refused_as(out, "population_changed")
 
 
-def test_a_scored_file_that_decodes_past_the_cap_is_refused_before_it_is_decoded(tmp_path, monkeypatch):
+def test_a_scored_file_whose_footer_exceeds_the_decoded_budget_is_refused_before_any_decode(tmp_path, monkeypatch):
     months = _months()
-    months["2024-03"] = _frame([_row("E4", NAMES[1], ("2024-03-04", "2024-03-04", "2024-03-20"), 200000, ((2.0, 3.0),) * 3)]).assign(event_id="E" + "x" * 200000)
-    out = _out(tmp_path, months)  # the file is small on disk, large once decoded
-    monkeypatch.setattr(decisions, "MAX_DECISIONS_BYTES", 50_000)
-    with pytest.raises(Refusal) as caught:
-        report.run(out, prereg=lambda: RECEIPT)
-    assert caught.value.details["reason"] == "population_changed" and "MAX_DECISIONS_BYTES" in str(caught.value)
-    assert not (out / "REPORT.md").exists()
+    months["2023-07"] = _frame([_row("E1", NAMES[0], ("2023-07-05", "2023-07-05", "2023-07-20"), 10000, ((2.0, 3.0),) * 3)]).assign(event_id="E" + "x" * 200000)
+    out = _out(tmp_path, months)  # the first file in order: small on disk, large once decoded
+    monkeypatch.setattr(report.diag, "MAX_DECODED_BYTES", 50_000)
+
+    def no_decode(*args, **kwargs):
+        raise AssertionError("a scored file was decoded past its footer budget")
+    monkeypatch.setattr(pq.ParquetFile, "read", no_decode)
+    _refused_message(out, "decoded size or row budget")
 
 
 def test_a_scored_file_larger_than_the_cap_is_refused_and_writes_no_report(tmp_path, monkeypatch):
@@ -280,6 +282,110 @@ def test_a_scored_file_larger_than_the_cap_is_refused_and_writes_no_report(tmp_p
         report.run(out, prereg=lambda: RECEIPT)
     assert caught.value.details["reason"] == "population_changed" and "larger than MAX_DECISIONS_BYTES" in str(caught.value)
     assert not (out / "REPORT.md").exists() and not list(out.glob("*.tmp"))
+
+
+def _refused_message(out, text):
+    with pytest.raises(Refusal) as caught:
+        report.run(out, prereg=lambda: RECEIPT)
+    assert caught.value.details["reason"] == "population_changed" and text in str(caught.value)
+    assert not (out / "REPORT.md").exists() and not list(out.glob("*.tmp"))
+
+
+def _scored(out, month, writer):
+    """Rewrite one bound scored file with ``writer(path)``, and bind its new sha256 in the inner summary."""
+    path = out / "models" / "M0" / "scored" / f"{month}.parquet"
+    writer(path)
+    months = {**receipts.load_receipt(_summary(out))["months"], month: {"output": True, "scored_sha256": _sha(path)}}
+    _rewrite(_summary(out), months=months)
+
+
+def _delta(path, frame):
+    pq.write_table(pa.Table.from_pandas(frame, preserve_index=False), path, use_dictionary=False, column_encoding={"event_id": "DELTA_BYTE_ARRAY"})
+
+
+def _listed(path, frame):
+    frame.assign(event_id=pd.Series([["E1"]] * len(frame), index=frame.index)).to_parquet(path, index=False)
+
+
+LONG = "E" + "x" * 10_000  # one event_id: a single dictionary entry on disk, 10,001 bytes for each row once expanded
+
+
+def _long(month, n=100):
+    """``n`` taken rows of LONG, all dated in ``month``: small encoded, large expanded."""
+    return _frame([_row(LONG, NAMES[0], (f"{month}-05", f"{month}-05", f"{month}-20"), 10000, ((1.0, 2.0),) * 3) for _ in range(n)])
+
+
+@pytest.mark.parametrize("writer", [_delta, _listed], ids=["delta_byte_array", "list_typed"])
+def test_a_column_of_an_expanding_encoding_or_another_type_is_refused(tmp_path, writer):
+    out = _out(tmp_path)
+    _scored(out, "2023-07", lambda path: writer(path, _months()["2023-07"]))
+    _refused_message(out, "another type or encoding")
+
+
+def test_a_dictionary_column_that_expands_past_the_budget_is_refused_before_it_expands(tmp_path, monkeypatch):
+    out = _out(tmp_path, {"2023-07": _long("2023-07")})
+    footer = pq.read_metadata(out / "models" / "M0" / "scored" / "2023-07.parquet")
+    encoded = sum(footer.row_group(i).column(j).total_uncompressed_size for i in range(footer.num_row_groups) for j in range(footer.num_columns))
+    assert encoded < 500_000 < 100 * len(LONG)  # the footer fits the budget; the expansion does not
+    monkeypatch.setattr(report.diag, "MAX_DECODED_BYTES", 500_000)
+    reads, real = [], pq.ParquetFile.read
+
+    def spy(self, *args, **kwargs):
+        table = real(self, *args, **kwargs)
+        reads.append(pa.types.is_dictionary(table.schema.field("event_id").type))
+        return table
+    monkeypatch.setattr(pq.ParquetFile, "read", spy)
+    _refused_message(out, "decoded size or row budget")
+    assert reads == [True]  # the only read kept event_id dictionary-encoded: nothing was expanded before the refusal
+
+
+def test_the_row_budget_is_checked_across_files(tmp_path, monkeypatch):
+    out = _out(tmp_path)  # six rows in five files, none of them over two
+    monkeypatch.setattr(report.diag, "MAX_ROWS", 5)
+    _refused_message(out, "decoded size or row budget")
+    monkeypatch.setattr(report.diag, "MAX_ROWS", 6)
+    assert report.run(out, prereg=lambda: RECEIPT)["months"] == 5
+
+
+def test_the_decoded_byte_budget_accumulates_across_files(tmp_path, monkeypatch):
+    monkeypatch.setattr(report.diag, "MAX_DECODED_BYTES", 800_000)
+    one = _out(tmp_path / "one", {"2023-07": _long("2023-07", 50)})  # about 0.5 MB decoded: under the budget
+    assert report.run(one, prereg=lambda: RECEIPT)["months"] == 1
+    out = _out(tmp_path / "three", {m: _long(m, 50) for m in ("2023-07", "2023-08", "2023-09")})  # each under; about 1.5 MB together
+    _refused_message(out, "decoded size or row budget")
+
+
+def test_a_month_with_no_taken_rows_is_accepted_and_gives_no_rows(tmp_path):
+    months = _months()
+    del months["2024-03"]
+    declined = _frame([_row("E5", NAMES[2], ("2024-02-10", None, None), np.nan, ((np.nan, np.nan),) * 3, status="not_taken")])
+    months["2024-02"] = pd.concat([pd.DataFrame(columns=report.COLUMNS), declined], ignore_index=True)  # as inner builds a month with no taken rows
+    out = _out(tmp_path, months)
+    summary = report.run(out, prereg=lambda: RECEIPT)
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    assert summary == {"stage": "report", "model": "M0", "months": 4, "periods": ["2023H2"]}
+    assert "| 2024 |" not in text and "2024: not available (no reportable trade in its bound months)." in text
+
+
+def test_a_null_event_date_in_an_arrow_written_column_is_refused_as_dated_outside_its_month(tmp_path):
+    months = _months()
+    months["2024-02"] = months["2024-02"].assign(event_date=pd.Series([pd.Timestamp("2024-02-05"), None], dtype=pd.ArrowDtype(pa.timestamp("ns"))))
+    _refused_message(_out(tmp_path, months), "dated outside its month")
+
+
+def test_extra_columns_outside_columns_are_never_decoded(tmp_path, monkeypatch):
+    months = _months()
+    months["2024-02"] = months["2024-02"].assign(extra=pd.Series([[1, 2]] * 2))
+    names, real = [], pq.ParquetFile.read
+
+    def spy(self, *args, **kwargs):
+        table = real(self, *args, **kwargs)
+        names.append(table.column_names)
+        return table
+    monkeypatch.setattr(pq.ParquetFile, "read", spy)
+    out = _out(tmp_path, months)
+    assert report.run(out, prereg=lambda: RECEIPT)["months"] == 5
+    assert names and all(n == report.COLUMNS for n in names)  # the extra list-typed column is never read
 
 
 def _drop_harsh_exit(months):
@@ -340,15 +446,16 @@ def test_a_refusal_leaves_an_existing_report_byte_identical(tmp_path):
     assert (out / "REPORT.md").read_bytes() == b"an earlier report\n" and not list(out.glob("*.tmp"))
 
 
-def test_a_late_failure_at_the_write_leaves_no_report_and_no_tmp(tmp_path, monkeypatch):
+def test_a_late_failure_at_the_write_leaves_an_earlier_report_byte_identical_and_no_tmp(tmp_path, monkeypatch):
     out = _out(tmp_path)
+    (out / "REPORT.md").write_bytes(b"an earlier report\n")
 
     def boom(*args, **kwargs):
         raise OSError("late failure")
     monkeypatch.setattr(report.os, "replace", boom)
     with pytest.raises(OSError):
         report.run(out, prereg=lambda: RECEIPT)
-    assert not (out / "REPORT.md").exists() and not list(out.glob("*.tmp"))
+    assert (out / "REPORT.md").read_bytes() == b"an earlier report\n" and not list(out.glob("*.tmp"))
 
 
 # ---- C. run.py: the report stage gates ------------------------------------------------------

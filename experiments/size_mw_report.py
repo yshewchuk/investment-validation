@@ -1,10 +1,6 @@
-"""EXP-191 S1a part 2b: the minimal one-table report of M0 at production widths (k = 1), manual-only. Refusal order: the guard,
-model_stage_missing (no inner summary), then population_changed for everything else. It reads only the bound receipts and the bound
-scored files (never a source, the population parquet or an unbound file). REPORT.md is written last, and only on success."""
-import os
-import sys
-import tempfile
-import time
+"""EXP-191 S1a part 2b: the minimal one-table report of M0 at production widths (k = 1), manual-only. Refusal order: the guard, model_stage_missing, then
+population_changed. It reads only the bound receipts and scored files (never a source, the population parquet or an unbound file); REPORT.md is written last, on success only."""
+import os, sys, tempfile, time
 from pathlib import Path
 
 import numpy as np
@@ -14,14 +10,11 @@ import pyarrow.parquet as pq
 
 from engine.v2.foundation import fsync_directory
 from engine.v2.models import frozen_state_io
-from experiments import size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts
-from experiments import size_pnl_report as tables, size_pnl_shortvol as sv, size_width_account as account, size_width_driver as driver
-from experiments import size_width_f_views as views, size_width_sweep as sweep
+from experiments import size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_report as tables, size_pnl_shortvol as sv, size_width_account as account, size_width_diag as diag, size_width_driver as driver, size_width_f_views as views, size_width_sweep as sweep
 from experiments.size_mw_inner import _refuse
 from experiments.size_pnl_shortvol import Refusal
 
-PERIODS = ("2023H2", "2024")
-VIEW_ROWS = (("model A", "primary"), ("mid", "mid"), ("harsh", "harsh"))
+PERIODS, VIEW_ROWS = ("2023H2", "2024"), (("model A", "primary"), ("mid", "mid"), ("harsh", "harsh"))
 MONEY = ("entry_cost", "exit_value", "entry_cost_mid", "exit_value_mid", "entry_cost_harsh", "exit_value_harsh", "secured_per_contract")
 COLUMNS = ["event_id", "event_date", "structure", "status", "entry_date", "exit_date", *MONEY]
 HEADERS = ["period", "fill view", "trades", "funded", "final equity $", "return %", "max drawdown %"]
@@ -42,19 +35,35 @@ def _bind(summary, pop, receipt):
     return bound["variant"]
 
 
+def _decode(data, month, used):
+    """One scored file's COLUMNS, read only after its footer passes: typed and encoded as diag allows, within the budget of all files so far."""
+    pf = pq.ParquetFile(data)
+    schema, md = pf.schema_arrow, pf.metadata
+    if not set(COLUMNS) <= set(schema.names): raise _bad(f"scored file {month} lacks a needed column")
+    chunks = [c for c in (md.row_group(i).column(j) for i in range(md.num_row_groups) for j in range(md.num_columns)) if c.path_in_schema in COLUMNS]
+    if not all(diag._allowed(schema.field(c).type) or pyarrow.types.is_null(schema.field(c).type) for c in COLUMNS) or any(not set(c.encodings) <= diag.ENCODINGS for c in chunks):
+        raise _bad(f"scored file {month} has a column of another type or encoding")
+    used[0] += sum(c.total_uncompressed_size for c in chunks)
+    used[1] += md.num_rows
+    if used[0] > diag.MAX_DECODED_BYTES or used[1] > diag.MAX_ROWS: raise _bad(f"scored file {month} exceeds the decoded size or row budget")
+    data.seek(0)
+    table = pq.ParquetFile(data, read_dictionary=[c for c in COLUMNS if diag._is_text(schema.field(c).type)]).read(columns=COLUMNS)
+    used[0] += sum(diag._expanded(table.column(c)) for c in COLUMNS if pyarrow.types.is_dictionary(table.schema.field(c).type))
+    if used[0] > diag.MAX_DECODED_BYTES: raise _bad(f"scored file {month} exceeds the decoded size or row budget")
+    for i, field in enumerate(table.schema):  # dictionary columns become their value type, as in size_width_diag
+        if pyarrow.types.is_dictionary(field.type): table = table.set_column(i, field.name, table.column(i).cast(field.type.value_type))
+    return table.to_pandas()
+
+
 def _rows(scored, summary, months, started):
     """The taken rows of the bound output months, by structure in NAMES order, then month, then file order. Each file is hashed
-    before anything parses it, and its footer bounds the decode."""
-    parts = []
+    before anything parses it, and _decode bounds what it decodes, across all files."""
+    parts, used = [], [0, 0]
     for done, month in enumerate(months, start=1):
         found = frozen_state_io.read_hashed(scored / f"{month}.parquet", decisions.MAX_DECISIONS_BYTES, "scored file is larger than MAX_DECISIONS_BYTES")
         if found is None or found[0] != "sha256:" + summary["months"][month]["scored_sha256"]: raise _bad(f"scored file {month} does not match its bound sha256")
-        meta = pq.read_metadata(found[1])
-        if sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups)) > decisions.MAX_DECISIONS_BYTES: raise _bad(f"scored file {month} decodes past MAX_DECISIONS_BYTES")
-        found[1].seek(0)
-        frame = pd.read_parquet(found[1])
-        if not set(COLUMNS) <= set(frame.columns): raise _bad(f"scored file {month} lacks a needed column")
-        if not (pd.to_datetime(frame["event_date"]).dt.strftime("%Y-%m") == month).all(): raise _bad(f"scored file {month} has a row dated outside its month")
+        frame = _decode(found[1], month, used)
+        if not (pd.to_datetime(frame["event_date"]).dt.strftime("%Y-%m").eq(month).fillna(False)).all(): raise _bad(f"scored file {month} has a row dated outside its month")
         parts.append(frame[frame["status"] == "taken"])
         driver._progress("size_mw report", done, len(months), started)
     taken = pd.concat(parts or [pd.DataFrame(columns=COLUMNS)], ignore_index=True)
@@ -81,11 +90,9 @@ def _table(rows, periods):
 
 def _text(summary, pop, receipt, variant, body, periods, bound):
     unavailable = [f"{p}: not available (no bound output month)." if p not in bound else f"{p}: not available (no reportable trade in its bound months)." for p in PERIODS if p not in periods]
-    blocks = ["# EXP-191 report: M0 at production widths (k = 1)",
-              f"Model A variant `{variant}`; structures {', '.join(sv.NAMES)}; one cash-secured $200,000 account per period, started fresh; a trade counts in a period when its event date is in it and it exits before the period ends; each view funds at its own debit; the taken set is model A's; mid and harsh never decide.",
-              f"Bound: spec hash {receipt['spec_hash']}, population receipt hash {pop['content_hash']}, inner summary content_hash {summary['content_hash']}.",
-              *unavailable, "2025: not available (this report reads the inner stage only).",
-              "## Seven-structure $200,000 accounts, M0 at P", "**POST-HOC (EXP-191, model A)**", tables.md_table(HEADERS, body)]
+    blocks = ["# EXP-191 report: M0 at production widths (k = 1)", f"Model A variant `{variant}`; structures {', '.join(sv.NAMES)}; one cash-secured $200,000 account per period, started fresh; a trade counts in a period when its event date is in it and it exits before the period ends; each view funds at its own debit; the taken set is model A's; mid and harsh never decide.",
+              f"Bound: spec hash {receipt['spec_hash']}, population receipt hash {pop['content_hash']}, inner summary content_hash {summary['content_hash']}.", *unavailable,
+              "2025: not available (this report reads the inner stage only).", "## Seven-structure $200,000 accounts, M0 at P", "**POST-HOC (EXP-191, model A)**", tables.md_table(HEADERS, body)]
     return "\n\n".join(blocks) + "\n"
 
 
