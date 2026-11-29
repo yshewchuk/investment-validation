@@ -13,7 +13,8 @@ import pandas as pd
 
 from experiments import size_width_f_counts as fcounts, size_width_f_report_inputs as ri, size_width_f_rows
 from experiments.size_pnl_straddle import EXIT_UNQUOTED
-from experiments.size_width_sweep import WINDOWS
+from experiments.experiment_windows import REGISTERED
+from experiments.size_width_sweep import inner_names, period_spans
 from experiments.size_pnl_ladder import _rss_mib
 from experiments.size_width_fills import Trade
 
@@ -25,16 +26,16 @@ _NONTRADE = ["arm", "structure", "k", "year", "metric", "reason", "count"]
 _NONTRADE_OUT = ["arm", "draws", "structure", "k", "year", "metric", "reason", "count"]
 
 
-def open_store(out, stage, pricing):
+def open_store(out, stage, pricing, windows=REGISTERED):
     """A Store for an F run stage; None for current pricing, which records nothing and calls nothing new."""
-    return Store(out, stage, pricing.fills.quotes, getattr(pricing.fills, "model", None)) if size_width_f_rows.is_f(pricing) else None
+    return Store(out, stage, pricing.fills.quotes, getattr(pricing.fills, "model", None), windows) if size_width_f_rows.is_f(pricing) else None
 
 
 class Store:
-    def __init__(self, out, stage, quotes, model=None):
+    def __init__(self, out, stage, quotes, model=None, windows=REGISTERED):
         self.out, self.stage, self.quotes, self.keys, self.taken_buf, self.parts, self.flags, self.n = out, stage, quotes, [], [], {}, [], 0
         self.arm_counts = {}  # arm -> one count frame per sweep counted (A1.4)
-        self.bind = {} if model is None else model.columns()
+        self.bind, self.windows = ({} if model is None else model.columns()), windows
 
     def _resolved(self, sweep, chunk, events, triples):
         """(position, event_id, structure, k, resolved legs) for each (event_id, structure, k) triple of the chunk."""
@@ -42,14 +43,16 @@ class Store:
         for eid, name, k in triples:
             yield pos[eid], eid, name, k, sweep.pricing.resolve(chunk, pos[eid], name, pred[eid])[0]
 
-    def print_entry_coverage(self, chunks):
-        """Builds each distinct consecutive chunk's entry table (cached for the sweep), then prints the merged entry coverage."""
-        last, done, started = None, 0, time.monotonic()
+    def print_entry_coverage(self, chunks, needed=()):
+        """Builds each distinct consecutive chunk's entry table (cached for the sweep), then prints the merged entry coverage; each chunk line also counts the ``needed`` quote files built so far."""
+        last, done, started, want = None, 0, time.monotonic(), set(needed)
         for chunk in chunks:
             if chunk is not last:
                 self.quotes.table(chunk)
                 done += 1
-                print(f"[f_store] entry chunk={done} elapsed={time.monotonic() - started:.1f}s rss={_rss_mib():.0f}MiB", file=sys.stderr)
+                got, elapsed = len(want & set(getattr(self.quotes, "table_hashes", {}))), time.monotonic() - started
+                eta = "n/a" if got == 0 else f"{elapsed * (len(needed) - got) / got:.0f}s"
+                print(f"[f_store] entry chunk={done} elapsed={elapsed:.1f}s rss={_rss_mib():.0f}MiB quote_files={got}/{len(needed)} eta={eta}", file=sys.stderr)
             last = chunk
         counts = ri.merge_counts(self.quotes.coverage) if self.quotes.coverage else pd.DataFrame(columns=ri.POINT_COLS)
         print("[f_store] entry coverage\n" + counts[counts["point"] == "entry"].to_csv(index=False), file=sys.stderr, end="")
@@ -77,7 +80,7 @@ class Store:
         rows = []
         for name in sweep.names:
             for k in sweep.ks:
-                for window in (WINDOWS["2023H2"], WINDOWS["2024"]):
+                for window in [period_spans(self.windows)[w] for w in inner_names(self.windows)]:
                     got, group = fcounts.nontrades(sweep, name, k, window), {"arm": arm, "structure": name, "k": float(k), "year": window[0].year}
                     rows.append({**group, "metric": "candidates", "reason": "", "count": got["candidates"]})
                     rows += [{**group, "metric": "nontrade", "reason": reason, "count": n} for reason, n in got["reasons"].items()]

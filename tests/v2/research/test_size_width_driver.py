@@ -11,6 +11,7 @@ from engine.chain_index import price_structure_indexed
 from engine.fills import FillModel
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError, fail
+from experiments import experiment_windows
 from experiments import size_pnl_driver as base
 from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as receipts
@@ -19,6 +20,7 @@ from experiments import size_width_band as band
 from experiments import size_width_choices as choices
 from experiments import size_width_deviation as deviation
 from experiments import size_width_driver as driver
+from experiments import size_width_prereg
 from experiments import size_width_fake as fake
 from experiments import size_width_pricing as seam
 from experiments import size_width_report as report
@@ -37,6 +39,12 @@ NAME = "CND-PS"
 @pytest.fixture(autouse=True)
 def bounded(monkeypatch):
     monkeypatch.setenv("BOUNDED_RUN_NESTED", "1")
+
+
+@pytest.fixture(autouse=True)
+def registered_windows(monkeypatch):
+    """run() reads the spec's windows block; the fake receipts' spec hash is "SPEC", so the spec under it carries the registered windows."""
+    monkeypatch.setattr(size_width_prereg, "load_spec", lambda spec_path=None: ({"windows": experiment_windows.REGISTERED.block()}, "SPEC"))
 
 
 def _m0_table():
@@ -95,8 +103,8 @@ def pricing(monkeypatch):
     monkeypatch.setattr(driver.PRICING, "score", score)
     monkeypatch.setattr(driver.PRICING, "secured", secured)
     monkeypatch.setattr(driver.PRICING, "resolve", lambda chunk_, i, name, pred: (None, "structure_unresolved"))
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: None)
-    monkeypatch.setattr(fake, "build_pool", lambda table, labels: None)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw: None)
+    monkeypatch.setattr(fake, "build_pool", lambda table, labels, **kw: None)
 
 
 @pytest.fixture
@@ -130,8 +138,8 @@ def taking(monkeypatch):
     monkeypatch.setattr(driver.PRICING, "score", score)
     monkeypatch.setattr(driver.PRICING, "secured", secured)
     monkeypatch.setattr(driver.PRICING, "resolve", lambda chunk_, i, name, pred: (None, "structure_unresolved"))
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: None)
-    monkeypatch.setattr(fake, "build_pool", lambda table, labels: None)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw: None)
+    monkeypatch.setattr(fake, "build_pool", lambda table, labels, **kw: None)
 
 
 def _loaded(src, ids=None):
@@ -409,7 +417,7 @@ def test_a_scoped_run_prices_its_ids_from_the_full_pool_history(tmp_path, m0, pr
             return real_simulate(chunk_, events, pool, **kw)
 
         monkeypatch.setattr(driver.PRICING, "simulate", simulate)
-        monkeypatch.setattr(driver, "build_pool", lambda table, labels: pools.append((set(table.index.astype(str)), set(labels.index.astype(str)))))
+        monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw: pools.append((set(table.index.astype(str)), set(labels.index.astype(str)))))
         use_chunks(monkeypatch, [("2024Q3", chunk("E1", "E2"))])
         try:
             driver.run(sources(), "inner", out, event_ids=ids, prereg=OK)
@@ -435,7 +443,7 @@ def test_a_scoped_run_drops_nan_fact_history_rows_as_a_full_run_does(tmp_path, m
 
     def run(out, ids):
         pools = []
-        monkeypatch.setattr(driver, "build_pool", lambda table, labels: pools.append((set(table.index.astype(str)), set(labels.index.astype(str)))))
+        monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw: pools.append((set(table.index.astype(str)), set(labels.index.astype(str)))))
         use_chunks(monkeypatch, [("2024Q3", chunk("E1", "E2"))])
         try:
             driver.run(sources(facts=facts), "inner", out, event_ids=ids, prereg=OK)
@@ -566,7 +574,7 @@ def test_a_scoped_outer_pool_holds_the_labels_of_months_with_no_scoped_event(tmp
 
     monkeypatch.setattr(readers, "read_labels", recording)
     monkeypatch.setattr(driver.decisions, "freeze_month", freezing)
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: pools.append((set(table.index.astype(str)), set(labels.index.astype(str)))))
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw: pools.append((set(table.index.astype(str)), set(labels.index.astype(str)))))
     use_chunks(monkeypatch, [("2024Q3", chunk("E2")), ("2025Q1", chunk("E4"))])
     driver.run(sources(), "outer", tmp_path, event_ids=ids, prereg=OK)
 

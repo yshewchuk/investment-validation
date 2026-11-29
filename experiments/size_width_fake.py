@@ -16,7 +16,8 @@ from experiments import size_pnl_shortvol as sv
 from experiments import size_width_errmodel as errmodel
 from experiments.size_pnl_pool import build_pool
 from experiments.size_pnl_shortvol import NAMES, Refusal
-from experiments.size_width_sweep import INNER, Sweep, in_window
+from experiments.experiment_windows import REGISTERED
+from experiments.size_width_sweep import Sweep, in_window, inner_span, tuning_label
 from experiments import size_width_tuning as tuning
 from experiments.size_width_tuning import MIN_TRADES, choose, unit_score
 
@@ -60,12 +61,12 @@ def _at(pred, ids):
     return pred.reindex(pd.Index(ids).astype(str)).to_numpy(dtype=float)
 
 
-def _run(months, table, labels, pred, sessions, *, draws, names, pricing=sv, on_sweep=None):
+def _run(months, table, labels, pred, sessions, *, draws, names, pricing=sv, on_sweep=None, windows=REGISTERED):
     """One full sweep on the forecast Series ``pred``: per calendar month, a pool of a model whose forecasts are ``pred``
     (crush stays M0's), built causally: rows with event_date before the month start, and labels whose ``available`` date
     is before the month start (the labels frame needs an ``available`` column, else a refusal). Then the unit score of
     every (structure, k) on the inner window."""
-    months, names = list(months), tuple(names)
+    months, names, span = list(months), tuple(names), inner_span(windows)
     if "available" not in labels.columns:
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "labels need the available column", {"reason": "labels_availability_missing"})
     sweep = Sweep(names=names, pricing=pricing)
@@ -73,26 +74,26 @@ def _run(months, table, labels, pred, sessions, *, draws, names, pricing=sv, on_
         start = pd.to_datetime(events["event_date"]).dt.to_period("M").min().start_time
         t = table[pd.to_datetime(table["event_date"]) < start]
         printed = labels[label_availability.printed_before(labels["available"], start.date().isoformat())]
-        pool = build_pool(t.assign(pred_move=_at(pred, t.index)), printed)
+        pool = build_pool(t.assign(pred_move=_at(pred, t.index)), printed, floor=pd.Timestamp(windows.data_start))
         sweep.add_month(chunk, events.assign(pred_move=_at(pred, events["event_id"])), pool,
                         output=output, sessions=sessions, draws=draws)
     if on_sweep is not None: on_sweep(sweep)  # the caller reads the sweep's counts before it is dropped
-    return {name: {k: unit_score(sweep.rows([(name, k)], INNER), INNER) for k in sweep.ks} for name in names}
+    return {name: {k: unit_score(sweep.rows([(name, k)], span), span) for k in sweep.ks} for name in names}
 
 
-def run_draw(months, table, labels, model, d, sessions, *, draws=DRAWS, names=NAMES, pricing=sv, on_sweep=None):
+def run_draw(months, table, labels, model, d, sessions, *, draws=DRAWS, names=NAMES, pricing=sv, on_sweep=None, windows=REGISTERED):
     """Draw ``d`` of the seeded fake model: the sweep scores of that model's forecasts."""
     names = tuple(names)
-    return _run(months, table, labels, fake_pred(model, table.index, labels, d), sessions, draws=draws, names=names, pricing=pricing, on_sweep=on_sweep)
+    return _run(months, table, labels, fake_pred(model, table.index, labels, d), sessions, draws=draws, names=names, pricing=pricing, on_sweep=on_sweep, windows=windows)
 
 
-def run_anchor(months, table, labels, sessions, *, draws=DRAWS, names=NAMES, pricing=sv, on_sweep=None):
+def run_anchor(months, table, labels, sessions, *, draws=DRAWS, names=NAMES, pricing=sv, on_sweep=None, windows=REGISTERED):
     """Perfect-forecast anchor: the forecast is the actual move (same gate, marks and exit). Descriptive only."""
     names = tuple(names)
     actual = labels["abs_move"].reindex(table.index).to_numpy(dtype=float)
     ok = np.isfinite(actual) & (actual > 0)
     pred = pd.Series(np.where(ok, actual, np.nan), index=[str(e) for e in table.index])
-    return _run(months, table, labels, pred, sessions, draws=draws, names=names, pricing=pricing, on_sweep=on_sweep)
+    return _run(months, table, labels, pred, sessions, draws=draws, names=names, pricing=pricing, on_sweep=on_sweep, windows=windows)
 
 
 def pool_draws(per_draw):
@@ -116,15 +117,15 @@ def tune_c(per_draw):
             for name, scores in pool_draws(per_draw).items()}
 
 
-def calibration(model, table, labels, n=N_DRAWS):
+def calibration(model, table, labels, n=N_DRAWS, windows=REGISTERED):
     """M0's inner forecasts against their labels, checked with the seeded fake draws on the same rows."""
-    inner = in_window(table, INNER)
+    inner = in_window(table, inner_span(windows))
     ids = inner.index
     label = labels["abs_move"].reindex(ids).to_numpy(dtype=float)
     return errmodel.calibrate(model, inner["pred_move"].to_numpy(dtype=float), label, z_matrix(ids, n))
 
 
-def _write_tuning_c(out, body, inputs_hash, model, cal, n, sim_draws):
+def _write_tuning_c(out, body, inputs_hash, model, cal, n, sim_draws, window=tuning_label(REGISTERED)):
     """Only run_fake calls this, with the calibration it computed for the same model."""
     if cal.get("ok") is not True:
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "tuning C refused: the fake forecast is not calibrated to M0",
@@ -135,11 +136,11 @@ def _write_tuning_c(out, body, inputs_hash, model, cal, n, sim_draws):
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "tuning C refused: the fake error model is malformed",
                       {"reason": "fake_model_invalid"})
     return receipts.write_receipt(Path(out) / "receipts" / "tuning_C.json", {
-        "experiment": "EXP-189", "arm": "C", "inputs_hash": inputs_hash, "window": "2023H2-2024", "body": body,
+        "experiment": "EXP-189", "arm": "C", "inputs_hash": inputs_hash, "window": window, "body": body,
         "fake": {"N": n, "seed_tag": SEED_TAG, "model": model, "calibration": cal, "sim_draws": sim_draws}})
 
 
-def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DRAWS, draws=DRAWS, pricing=sv, on_sweep=None):
+def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DRAWS, draws=DRAWS, pricing=sv, on_sweep=None, windows=REGISTERED):
     """Calibrate the fake, else run draws 0..n-1 and write the tuning_C receipt. Returns {"status": "ok", "body", "calibration", "pooled"}
     or {"status": "fake_not_calibrated", "calibration"} (no draws, no receipt)."""
     n = tuning.admit_draws(n)
@@ -152,19 +153,19 @@ def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DR
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "tuning C needs at least one month", {"reason": "months_empty"})
     started = time.time()
     _say(f"stage start n={n} draws={draws} rss={_rss():.0f}MiB")
-    cal = calibration(model, table, labels, n)
+    cal = calibration(model, table, labels, n, windows)
     _say(f"calibration ok={cal['ok']} rmse_rel={cal.get('rmse_rel', float('nan')):+.3f} mae_rel={cal.get('mae_rel', float('nan')):+.3f}")
     if not cal["ok"]:
         _say(f"stage end elapsed={time.time() - started:.1f}s status=fake_not_calibrated rss={_rss():.0f}MiB")
         return {"status": "fake_not_calibrated", "calibration": cal}
     per_draw = []
     for d in range(n):
-        per_draw.append(run_draw(months, table, labels, model, d, sessions, draws=draws, pricing=pricing, on_sweep=on_sweep))
+        per_draw.append(run_draw(months, table, labels, model, d, sessions, draws=draws, pricing=pricing, on_sweep=on_sweep, windows=windows))
         elapsed = time.time() - started
         _say(f"draw {d + 1}/{n} elapsed={elapsed:.1f}s eta={elapsed / (d + 1) * (n - d - 1):.1f}s "
              f"rate={(d + 1) / max(elapsed, 1e-9) * 60:.1f}draws/min rss={_rss():.0f}MiB")
     body = tune_c(per_draw)
-    _write_tuning_c(out, body, inputs_hash, model, cal, n, draws)
+    _write_tuning_c(out, body, inputs_hash, model, cal, n, draws, window=tuning_label(windows))
     _say(f"stage end elapsed={time.time() - started:.1f}s status=ok rss={_rss():.0f}MiB")
     return {"status": "ok", "body": body, "calibration": cal, "pooled": pool_draws(per_draw)}
 

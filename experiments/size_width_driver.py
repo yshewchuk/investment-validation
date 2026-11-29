@@ -1,4 +1,4 @@
-"""EXP-189 driver: the width sweep's inner (2023H2-2024) and outer (2025) stages over EXP-188's inputs (design sections 3-6).
+"""EXP-189 driver: the width sweep's inner (the spec's ``windows`` block) and outer (registered 2025 only) stages over EXP-188's inputs (design sections 3-6).
 
 Every sweep is built on the run's pricing: ``PRICING`` (current marks), or the F copy an F spec opens. The inner stage holds every quarter chunk in memory (W3's contract:
 the fake and the anchor re-use the months). The outer stage freezes each 2025 month before its labels are read (R6)."""
@@ -13,8 +13,10 @@ import pandas as pd
 
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError, fail
+from experiments import experiment_windows
 from experiments import size_pnl_decisions as decisions
 from experiments import size_pnl_driver as base
+from experiments import size_pnl_inputs as pnl_inputs
 from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as receipts
 from experiments import size_width_band as band
@@ -23,12 +25,12 @@ from experiments import size_width_deviation as deviation
 from experiments import size_width_errmodel as errmodel
 from experiments import size_width_fake as fake
 from experiments import size_width_flex as flex
-from experiments import size_width_f_select, size_width_f_store, size_width_prereg
+from experiments import size_width_f_quotes, size_width_f_select, size_width_f_store, size_width_prereg
 from experiments import size_width_tuning as tuning
 from experiments.size_pnl_pool import build_pool
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from experiments.size_width_pricing import PRICING
-from experiments.size_width_sweep import INNER, RET_COLS, WINDOWS
+from experiments.size_width_sweep import RET_COLS, WINDOWS, inner_names, inner_span, period_spans, pooled_label, tuning_label
 from experiments.size_width_success import LADDER, breakeven_alpha, recommend, success_table
 
 _CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
@@ -38,11 +40,16 @@ def _log(message):
     print(f"[width_driver] {message}", file=sys.stderr)
 
 
-def _progress(tag, done, total, started):
+def _progress(tag, done, total, started, files=""):
     elapsed = max(time.monotonic() - started, 1e-9)
     rate = done / elapsed * 60
     eta = (total - done) * elapsed / done
-    _log(f"{tag} month {done}/{total} rate={rate:.2f}/min eta={eta:.0f}s rss={base._rss_mb():.0f}MB")
+    _log(f"{tag} month {done}/{total} rate={rate:.2f}/min eta={eta:.0f}s rss={base._rss_mb():.0f}MB{files}")
+
+
+def _files(sweep, loaded):  # The F table files of the stage plan built so far, as a progress suffix; "" for current pricing.
+    needed, quotes = loaded.get("needed", ()), getattr(getattr(sweep.pricing, "fills", None), "quotes", None)
+    return f" quote_files={len(set(needed) & set(getattr(quotes, 'table_hashes', {})))}/{len(needed)}" if needed else ""
 
 
 def _total(plan):
@@ -53,8 +60,8 @@ def _period(events):
     return events["event_date"].dt.to_period("M").iloc[0]
 
 
-def _pool(table, labels, start):
-    return build_pool(table[table["event_date"] < start], base._printed(labels, start.date().isoformat()))
+def _pool(table, labels, start, windows=experiment_windows.REGISTERED):
+    return build_pool(table[table["event_date"] < start], base._printed(labels, start.date().isoformat()), floor=pd.Timestamp(windows.data_start))
 
 
 def _months(src, plan, table, facts_all, exits, emit_from):
@@ -99,10 +106,10 @@ def _require_priced(sweep, ids, stage):
         raise Refusal(_CONFLICT, "the smoke scope priced no event in any month", {"reason": "smoke_priced_nothing", "stage": stage})
 
 
-def _load(src, stage, ids, receipt, f=None):
+def _load(src, stage, ids, receipt, f=None, windows=experiment_windows.REGISTERED, binding=None):
     """The loaded run: the M0 table on the stage's plan with its facts and labels, and the inputs body (stage-independent but for the table and plan bindings)."""
     # The scope limits the events priced, never the pool history: history is read and kept whole, and only the plan is scoped.
-    roster, bound, _production = base._prepare(src, stage, None)
+    roster, bound, _production = base._prepare(src, stage, None, windows, binding)
     m0 = next((m["model_id"] for m in roster["models"] if "M0" in m["roles"]), None)
     entry = bound["tables"].get(m0)
     if entry is None or entry["status"] != "ready":
@@ -112,17 +119,17 @@ def _load(src, stage, ids, receipt, f=None):
     if full[[c for c in ("event_date", "entry_date", "exit_date") if c in full.columns]].isna().to_numpy().any():
         raise fail("INVALID_EXPERIMENT_SPEC", "plan dates must not be null", details={"reason": "plan_dates_null"})
     base.ladder.check_plan(src.admitted, full)
-    plan = base._plan_window(full, base._window(stage), ids)
+    plan = base._plan_window(full, base._window(stage, windows), ids)
     if plan.empty:
         raise Refusal(_CONFLICT, "the plan window holds no events", {"reason": "empty_population"})
-    inner_window = base._plan_window(full, base.INNER, ids)
+    inner_window = base._plan_window(full, windows.inner, ids)
     stage_ids = {str(e) for e in plan["event_id"]}
-    full_inner = base._plan_window(full, base.INNER, None)  # the unscoped inner window: the history a full run drops by NaN facts
-    full_stage = base._plan_window(full, base._window(stage), None)
+    full_inner = base._plan_window(full, windows.inner, None)  # the unscoped inner window: the history a full run drops by NaN facts
+    full_stage = base._plan_window(full, base._window(stage, windows), None)
     wanted = ({str(e) for e in full_stage["event_id"]} | {str(e) for e in full_inner["event_id"]}) & set(ready["M0"]["table"].index.astype(str))
     facts_all = base._load_facts(src, wanted)
     ready = base._drop_facts_missing(src, ready, facts_all)
-    labels = readers.read_labels(src.fetch, src.admitted, start=base.INNER[0], end=base.OUTER[0], event_ids=None)
+    labels = readers.read_labels(src.fetch, src.admitted, start=windows.data_start, end=windows.inner_end, event_ids=None)  # labels up to the outer year's start
     unlabelled = base._unlabelled(full_inner, labels)  # the full-run rule for the history
     _log(f"facts_missing={len(base._facts_missing(facts_all))} unlabelled={len(unlabelled)}")
     ready = base._drop_ids(ready, unlabelled)
@@ -130,12 +137,12 @@ def _load(src, stage, ids, receipt, f=None):
     if table.empty:
         raise Refusal(_CONFLICT, "no event survives the exclusions", {"reason": "empty_population"})
     dates = pd.to_datetime(table["event_date"])
-    if stage == "outer" and not ((dates >= pd.Timestamp(base.OUTER[0])) & (dates < pd.Timestamp(base.OUTER[1]))).any():
-        raise Refusal(_CONFLICT, "2025 predictions are not bound for M0", {"reason": "outer_predictions_unbound"})
+    if stage == "outer" and not ((dates >= pd.Timestamp(windows.outer[0])) & (dates < pd.Timestamp(windows.outer[1]))).any():
+        raise Refusal(_CONFLICT, f"{windows.outer_year} predictions are not bound for M0", {"reason": "outer_predictions_unbound"})
     survivors = facts_all[~facts_all.index.astype(str).isin(base._facts_missing(facts_all))]
     inner_ids = {str(e) for e in inner_window["event_id"]}
-    inner_table = table[pd.to_datetime(table["event_date"]) < pd.Timestamp(base.OUTER[0])]
-    body = {"stage": "inputs", "spec_hash": receipt["spec_hash"], "identity": bound["identity"], "snapshot": src.snapshot_id,
+    inner_table = table[pd.to_datetime(table["event_date"]) < pd.Timestamp(windows.inner_end)]
+    body = {"stage": "inputs", "spec_hash": receipt["spec_hash"], "identity": bound["identity"], "snapshot": src.snapshot_id, "windows": windows.block(),
             "crush_table_hash": src.crush_table_hash, "production_hash": src.production_hash,
             "labels": content_hash(base._label_rows([labels])), "scope": base._scope(ids),
             "inner_table": content_hash(sorted([str(i), str(d), float(m), float(c)] for i, d, m, c in zip(inner_table.index, inner_table["event_date"], inner_table["pred_move"], inner_table["pred_crush"]))),
@@ -147,7 +154,7 @@ def _load(src, stage, ids, receipt, f=None):
     inputs = {**body, **(f.recorded if f is not None else {}), "inputs_hash": inputs_hash, "table": base._table_binding(ready["M0"], ids),
               "plan": content_hash(base._plan_rows(plan)), "facts": content_hash(base._facts_rows(survivors, stage_ids))}
     return {"ids": ids, "plan": plan, "table": table, "labels": labels, "facts_all": facts_all, "sessions": base._sessions(src),
-            "exits": base._exits(src), "inputs_hash": inputs_hash, "inputs": inputs, "pricing": f.pricing if f is not None else PRICING}
+            "exits": base._exits(src), "inputs_hash": inputs_hash, "inputs": inputs, "pricing": f.pricing if f is not None else PRICING, "windows": windows}
 
 
 def _tap(store, arm):
@@ -157,24 +164,24 @@ def _tap(store, arm):
 
 def _inner(src, out, loaded):
     """The inner stage. It materialises every inner quarter chunk (``months``), which the fake and the anchor re-use (W3's contract)."""
-    ids, plan, table, labels = loaded["ids"], loaded["plan"], loaded["table"], loaded["labels"]
+    ids, plan, table, labels, windows = loaded["ids"], loaded["plan"], loaded["table"], loaded["labels"], loaded["windows"]
     sessions, inputs_hash = loaded["sessions"], loaded["inputs_hash"]
-    months = list(_months(src, plan, base._restrict(table, ids), loaded["facts_all"], loaded["exits"], base.INNER_EMIT_FROM))
+    months = list(_months(src, plan, base._restrict(table, ids), loaded["facts_all"], loaded["exits"], pd.Timestamp(windows.emit_from)))
     _log(f"materialised months={len(months)}")
     sweep, started, total = deviation.DeviationSweep(ladder=True, pricing=loaded.get("pricing", PRICING), choices=True), time.monotonic(), _total(plan)
-    sweep.store = size_width_f_store.open_store(out, "inner", sweep.pricing)
-    if sweep.store: sweep.store.print_entry_coverage(c for c, _e, _o in months)  # before any exit quote or outcome is priced (A1.7)
+    sweep.store = size_width_f_store.open_store(out, "inner", sweep.pricing, windows)
+    if sweep.store: sweep.store.print_entry_coverage((c for c, _e, _o in months), loaded.get("needed", ()))  # before any exit quote or outcome is priced (A1.7)
     persisted = []
     for done, (chunk, events, output) in enumerate(months, start=1):
-        sweep.add_month(chunk, events, _pool(table, labels, _period(events).start_time), output=output, sessions=sessions)
+        sweep.add_month(chunk, events, _pool(table, labels, _period(events).start_time, windows), output=output, sessions=sessions)
         if sweep.store: sweep.store.flush(chunk)
         if output:
             persisted.append(choices.write_month(out, _period(events), sweep.fresh_choices))
-        _progress("inner", done, total, started)
+        _progress("inner", done, total, started, _files(sweep, loaded))
     _require_priced(sweep, ids, "inner")
     choices.write_receipt(out, "inner", inputs_hash, base._scope(ids), persisted)
-    fit_rows = table[pd.to_datetime(table["event_date"]) < pd.Timestamp(base.OUTER[0])]
-    printed = base._printed(labels, base.OUTER[0])
+    fit_rows = table[pd.to_datetime(table["event_date"]) < pd.Timestamp(windows.inner_end)]
+    printed = base._printed(labels, windows.inner_end)
     try:
         model = errmodel.fit(fit_rows["pred_move"].to_numpy(dtype=float), printed["abs_move"].reindex(fit_rows.index).to_numpy(dtype=float))
     except OpsError as exc:
@@ -182,25 +189,25 @@ def _inner(src, out, loaded):
             raise
         model, c = None, {"status": "smoke_no_fake", "calibration": None}
     else:
-        c = fake.run_fake(months, table, printed, model, sessions, out, inputs_hash, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "C"))
+        c = fake.run_fake(months, table, printed, model, sessions, out, inputs_hash, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "C"), windows=windows)
     _log(f"c_status={c['status']}")
-    anchor = {name: {str(k): v for k, v in row.items()} for name, row in fake.run_anchor(months, table, printed, sessions, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "anchor")).items()}
-    res = tuning.run_inner(sweep, out, inputs_hash)
-    results = res["results"]
+    anchor = {name: {str(k): v for k, v in row.items()} for name, row in fake.run_anchor(months, table, printed, sessions, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "anchor"), windows=windows).items()}
+    res = tuning.run_inner(sweep, out, inputs_hash, windows)
+    results, spans, names = res["results"], period_spans(windows), inner_names(windows)
     by = {"production": {n: 1.0 for n in NAMES}, "A": tuning.factors("A", res["tuned"]["A"]), "B": tuning.factors("B", res["tuned"]["B"]),
           "D": tuning.factors("D", res["tuned"]["D"]), "E": tuning.factors("E", res["tuned"]["E"])}
     if c["status"] == "ok":
         by["C"] = tuning.factors("C", c["body"])
-        results["C"] = {w: tuning.evaluate(sweep, by["C"], WINDOWS[w]) for w in ("2023H2", "2024")}
-    stats = {label: {w: _stats(sweep, by[label], WINDOWS[w]) for w in ("2023H2", "2024")} for label in by}
+        results["C"] = {w: tuning.evaluate(sweep, by["C"], spans[w]) for w in names}
+    stats = {label: {w: _stats(sweep, by[label], spans[w]) for w in names} for label in by}
     bands = band.build_bands(flex.curves(res["tuned"]["B"], c["body"] if c["status"] == "ok" else None, anchor, tuning.MIN_TRADES))
-    band.write_bands(out, bands, inputs_hash)
-    flexed = flex.inner(by, ((chunk, events, output, _pool(table, labels, _period(events).start_time)) for chunk, events, output in months),
-                        total, sweep, out, inputs_hash, sessions, loaded.get("pricing", PRICING))
+    band.write_bands(out, bands, inputs_hash, tuning_label(windows))
+    flexed = flex.inner(by, ((chunk, events, output, _pool(table, labels, _period(events).start_time, windows)) for chunk, events, output in months),
+                        total, sweep, out, inputs_hash, sessions, loaded.get("pricing", PRICING), windows)
     if sweep.store: sweep.store.close(inputs_hash, base._scope(ids))  # before the summary: a summary implies bound report inputs
     body = {"stage": "inner", "inputs_hash": inputs_hash, "scope": base._scope(ids), "smoke": ids is not None, "c_status": c["status"],
             "model": model, "calibration": c.get("calibration"), "anchor": anchor, "results": results, "stats": stats,
-            "declined": _declined(sweep), "bands": bands, "t8": deviation.tables(sweep, {"2023-24": INNER}), "flex": flexed,
+            "declined": _declined(sweep), "bands": bands, "t8": deviation.tables(sweep, {pooled_label(windows): inner_span(windows)}), "flex": flexed,
             "inputs_inner": content_hash(loaded["inputs"])}
     receipts.write_receipt(out / "receipts" / "inner_summary.json", body)
     return {"stage": "inner", "c_status": c["status"], "arms": sorted(by), "months": len(months)}
@@ -227,7 +234,7 @@ def _outer(src, out, loaded):
     read_to = pd.Timestamp(base.OUTER[0])  # every 2025 label of an event dated before read_to has been read
     def outer_months(): return _months(src, plan, base._restrict(table, ids), loaded["facts_all"], loaded["exits"], pd.Timestamp(base.OUTER[0]))
     sweep.store = size_width_f_store.open_store(out, "outer", sweep.pricing)
-    if sweep.store: sweep.store.print_entry_coverage(c for c, _e, _o in outer_months())  # A1.7: before any exit quote or outcome
+    if sweep.store: sweep.store.print_entry_coverage((c for c, _e, _o in outer_months()), loaded.get("needed", ()))  # A1.7: before any exit quote or outcome
     for count, (chunk, events, output) in enumerate(outer_months(), start=1):
         period = _period(events)
         if read_to < period.start_time:  # months with no scoped event: read their labels now, they have no decisions to freeze
@@ -238,7 +245,7 @@ def _outer(src, out, loaded):
             read_to = period.start_time
         fresh = sweep.add_month(chunk, events, _pool(table, labels, period.start_time), output=output, sessions=sessions)
         if sweep.store: sweep.store.flush(chunk)
-        _progress("outer", count, total, started)
+        _progress("outer", count, total, started, _files(sweep, loaded))
         if output:
             taken = fresh.assign(model_id="M0", book="short_vol", arm_or_rule=fresh["arm"], status="taken", reason=None)
             dec = sweep.declined_rows().assign(model_id="M0", book="short_vol", arm_or_rule=lambda f: f["arm"])
@@ -274,9 +281,17 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_width_prereg.require
     started = time.monotonic()
     _log(f"stage={stage} start rss={base._rss_mb():.0f}MB")
     receipt = prereg()
-    base.check_sources(src)
+    spec, digest = size_width_prereg.load_spec()
+    if digest != receipt["spec_hash"]:
+        raise Refusal(_CONFLICT, "the spec differs from the preregistered one", {"reason": "spec_not_preregistered"})
+    windows, binding = experiment_windows.parse_windows(spec), pnl_inputs.selection_binding(spec)
+    if stage == "outer" and windows.block() != experiment_windows.REGISTERED.block():
+        _log("refused: reason=outer_windows_unsupported")
+        raise fail("INVALID_EXPERIMENT_SPEC", "the outer stage covers the registered windows only until its widening lands", details={"reason": "outer_windows_unsupported"})
+    _log(f"window data_start={windows.data_start} emit_from={windows.emit_from} inner_end={windows.inner_end} outer_year={windows.outer_year} " f"periods={','.join(name for name, _s, _e in windows.periods)}")
     if os.environ.get("BOUNDED_RUN_NESTED") != "1":
         raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
+    base.check_sources(src)
     if stage not in base.STAGES:
         raise ValueError(f"stage must be one of {base.STAGES}, got {stage!r}")
     out = Path(out_dir)
@@ -284,7 +299,9 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_width_prereg.require
     _log(f"scope={'smoke' if ids is not None else 'full'} events={'all' if ids is None else len(ids)}")
     f = size_width_f_select.open_run(receipt.get("fill_model"), f_inputs, src.plan_frame, src.snapshot_id)  # refuses before any load or write
     _log(f"fill_model={f.binding['fill_model_id']} variant={f.binding.get('variant')} constants_id={f.binding.get('constants_id')} fvf_id={f.binding['fvf_id']}" if f is not None else "fill_model=current")
-    loaded = _load(src, stage, ids, receipt, f)
+    loaded = _load(src, stage, ids, receipt, f, windows, binding)
+    if f is not None:  # refuses before any quote is read, any preflight, and any write
+        loaded["needed"] = size_width_f_quotes.require_pins(loaded["plan"], f.binding["every_table_file_sha256"])
     if stage == "outer":
         _preflight(out, loaded)  # before the receipt: a failed preflight leaves no inputs_outer.json
     out.mkdir(parents=True, exist_ok=True)

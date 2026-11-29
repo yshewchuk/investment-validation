@@ -21,6 +21,7 @@ from engine import paths
 from engine.fills import FillModel
 from experiments import fair_value_inputs as fvi
 from experiments import fair_value_run as fvr
+from experiments import experiment_windows, size_width_prereg
 from experiments import size_pnl_driver as base
 from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as receipts
@@ -69,6 +70,12 @@ DATES = {str(e): (en, ex) for e, en, ex in zip(PLAN["event_id"], PLAN["entry_dat
 @pytest.fixture(autouse=True)
 def bounded(monkeypatch):
     monkeypatch.setenv("BOUNDED_RUN_NESTED", "1")
+
+
+@pytest.fixture(autouse=True)
+def registered_windows(monkeypatch):
+    """run() reads the spec's windows block; the fake receipts' spec hash is "SPEC", so the spec under it carries the registered windows."""
+    monkeypatch.setattr(size_width_prereg, "load_spec", lambda spec_path=None: ({"windows": experiment_windows.REGISTERED.block()}, "SPEC"))
 
 
 def _frames():
@@ -173,8 +180,8 @@ def stubbed(monkeypatch):
     monkeypatch.setattr(seam, "load", load)
     monkeypatch.setattr(seam.PRICING, "simulate", _sim)
     monkeypatch.setattr(seam.PRICING, "decide", _decide)
-    monkeypatch.setattr(driver, "build_pool", lambda table, labels: None)
-    monkeypatch.setattr(fake, "build_pool", lambda table, labels: None)
+    monkeypatch.setattr(driver, "build_pool", lambda table, labels, **kw: None)
+    monkeypatch.setattr(fake, "build_pool", lambda table, labels, **kw: None)
 
 
 def _f_run(src, out, stage, fill, inputs):

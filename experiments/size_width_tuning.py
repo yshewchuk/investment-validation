@@ -12,7 +12,8 @@ from experiments import size_width_f_counts
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from experiments.size_width_errmodel import MIN_EVENTS
 from experiments.size_width_sizing import GRID
-from experiments.size_width_sweep import E_ARM, INNER, WINDOWS, admit_k
+from experiments.experiment_windows import REGISTERED
+from experiments.size_width_sweep import E_ARM, INNER, WINDOWS, admit_k, inner_names, inner_span, period_spans, tuning_label
 
 MIN_TRADES, SAME_K_SHARE = 300, 0.8
 FAKE_DRAWS = 20
@@ -105,16 +106,17 @@ def evaluate(sweep, by_structure, window, production=None):
     return result
 
 
-def run_inner(sweep, out, inputs_hash):
-    """Tune A, B, D, summarise E on 2023-24, write the atomic immutable receipts bound to ``inputs_hash``; returns
-    {"tuned": ..., "results": {arm_or_production: {"2023H2": evaluate, "2024": evaluate}}}."""
-    tuned = {arm: tune(sweep, arm) for arm in ("A", "B", "D")}
-    tuned["E"] = e_summary(sweep)
+def run_inner(sweep, out, inputs_hash, windows=REGISTERED):
+    """Tune A, B, D, summarise E on the inner window, write the atomic immutable receipts bound to ``inputs_hash``; returns
+    {"tuned": ..., "results": {arm_or_production: {inner period: evaluate}}}."""
+    tuned = {arm: tune(sweep, arm, inner_span(windows)) for arm in ("A", "B", "D")}
+    tuned["E"] = e_summary(sweep, inner_span(windows))
     for arm, body in tuned.items():
         receipts.write_receipt(Path(out) / "receipts" / f"tuning_{arm}.json",
-                               {"experiment": "EXP-189", "arm": arm, "inputs_hash": inputs_hash, "window": "2023H2-2024", "body": body})
+                               {"experiment": "EXP-189", "arm": arm, "inputs_hash": inputs_hash, "window": tuning_label(windows), "body": body})
     labels = {"production": {n: 1.0 for n in NAMES}, **{arm: factors(arm, tuned[arm]) for arm in ("A", "B", "D", "E")}}
-    results = {label: {w: evaluate(sweep, by, WINDOWS[w]) for w in ("2023H2", "2024")} for label, by in labels.items()}
+    spans = period_spans(windows)
+    results = {label: {w: evaluate(sweep, by, spans[w]) for w in inner_names(windows)} for label, by in labels.items()}
     return {"tuned": tuned, "results": results}
 
 

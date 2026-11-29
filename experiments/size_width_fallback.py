@@ -7,7 +7,7 @@ import pandas as pd
 from engine.structures import BUY
 from experiments import size_pnl_shortvol as sv
 from experiments import size_width_account as account
-from experiments.size_width_band import PHIS, band_range, frozen_bands, rho_ladder, tier
+from experiments.size_width_band import PHIS, WINDOW, band_range, frozen_bands, rho_ladder, tier
 from experiments.size_width_sweep import TAKEN_COLS, ALPHA, E_ARM, INNER, Sweep, admit_k, in_window, scaled
 from experiments.size_width_tuning import evaluate
 
@@ -54,10 +54,10 @@ def _mean(values):
 
 class FallbackSweep(Sweep):
     """Arm E is the only arm: ladder_too_coarse rows recover at the nearest feasible rho when the structure has a band; ``k`` is effective."""
-    def __init__(self, factors, out, inputs_hash, phi, *, pricing=sv, ladder=False):
+    def __init__(self, factors, out, inputs_hash, phi, *, pricing=sv, ladder=False, window=WINDOW):
         """Bands come only from the frozen tuning_band receipt under ``out``: ``frozen_bands`` refuses a missing, changed or malformed receipt."""
         super().__init__(pricing=pricing, ladder=ladder)
-        body = frozen_bands(out, inputs_hash)
+        body = frozen_bands(out, inputs_hash, window)
         if phi not in PHIS:
             raise ValueError(f"phi must be one of {PHIS}")
         if any(n not in factors for n in sv.NAMES):

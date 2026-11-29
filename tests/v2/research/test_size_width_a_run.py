@@ -19,6 +19,7 @@ import pytest
 from experiments import fair_value_constants as fvk
 from experiments import fair_value_inputs as fvi
 from experiments import fair_value_run as fvr
+from experiments import experiment_windows, size_width_prereg
 from experiments import size_pnl_receipts as receipts
 from experiments import size_pnl_shortvol as sv
 from experiments import size_width_a_fills as af
@@ -45,6 +46,12 @@ A_SOURCES = (*sorted(path.name for path in EXPERIMENTS.glob("size_width_*.py")),
              "fair_value_apply.py", "fair_value_constants.py", "size_pnl_shortvol.py")
 WEIGHT = {"primary": 0.0, "spread050": 0.50}  # the spread weight each variant sets (the fixtures' sizes and open interest are not thin)
 MODEL = af.ModelA(DOC, DOC["constants_id"], "primary")
+
+
+@pytest.fixture(autouse=True)
+def registered_windows(monkeypatch):
+    """run() reads the spec's windows block; the fake receipts' spec hash is "SPEC", so the spec under it carries the registered windows."""
+    monkeypatch.setattr(size_width_prereg, "load_spec", lambda spec_path=None: ({"windows": experiment_windows.REGISTERED.block()}, "SPEC"))
 
 
 def _a_fill(pins):
