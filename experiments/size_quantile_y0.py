@@ -16,10 +16,8 @@ from engine.v2.research.event_history import MAX_OUTCOME_OBJECT_BYTES
 from engine.v2.research.progress import Progress, decision, stage
 from experiments.size_pnl_sources import CHAIN_MAX_OBJECT_BYTES, MAX_OBJECT_BYTES, chain_decode_cap
 from experiments.size_pnl_tables import windows
-from experiments.size_quantile_folds import annual_folds
+from experiments.size_quantile_folds import annual_folds, sealed_years
 from experiments.size_quantile_sources import _MALFORMED, _refuse, training_labels
-
-LAST_YEAR = 2025
 
 
 def _thresholds(spec):
@@ -67,7 +65,10 @@ def _parse(sealed):
 
 
 def _report(sealed, share_min, floor, max_object_bytes, chain_max_object_bytes, calendar, chain_keys, labels):
-    events = [ev for ev in _parse(sealed) if ev[2].year <= LAST_YEAR]
+    ys = sealed_years(sealed)
+    last = int(ys[-1])
+    decision("quantile y0", f"sealed_years={ys[0]}..{ys[-1]}")
+    events = [ev for ev in _parse(sealed) if ev[2].year <= last]
     cal = calendar(sealed["repository"], sealed["snapshot"], max_object_bytes=max_object_bytes)
     scanned = []
     for eid, ticker, day, session in events:
@@ -88,7 +89,7 @@ def _report(sealed, share_min, floor, max_object_bytes, chain_max_object_bytes, 
                                max_object_bytes=chain_max_object_bytes)
         present.update(found)
         progress.tick()
-    years = [str(y) for y in range(min((ev[2].year for ev in events), default=LAST_YEAR + 1), LAST_YEAR + 1)]
+    years = [str(y) for y in range(min((ev[2].year for ev in events), default=last + 1), last + 1)]
     counts = {y: {"events": 0, "no_window": 0, "with_chains": 0} for y in years}
     for _, year, keys in scanned:
         c = counts[str(year)]
@@ -97,13 +98,14 @@ def _report(sealed, share_min, floor, max_object_bytes, chain_max_object_bytes, 
             c["no_window"] += 1
         elif keys[0] in present and keys[1] in present:
             c["with_chains"] += 1
-    ok = {}
+    ok, folds = {}, Progress("quantile y0 folds", len(years))
     for y in years:
         try:
             ok[y] = annual_folds(sealed, [y])[y]
         except DataError as exc:
             if exc.code != "POPULATION_COLLAPSED":
                 raise
+        folds.tick()
     year_of = {eid: year for eid, year, _ in scanned}
     training = {}
     if ok:
@@ -137,9 +139,9 @@ def _report(sealed, share_min, floor, max_object_bytes, chain_max_object_bytes, 
                  f"training_years={years_text} passes={'yes' if row['passes'] else 'no'}")
     decision("quantile y0", f"y0={y0 or 'none'}")
     if y0 is None:
-        raise _refuse("y0_none", "no Y0: the latest reported year (2025) does not pass, or no year is reported")
+        raise _refuse("y0_none", f"no Y0: the latest reported year ({last}) does not pass, or no year is reported")
     return {"y0": y0, "sealed_binding": sealed["binding"], "chain_share_min": share_min,
-            "training_years_min": floor, "years": rows}
+            "training_years_min": floor, "years": rows, "sealed_years": list(ys)}
 
 
 def y0_report(sealed, spec, *, max_object_bytes=MAX_OBJECT_BYTES, chain_max_object_bytes=CHAIN_MAX_OBJECT_BYTES,
