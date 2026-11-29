@@ -358,6 +358,15 @@ def test_a_sealed_f6_amendment_opens_the_real_gate(tmp_path, monkeypatch):
     assert (out / "stage_b_run_inputs.json").is_file()
 
 
+def test_the_f6_gate_ignores_a_non_mapping_amendment_entry(tmp_path, monkeypatch):
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    fx = _build(tmp_path, spec_edit=_seal_then(lambda s: s["amendments"].append("stray")))
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    assert (out / "stage_b_run_inputs.json").is_file()
+
+
 def _both_ids(value):
     def mutate(spec):
         spec["amendments"][0]["f6_fill"]["model"]["constants_id"] = value
@@ -401,6 +410,7 @@ def _second_complete(spec):
     pytest.param(lambda s: s["amendments"][1]["answers"]["fill_gate"].update(model_a_satisfies_gate=1),
                  id="model_a_satisfies_gate_int"),
     pytest.param(lambda s: s["amendments"].append(copy.deepcopy(s["amendments"][0])), id="two_a1b_entries"),
+    pytest.param(lambda s: s["amendments"].pop(0), id="no_a1b_entry"),
 ])
 def test_an_incomplete_or_unsealed_f6_amendment_refuses_the_gate(tmp_path, mutate):
     fx = _build(tmp_path, spec_edit=_seal_then(mutate))
