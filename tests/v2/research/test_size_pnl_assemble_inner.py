@@ -13,7 +13,7 @@ from experiments import size_pnl_driver
 from experiments import size_pnl_receipts as tuning
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research.test_size_pnl_assemble import (  # noqa: F401 (imported so the autouse check_plan no-op applies here)
-    EVENT_DATES, ROLES, TICKERS, _cells, _no_plan_admission, _rewrite, _rows, _section_lines, _with_endpoints, _with_mid, build,
+    CONFLICT, EVENT_DATES, ROLES, TICKERS, _cells, _no_plan_admission, _rewrite, _rows, _section_lines, _with_endpoints, _with_mid, build,
     plan_frame)
 
 NEW_EVENTS = {"E05": "2025-08-15", "E06": "2025-11-15", "E11": "2023-08-15", "E12": "2024-02-15",
@@ -139,6 +139,7 @@ def test_a_missing_full_year_refuses_report_period_missing(tmp_path, inner_event
     out = build_inner(tmp_path, INNER_2023, outer_dates=OUTER_2025)
     with pytest.raises(Refusal) as caught:
         assemble_mod.assemble(out, plan_frame(TICKERS), admitted=None)
+    assert caught.value.code == CONFLICT
     assert caught.value.details["reason"] == "report_period_missing"
     assert "period(s) 2024;" in str(caught.value)
     assert not (out / "REPORT.md").exists()

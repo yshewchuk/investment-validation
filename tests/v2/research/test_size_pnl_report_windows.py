@@ -11,7 +11,7 @@ from experiments import size_pnl_report as report
 from experiments import size_pnl_synthetic as synthetic
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research.test_size_pnl_assemble import (  # noqa: F401 (the autouse check_plan no-op applies here)
-    DEFAULT_WINDOWS, IDENTITY, TICKERS, _no_plan_admission, _rewrite, _section_lines, build, plan_frame)
+    DEFAULT_WINDOWS, EVENT_DATES, IDENTITY, TICKERS, _cells, _no_plan_admission, _rewrite, _section_lines, build, plan_frame)
 from tests.v2.research.test_size_pnl_assemble_inner import INNER_2024, OUTER_2025, build_inner, inner_events  # noqa: F401
 
 CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
@@ -122,6 +122,7 @@ def test_two_missing_periods_are_both_named(tmp_path):
                 rows_fn=lambda rows: _without(rows, ("E01", "E04")))
     with pytest.raises(Refusal) as caught:
         assemble_mod.assemble(out, plan_frame(), admitted=None, windows=SHIFTED)
+    assert caught.value.code == CONFLICT
     assert caught.value.details["reason"] == "report_period_missing"
     assert _named(caught.value) == ["2019H2", "2021"]
     assert not (out / "REPORT.md").exists()
@@ -136,6 +137,7 @@ def test_a_period_whose_only_short_vol_events_are_excluded_by_the_population_ref
                 rows_fn=_undetermined_short_vol(("E02", "E03")))
     with pytest.raises(Refusal) as caught:
         assemble_mod.assemble(out, plan_frame(), admitted=None, windows=SHIFTED)
+    assert caught.value.code == CONFLICT
     assert caught.value.details["reason"] == "report_period_missing"
     assert _named(caught.value) == ["2020"]
     assert not (out / "REPORT.md").exists()
@@ -147,6 +149,7 @@ def test_a_period_covered_only_by_straddle_rows_refuses(tmp_path):
                 rows_fn=lambda rows: _without(rows, ("E02", "E03"), book="short_vol"))
     with pytest.raises(Refusal) as caught:
         assemble_mod.assemble(out, plan_frame(), admitted=None, windows=SHIFTED)
+    assert caught.value.code == CONFLICT
     assert caught.value.details["reason"] == "report_period_missing"
     assert _named(caught.value) == ["2020"]
     assert not (out / "REPORT.md").exists()
@@ -169,6 +172,62 @@ def test_a_negative_shifted_full_year_keeps_h1_out_of_clear(tmp_path):
     text = (out / "REPORT.md").read_text(encoding="utf-8")
     assert "| H1 | +1 | no_difference |" in text
     assert "| H1 | +1 | clear |" not in text
+
+
+# The straddle note's full-year sentence exists only when a full year precedes the outer year.
+PRE_SPEC = _spec("2020-01-01", "2020-07-01", 2021, [{"name": "2020H2", "start": "2020-07-01", "end": "2021-01-01"},
+                                                     {"name": "2021", "start": "2021-01-01", "end": "2022-01-01"}])
+PRE_DATES = {"E01": "2020-08-15", "E02": "2020-11-15", "E03": "2021-02-15", "E04": "2021-05-15"}
+
+
+def test_a_window_with_no_full_year_before_the_outer_year_omits_the_full_year_sentence(tmp_path):
+    # emit_from is mid-year, so 2020 is partial and 2021 is the only full year: the straddle note has no full-year sentence.
+    out = build(tmp_path, dates=PRE_DATES, inputs_extra={"windows": PRE_SPEC["windows"]})
+    assemble_mod.assemble(out, plan_frame(), admitted=None, windows=experiment_windows.parse_windows(PRE_SPEC))
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    assert "H2 is evaluated on G_PROD over E_str." in text
+    assert "full-year sign" not in text
+
+
+# Seven quarters: 2019Q3 and 2019Q4 (2019H2), 2020Q1 (the one 2020 event), 2021Q1-Q4.
+DENSE_DATES = {"E21": "2019-08-15", "E22": "2019-11-15", "E23": "2020-02-15", "E24": "2021-02-15",
+               "E25": "2021-05-15", "E26": "2021-08-15", "E27": "2021-11-15"}
+DENSE_TICKERS = {"E21": "AAA", "E22": "BBB", "E23": "CCC", "E24": "AAA", "E25": "BBB", "E26": "CCC", "E27": "AAA"}
+
+
+@pytest.fixture
+def dense_events(monkeypatch):
+    for event, day in DENSE_DATES.items():
+        monkeypatch.setitem(EVENT_DATES, event, day)
+    for event, ticker in DENSE_TICKERS.items():
+        monkeypatch.setitem(TICKERS, event, ticker)
+
+
+def _median_pays_d(rows):
+    """Each median-type model pays d = +10 more than its mean partner on every short-vol event, and d = -1 on E23 (the 2020 event)."""
+    return [{**row, "pnl_dollars": row["pnl_dollars"] - 1.0 + (-1.0 if row["event_id"] == "E23" else 10.0)}
+            if row["book"] == "short_vol" and row["model_id"] in MEDIANS else row for row in rows]
+
+
+def test_a_negative_full_year_alone_keeps_h1_out_of_clear(tmp_path, dense_events):
+    # Isolates the full-year rule (shifted windows, full years 2020 and 2021). For pairs H, E and N alike, as_is:
+    #   quarters: 2019Q3 +10, 2019Q4 +10, 2020Q1 -1, 2021Q1-Q4 +10 each: 6 of 7 positive, share 0.857 >= 0.75.
+    #   quarter interval: one event per group, so a resample's mean is (10 * (7 - k) - k) / 7 for k draws of 2020Q1; that is <= 0 only
+    #   when k = 7 (probability 7**-7, about 1e-6), so the 5% lower bound is above 0.
+    #   ticker interval: AAA sums 30, BBB 20, CCC 9 (-1 + 10); every group sum is positive, so every resample mean is positive.
+    #   year signs: 2019 +20, 2020 -1, 2021 +40. 2020 is negative, so years_ok fails for the predicted +1: H1 is no_difference.
+    out = build(tmp_path, dates=DENSE_DATES, inputs_extra={"windows": SHIFTED_SPEC["windows"]}, rows_fn=_median_pays_d)
+    assemble_mod.assemble(out, plan_frame(), admitted=None, windows=SHIFTED)
+    text = (out / "REPORT.md").read_text(encoding="utf-8")
+    assert "| H1 | +1 | no_difference |" in text
+    assert "| H1 | +1 | clear |" not in text
+    t7 = _section_lines(text, "### T7 Contrasts")
+    for pair in ("H", "E", "N"):
+        cells = next(_cells(line) for line in t7 if line.startswith(f"| H1 | {pair} | as_is |"))
+        assert float(cells[7]) >= 0.75  # share_positive
+        assert float(cells[9][1:-1].split(", ")[0]) > 0  # quarter_90% lower bound
+        assert float(cells[10][1:-1].split(", ")[0]) > 0  # ticker_90% lower bound
+        assert "2020:-" in cells[8] and "2021:+" in cells[8]  # year_signs
 
 
 # ---- 6. windows binding and malformed receipt blocks ----
@@ -201,6 +260,7 @@ def test_a_windows_mismatch_refuses_before_an_identity_mismatch(tmp_path):
     with pytest.raises(Refusal) as caught:
         assemble_mod.assemble(out, plan_frame(), admitted=None, windows=experiment_windows.REGISTERED,
                               expected={**IDENTITY, "plan_id": "other"})
+    assert caught.value.code == CONFLICT
     assert caught.value.details["reason"] == "report_windows_mismatch"
     assert not (out / "REPORT.md").exists()
 
@@ -268,6 +328,7 @@ def test_the_synthetic_arm_accepts_the_registered_inner_years():
 def test_the_synthetic_arm_refuses_years_outside_the_registered_inner_window(years):
     with pytest.raises(OpsError) as caught:
         synthetic.arm_from_spec({"synthetic_arm": {**ARM, "inner_years": years}})
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
     assert caught.value.problem.details["reason"] == "synthetic_arm_invalid"
 
 

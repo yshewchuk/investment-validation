@@ -303,10 +303,10 @@ def test_single_pair_is_not_testable():
 
 def test_full_years_is_a_required_keyword():
     pairs = _pairs(1.0, 500)
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="full_years"):
         _classify(pairs, 1)
     s = pairs["pair0"]["as_is"]
-    with pytest.raises(TypeError):
+    with pytest.raises(TypeError, match="full_years"):
         _pair_status(s, 1, share=CLEAR_SHARE)
 
 
