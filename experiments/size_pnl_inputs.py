@@ -65,6 +65,19 @@ def pre_selection_record():
     return {"binding_mode": PRE_SELECTION, "selections": []}
 
 
+def is_pre_selection(selection):
+    """The one predicate for a pre-selection selection record: a dict carrying a ``binding_mode`` key."""
+    return isinstance(selection, dict) and "binding_mode" in selection
+
+
+def require_declared_binding(selection, declared):
+    """Refuses unless the Sources' selection binding matches the one the hash-checked spec declares (``declared``: None or PRE_SELECTION)."""
+    if is_pre_selection(selection) != (declared == PRE_SELECTION):
+        print("[pnl_inputs] refused: reason=selection_binding_mismatch", file=sys.stderr)
+        raise fail(_CONFLICT, "the sources' selection binding differs from the one the spec declares",
+                   details={"reason": "selection_binding_mismatch"})
+
+
 def _non_m0():
     print("[pnl_inputs] refused: reason=pre_selection_non_m0", file=sys.stderr)
     return fail("INVALID_EXPERIMENT_SPEC", "the pre-selection binding admits only the M0 arm",
@@ -249,7 +262,7 @@ def _selected_found(plan, selection, outer_year, pair_candidates, blend_ids):
 
 def resolve_roster(plan, selection, *, outer_year, pair_candidates, blend_ids):
     """Pre-registered roster for one outer year. No P&L is read. A pre-selection record admits only the M0 arm."""
-    pre = isinstance(selection, dict) and "binding_mode" in selection
+    pre = is_pre_selection(selection)
     if pre and (selection != pre_selection_record() or pair_candidates or blend_ids):
         raise _non_m0()
     found = ({role: (_M0, None) if role == "M0" else (None, "selection_absent") for role in ROLES} if pre

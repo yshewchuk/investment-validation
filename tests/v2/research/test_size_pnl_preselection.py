@@ -3,6 +3,7 @@
 Fixtures come from the sibling Sources and windows test modules. Every expected value is a hand-written literal or a hash
 computed by the foundation helper, never by the code under test.
 """
+import copy
 import types
 
 import pandas as pd
@@ -17,7 +18,7 @@ from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as tuning
 from experiments import size_pnl_sources as src
 from tests.v2.research.test_size_pnl_driver_windows import (  # noqa: F401 (bounded is autouse; probe is a fixture)
-    ADMITTED, BASE, FACTS, OK, PLAN_FRAME, SEAL as WINDOWS_SEAL, bounded, chunk, probe, sources, use_chunks, _months)
+    ADMITTED, BASE, FACTS, OK, PLAN_FRAME, SHIFTED, SEAL as WINDOWS_SEAL, bounded, chunk, probe, sources, use_chunks, _months)
 from tests.v2.research.test_size_pnl_sources import _cfg, _plan, _seal, _store_plan, _write, env  # noqa: F401 (env is a fixture)
 
 CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
@@ -29,6 +30,9 @@ PRE_SPEC = {"selection_binding": "pre_selection"}
 BLENDS = [{"blend_id": "b1", "name": "size_b1_v1"}, {"blend_id": "b2", "name": "size_b2_v1"}]
 M0_MODEL = {"model_id": M0_ID, "source": "production", "candidate_id": "size_v1_4", "target_transform": "none",
             "kind": "production", "roles": ["M0"]}
+C_HSQ_ID = content_hash({"source": "v14", "candidate_id": "c-hsq", "target_transform": "none"})
+M1_MODEL = {"model_id": C_HSQ_ID, "source": "v14", "candidate_id": "c-hsq", "target_transform": "none",
+            "kind": "candidate", "roles": ["M1"]}
 NOT_TESTABLE = [{"role": role, "reason": "selection_absent"}
                 for role in ("M1", "M2", "M3", "M4", "M5", "H-sq", "H-abs", "E-raw", "E-log", "N-raw", "N-log")]
 CANDIDATE = {"model_id": "m-hsq", "source": "v14", "candidate_id": "c-hsq", "target_transform": "none",
@@ -147,9 +151,11 @@ def test_pre_selection_record_is_a_fresh_literal():
 
 
 def test_registered_roster_has_no_binding_mode_key():
-    roster = inputs.resolve_roster(_plan(blends=BLENDS), {"selections": []}, outer_year=2021, pair_candidates={}, blend_ids={})
+    # The selected winner c-hsq is a candidate in the plan (an HGB recipe, so transform "none"): M1 resolves to it.
+    selection = {"selections": [{"outer_year": 2021, "selected_candidate_id": "c-hsq", "winners": {}}]}
+    roster = inputs.resolve_roster(_plan(blends=BLENDS), selection, outer_year=2021, pair_candidates={}, blend_ids={})
     assert "binding_mode" not in roster
-    assert roster["models"] == [M0_MODEL]
+    assert roster["models"] == [M0_MODEL, M1_MODEL]
 
 
 # --- (4) non-M0 refusals through resolve_roster ----------------------------------
@@ -262,6 +268,9 @@ def test_end_to_end_pre_selection_walks_inner_then_outer_on_the_m0_arm_only(env,
     env.args.expected_identities = _identities(plan)
     built = src.build_sources(env.args)
     assert built.selection == PRE_RECORD and built.pair_candidates == {} and built.blend_ids == {}
+    # The hash-checked spec declares the binding the factory's argument declares.
+    monkeypatch.setattr(driver.size_pnl_prereg, "load_spec", lambda spec_path=None: (
+        {"windows": copy.deepcopy(SHIFTED), "selection_binding": "pre_selection"}, "SPEC"))
 
     use_chunks(monkeypatch, [("2019Q2", chunk("E1")), ("2020Q3", chunk("E2"))])
     inner = driver.run(built, "inner", tmp_path, prereg=OK)
@@ -282,7 +291,9 @@ def test_end_to_end_pre_selection_walks_inner_then_outer_on_the_m0_arm_only(env,
 # --- (10) the real driver refuses a pre-selection source that carries a non-M0 arm ---
 
 @pytest.mark.parametrize("arm", [{"blend_ids": {"M4": "b1"}}, {"pair_candidates": {"E-log": "c"}}], ids=["blend", "pair"])
-def test_driver_refuses_a_pre_selection_source_that_carries_a_non_m0_arm(tmp_path, probe, arm):
+def test_driver_refuses_a_pre_selection_source_that_carries_a_non_m0_arm(tmp_path, probe, monkeypatch, arm):
+    monkeypatch.setattr(driver.size_pnl_prereg, "load_spec", lambda spec_path=None: (
+        {"windows": copy.deepcopy(SHIFTED), "selection_binding": "pre_selection"}, "SPEC"))
     touched = []
 
     def read(slot):
@@ -294,4 +305,70 @@ def test_driver_refuses_a_pre_selection_source_that_carries_a_non_m0_arm(tmp_pat
         driver.run(pre, "inner", tmp_path / "out", prereg=OK)
     assert _refusal(exc) == ("INVALID_EXPERIMENT_SPEC", "pre_selection_non_m0")
     assert "fetch" not in touched
+    assert not (tmp_path / "out").exists()
+
+
+# --- (11) the hash-checked spec, not the factory, decides the binding ------------
+
+@pytest.mark.parametrize("selection,declaration", [
+    pytest.param(PRE_RECORD, None, id="pre_selection_sources_undeclared_spec"),
+    pytest.param({"selections": []}, "pre_selection", id="selected_sources_declared_spec"),
+])
+def test_driver_refuses_a_binding_the_hash_checked_spec_does_not_declare(tmp_path, probe, monkeypatch, selection, declaration):
+    spec = {"windows": copy.deepcopy(SHIFTED)}
+    if declaration is not None:
+        spec["selection_binding"] = declaration
+    monkeypatch.setattr(driver.size_pnl_prereg, "load_spec", lambda spec_path=None: (spec, "SPEC"))
+    touched = []
+    src_ = sources(read=lambda slot: touched.append(("read", slot)) or WINDOWS_SEAL,
+                   fetch=lambda columns, ids: touched.append("fetch"), selection=selection)
+    with pytest.raises(OpsError) as exc:
+        driver.run(src_, "inner", tmp_path / "out", prereg=OK)
+    assert _refusal(exc) == (CONFLICT, "selection_binding_mismatch")
+    assert touched == []  # no read slot and no fetch
+    assert not (tmp_path / "out").exists()
+
+
+def test_prepare_without_a_declared_binding_refuses_pre_selection_sources():
+    reads = []
+
+    def read(slot):
+        reads.append(slot)
+        return None
+
+    pre = sources(read=read, selection=PRE_RECORD)
+    with pytest.raises(OpsError) as exc:
+        driver._prepare(pre, "inner")  # no binding argument, as size_width_driver calls it
+    assert _refusal(exc) == (CONFLICT, "selection_binding_mismatch")
+    assert reads == []
+
+
+def test_unknown_selection_binding_refuses_before_any_source_call(tmp_path, probe, monkeypatch):
+    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)  # the binding is read before the bounded-run check
+    spec = {"windows": copy.deepcopy(SHIFTED), "selection_binding": "bogus"}
+    monkeypatch.setattr(driver.size_pnl_prereg, "load_spec", lambda spec_path=None: (spec, "SPEC"))
+    touched = []
+    src_ = sources(read=lambda slot: touched.append(("read", slot)), fetch=lambda columns, ids: touched.append("fetch"))
+    with pytest.raises(OpsError) as exc:
+        driver.run(src_, "inner", tmp_path / "out", prereg=OK)
+    assert _refusal(exc) == ("INVALID_EXPERIMENT_SPEC", "selection_binding_invalid")
+    assert touched == []
+    assert not (tmp_path / "out").exists()
+
+
+def test_factory_argument_cannot_declare_pre_selection_past_the_hash_checked_spec(env, tmp_path, monkeypatch, probe):
+    plan = _plan(blends=BLENDS)
+    _store_plan(env, plan)
+    _seal_reads(monkeypatch, SEAL)
+    _e2e_tables(monkeypatch)
+    _write(tmp_path / "config.json", {**_cfg(tmp_path), "production_hash": "H"})
+    env.args.experiment_spec = PRE_SPEC  # the factory's argument declares pre_selection
+    env.args.expected_identities = _identities(plan)
+    built = src.build_sources(env.args)
+    assert built.selection == PRE_RECORD
+    spec = {"windows": copy.deepcopy(SHIFTED)}  # the hash-checked spec declares nothing
+    monkeypatch.setattr(driver.size_pnl_prereg, "load_spec", lambda spec_path=None: (spec, "SPEC"))
+    with pytest.raises(OpsError) as exc:
+        driver.run(built, "inner", tmp_path / "out", prereg=OK)
+    assert _refusal(exc) == (CONFLICT, "selection_binding_mismatch")
     assert not (tmp_path / "out").exists()

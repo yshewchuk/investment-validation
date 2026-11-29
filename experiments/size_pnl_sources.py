@@ -1,9 +1,9 @@
 """EXP-188 real-store Sources adapter, slices 1 and 2 (design section 13).
 
-Slice 1 opens the catalog read-only, the artifact store, the sealed plan, the selection record, the admission and the chain index, and derives the roster inputs from the plan. Slice 2 adds the table-backed providers (`fetch`, `facts`, `plan_frame`, `table_hash`) from `size_pnl_tables`.
+Slice 1 opens the catalog read-only, the artifact store, the sealed plan, the admission and the chain index, and derives the roster inputs from the plan; the selection record is read only in the selected binding. Slice 2 adds the table-backed providers (`fetch`, `facts`, `plan_frame`, `table_hash`) from `size_pnl_tables`.
 
 The sealed plan is consumed, not re-derived: it is loaded from the store and verified by content hash and by run id. No installed-code re-derivation runs here.
-An experiment spec that declares `selection_binding: pre_selection` checks the sealed run identity first and admits only the M0 arm, so the selection record is never read.
+A spec that declares `selection_binding: pre_selection` checks the sealed run identity first and admits only the M0 arm; the driver checks that binding against the hash-checked spec.
 """
 import functools
 import json
@@ -271,7 +271,7 @@ def _derived(derive, plan):
 
 def assemble(*, plan, read, selection, expected, panel_id, admit, admitted, snapshot_id, load_index, tables, production_hash,
              crush_table_hash, gate=None, board_ledger=None):
-    if isinstance(selection, dict) and selection.get("binding_mode") == size_pnl_inputs.PRE_SELECTION:
+    if size_pnl_inputs.is_pre_selection(selection):
         pair_candidates, blend_ids = {}, {}  # the pre-selection binding admits only M0: no pair or blend role is derived
     else:
         pair_candidates, blend_ids = _derived(derive_roster_inputs, plan)
