@@ -35,6 +35,16 @@ Z = [statistics.NormalDist().inv_cdf(level) for level in LEVELS]
 YEARS = ["2022", "2023", "2024", "2025"]
 BINDING, DICT = "sha256:" + "b" * 64, "sha256:" + "a" * 64
 TABLE_HASH, ALT_TABLE = "sha256:" + "e" * 64, "sha256:" + "f" * 64
+# The spec's windows block, written out by hand: the registered 2023H2..2025 values, and a Y0=2022 window (14 quarters).
+WINDOWS = {"data_start": "2023-01-01", "emit_from": "2023-07-01", "inner_end": "2025-01-01", "outer_year": 2025,
+           "periods": [{"name": "2023H2", "start": "2023-07-01", "end": "2024-01-01"},
+                       {"name": "2024", "start": "2024-01-01", "end": "2025-01-01"},
+                       {"name": "2025", "start": "2025-01-01", "end": "2026-01-01"}]}
+WINDOWS_2022 = {"data_start": "2022-01-01", "emit_from": "2022-07-01", "inner_end": "2025-01-01", "outer_year": 2025,
+                "periods": [{"name": "2022H2", "start": "2022-07-01", "end": "2023-01-01"},
+                            {"name": "2023", "start": "2023-01-01", "end": "2024-01-01"},
+                            {"name": "2024", "start": "2024-01-01", "end": "2025-01-01"},
+                            {"name": "2025", "start": "2025-01-01", "end": "2026-01-01"}]}
 
 
 def _candidates():
@@ -210,14 +220,20 @@ def _planned_row(digest):
             "sharpe_trade": "", "promoted": "False"}
 
 
-def _guard(case, *, settled=True, min_donors=30, declare=None):
+def _guard(case, *, settled=True, min_donors=30, declare=None, windows=WINDOWS, quarters=10):
     """A tmp copy of the real spec (settled unless told otherwise, tail minimum set to min_donors), its PLANNED ledger
     row and one EXP-190 directory. stage_b.status is set explicitly either way. declare, when given, is the spec's
-    top-level selection_binding (hash-covered)."""
+    top-level selection_binding (hash-covered). windows is the spec's windows block (None: no block); stage_a's
+    periods and quarters are set to agree with it, before the PLANNED row is hashed."""
     spec = yaml.safe_load(REAL_SPEC.read_text(encoding="utf-8"))
     spec["distribution_tails"]["min_donors"] = min_donors
     spec["stage_b"] = {**spec["stage_b"], "status": "settled" if settled else "pending_decisions"}
     spec["amendments"] = []
+    if windows is None:
+        spec.pop("windows", None)
+    else:
+        spec["windows"] = windows
+        spec["stage_a"] = {**spec["stage_a"], "periods": [p["name"] for p in windows["periods"]], "quarters": quarters}
     if declare is not None:
         spec["selection_binding"] = declare
     if settled:
@@ -370,6 +386,7 @@ def test_full_run_passes_and_every_checked_number_matches_the_oracle(full_run):
     assert doc["not_included"] == ["y0_check", "b0_conditional_value", "unconditional_width_terciles"]
     assert sorted(p.name for p in out.iterdir()) == ["fits", REPORT]
     inputs = doc["inputs"]
+    assert inputs["windows"] == WINDOWS
     assert inputs["production_binding"] == PRODUCTION_BINDING and inputs["production_table_hash"] == TABLE_HASH
     for year in YEARS:
         receipt = json.loads((out / "fits" / f"fit_{year}.json").read_text(encoding="utf-8"))
