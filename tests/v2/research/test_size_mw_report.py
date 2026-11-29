@@ -253,14 +253,16 @@ def test_a_scored_file_whose_bytes_changed_is_never_parsed(tmp_path, monkeypatch
     _frame([_row("E8", NAMES[0], ("2023-08-11", "2023-08-11", "2023-08-26"), 10000, ((1.0, 2.0),) * 3)]).to_parquet(other, index=False)
     bad = other.read_bytes()
     (out / "models" / "M0" / "scored" / "2023-08.parquet").write_bytes(bad)  # the second bound file, with other bytes
-    real = pq.read_metadata
+    real, parsed = pq.ParquetFile, []
 
     def spy(source, *args, **kwargs):
         if source.getvalue() == bad:
             raise AssertionError("parsed a scored file whose sha256 does not match")
+        parsed.append(source.getvalue())
         return real(source, *args, **kwargs)
-    monkeypatch.setattr(pq, "read_metadata", spy)
-    _refused_as(out, "population_changed")
+    monkeypatch.setattr(report.pq, "ParquetFile", spy)
+    _refused_message(out, "does not match its bound sha256")
+    assert parsed, "the first, unchanged scored file was never parsed: the spy proves nothing"
 
 
 def test_a_scored_file_whose_footer_exceeds_the_decoded_budget_is_refused_before_any_decode(tmp_path, monkeypatch):
@@ -441,8 +443,9 @@ def test_a_bad_scored_row_leaves_an_existing_report_byte_identical(tmp_path, edi
 def test_a_refusal_leaves_an_existing_report_byte_identical(tmp_path):
     out = _out(tmp_path)
     (out / "REPORT.md").write_bytes(b"an earlier report\n")
-    with pytest.raises(Refusal):
+    with pytest.raises(Refusal) as caught:
         report.run(out, prereg=lambda: {**RECEIPT, "spec_hash": "OTHER"})
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT" and caught.value.details["reason"] == "population_changed"
     assert (out / "REPORT.md").read_bytes() == b"an earlier report\n" and not list(out.glob("*.tmp"))
 
 
