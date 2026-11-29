@@ -13,12 +13,14 @@ from experiments import experiment_windows as xw
 from experiments import fair_value_inputs as fvi
 from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as receipts
+from experiments import size_width_band as band
 from experiments import size_width_driver as driver
 from experiments import size_width_errmodel as errmodel
 from experiments import size_width_f_quotes as wf
 from experiments import size_width_f_select as sel
 from experiments import size_width_f_store as st
 from experiments import size_width_fake as fake
+from experiments import size_width_flex as flex
 from experiments import size_width_prereg
 from experiments import size_width_pricing as seam
 from experiments import size_width_sweep as sweep_mod
@@ -483,3 +485,57 @@ def test_the_shifted_inner_run_with_taken_trades_counts_each_period_by_hand(tmp_
     assert set(phi["accounts"]) == {"2019H2", "2020"}
     assert phi["accounts"]["2019H2"]["base"] == pytest.approx(0.0165)  # the no-fallback base at production factors: the same one trade
     assert phi["accounts"]["2020"]["base"] == pytest.approx(0.0165)
+
+
+# ---- 9. value oracles for the anchor on the shifted window, and flex admission on the shifted summary ---------
+
+def _one(eid):
+    """One event of the shifted world as a month's events frame: width 5.0 (the taking fixture takes only a width of 5.0 at k 1.0)."""
+    return pd.DataFrame({"event_id": [eid], "event_date": [pd.Timestamp(EVENTS[eid])], "pred_move": [5.0]})
+
+
+def test_the_anchor_on_the_shifted_window_counts_the_inner_trade_by_hand_and_not_the_burn_in_trade(taking):
+    # HAND ORACLE (the taking fixture): E1 (2019-06-10) and E2 (2020-08-07) have actual move 5.0, so the perfect forecast is width 5.0,
+    #   taken only at k = 1.0 on CND-PS. Both are marked output here, so E1 is a taken row BEFORE the shifted inner span (starts 2019-07-01).
+    #   Only E2 is counted: 1 trade. E2's trade: 33 contracts (target 0.25 x 0.66 x 200,000 = 33,000, over 1,000 secured each, below the 132 cap),
+    #   debit 33 x 2.0 x 100 = 6,600, proceeds 33 x 3.0 x 100 = 9,900, pnl 3,300, return 3,300 / 200,000 = 0.0165.
+    #   Quarters 2019Q3..2020Q4 (six): only 2020Q3 is nonzero (0.0165), so se = 0.0165 / 6 = 0.00275.
+    table = pd.DataFrame({"event_date": DATES, "pred_move": 5.0, "pred_crush": -12.0}, index=pd.Index(IDS, name="event_id"))
+    labels = pd.DataFrame({"abs_move": [5.0, 5.0], "available": ["2019-06-11", "2020-08-08"]}, index=pd.Index(IDS, name="event_id"))
+    sessions = {"E1": (pd.Timestamp("2019-06-09"), pd.Timestamp("2019-06-11")), "E2": (pd.Timestamp("2020-08-06"), pd.Timestamp("2020-08-08"))}
+    months = [("2019Q2", _one("E1"), True), ("2020Q3", _one("E2"), True)]
+    res = fake.run_anchor(months, table, labels, sessions, pricing=seam.PRICING, windows=SHIFTED_W)
+    cell = res[NAME][1.0]
+    assert cell["trades"] == 1
+    assert cell["ret"] == pytest.approx(0.0165)
+    assert cell["se"] == pytest.approx(0.00275)
+    # the same call on the registered windows: no shifted-world event lies in 2023H2-2024, so the cell is empty
+    default = fake.run_anchor(months, table, labels, sessions, pricing=seam.PRICING)
+    assert default[NAME][1.0]["trades"] == 0 and default[NAME][1.0]["ret"] == 0.0
+
+
+def _outer_body(summary, years):
+    """A hand-made outer body: the production set copies the inner choice (the summary's own choice) and all-ones factors; every account is a literal 0.0."""
+    acc = {w: {"fallback": 0.0, "base": 0.0} for w in years}
+    phis = {p: {"t9": [], "alpha": {"fallback": 0.0, "base": 0.0}, "accounts": acc} for p in ("0.8", "0.9", "0.95")}
+    return {"t8": {"quantiles": [], "buckets": [], "declines": [], "deviation_unavailable": 0},
+            "flex": {"recommendation": "no_change", "factors_label": "production", "adoption": {"adopt": False, "phi": None, "reason": "none"},
+                     "sets": {"production": {"factors": {n: 1.0 for n in NAMES}, "choice": summary["flex"]["production"]["choice"], "phis": phis}}}}
+
+
+def test_flex_admit_takes_the_shifted_windows_from_the_real_shifted_inner_summary(
+        tmp_path, monkeypatch, shifted_spec, shifted_m0, pricing):
+    pnl.use_chunks(monkeypatch, [("2019Q2", pnl.chunk("E1")), ("2020Q3", pnl.chunk("E2"))])
+    out = tmp_path / "out"
+    driver.run(_shifted_sources(), "inner", out, event_ids=IDS, prereg=OK)
+    summary = receipts.load_receipt(out / "receipts" / "inner_summary.json")
+    bands = band.frozen_bands(out, summary["inputs_hash"], "2019H2-2020")
+    frozen = {"production": {n: 1.0 for n in NAMES}, **{label: summary["flex"][label]["factors"] for label in ("A", "B", "D")}}
+    flex.admit(summary, bands, frozen, windows=SHIFTED_W)  # admits: the summary's accounts are keyed 2019H2 and 2020
+    with pytest.raises(Refusal) as caught:
+        flex.admit(summary, bands, frozen)  # registered windows look for 2023H2 and 2024 accounts, which are absent
+    assert caught.value.details["reason"] == "tuning_receipt_changed"
+    flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2020", "2025")), windows=SHIFTED_W)
+    with pytest.raises(Refusal) as caught:
+        flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2025")), windows=SHIFTED_W)  # no 2020 account key
+    assert caught.value.details["reason"] == "tuning_receipt_changed"

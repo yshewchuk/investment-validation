@@ -136,8 +136,8 @@ def _load(src, stage, ids, receipt, f=None, windows=experiment_windows.REGISTERE
     if table.empty:
         raise Refusal(_CONFLICT, "no event survives the exclusions", {"reason": "empty_population"})
     dates = pd.to_datetime(table["event_date"])
-    if stage == "outer" and not ((dates >= pd.Timestamp(windows.outer[0])) & (dates < pd.Timestamp(windows.outer[1]))).any():
-        raise Refusal(_CONFLICT, f"{windows.outer_year} predictions are not bound for M0", {"reason": "outer_predictions_unbound"})
+    if stage == "outer" and not ((dates >= pd.Timestamp(base.OUTER[0])) & (dates < pd.Timestamp(base.OUTER[1]))).any():
+        raise Refusal(_CONFLICT, "2025 predictions are not bound for M0", {"reason": "outer_predictions_unbound"})
     survivors = facts_all[~facts_all.index.astype(str).isin(base._facts_missing(facts_all))]
     inner_ids = {str(e) for e in inner_window["event_id"]}
     inner_table = table[pd.to_datetime(table["event_date"]) < pd.Timestamp(windows.inner_end)]

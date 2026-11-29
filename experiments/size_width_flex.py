@@ -34,21 +34,21 @@ def _t8_ok(t8):
     return all(isinstance(t8[k], list) for k in ("quantiles", "buckets", "declines")) and "deviation_unavailable" in t8
 
 
-def _inner_ok(got, factors):
+def _inner_ok(got, factors, names):
     phis, choice = got["phis"], got["choice"]
     return (got["factors"] == {n: float(factors[n]) for n in NAMES} and (choice["phi"] is None or choice["phi"] in PHIS)
             and isinstance(choice["flags"], list)
             and all(isinstance(phis[str(p)]["recovery"], dict) and isinstance(phis[str(p)]["t9"], list)
-                    and _accounts_ok(phis[str(p)]["accounts"], ("2023H2", "2024")) for p in PHIS))
+                    and _accounts_ok(phis[str(p)]["accounts"], names) for p in PHIS))
 
 
 def _set_ok(got, inner_label):
     return (got["factors"] == inner_label["factors"] and got["choice"] == inner_label["choice"]
             and all(isinstance(got["phis"][str(p)]["t9"], list) and {"fallback", "base"} <= set(got["phis"][str(p)]["alpha"])
-                    and _accounts_ok(got["phis"][str(p)]["accounts"], ("2023H2", "2024", "2025")) for p in PHIS))
+                    and _accounts_ok(got["phis"][str(p)]["accounts"], (*inner_label["phis"][str(p)]["accounts"], "2025")) for p in PHIS))
 
 
-def admit(inner_summary, bands, frozen, outer_body=None):
+def admit(inner_summary, bands, frozen, outer_body=None, windows=REGISTERED):
     """Refuses unless the fallback summaries belong to the frozen receipts: the inner summary (and ``outer_body`` when given) holds
     the tuning_band ``bands`` and the T8 tables, and its flex has each fixed-factor label of ``frozen`` with matching factors and
     well-formed results; the outer body's sets match the inner labels."""
@@ -56,7 +56,7 @@ def admit(inner_summary, bands, frozen, outer_body=None):
         flex_in = inner_summary["flex"]
         labels = {l for l in frozen if l in LABELS}
         ok = (inner_summary["bands"] == bands and _t8_ok(inner_summary["t8"]) and set(flex_in) == labels
-              and all(_inner_ok(flex_in[l], frozen[l]) for l in labels))
+              and all(_inner_ok(flex_in[l], frozen[l], inner_names(windows)) for l in labels))
         if outer_body is not None:
             fx = outer_body["flex"]
             ok = ok and (_t8_ok(outer_body["t8"]) and {"recommendation", "factors_label"} <= set(fx)
