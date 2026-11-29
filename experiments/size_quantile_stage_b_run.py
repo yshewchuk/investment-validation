@@ -1,7 +1,7 @@
-"""EXP-190 Stage B driver, slice K1: `python -m experiments.size_quantile_stage_b_run --sources-config CFG
---stage-a-dir DIR --out-dir DIR [--tickers N] [--no-ledger]`. K1 (once F6 is complete) binds the pass receipt, publishes
-stage_b_run_inputs.json, then refuses stage_b_stage_not_built. K1 loads no ticker panel and does not read
-sources_config (K2 does). Only artifact: stage_b_run_inputs.json (stage_b_run_inputs.v1); no report exists yet.
+"""EXP-190 Stage B driver, slice K2: `python -m experiments.size_quantile_stage_b_run --sources-config CFG
+--stage-a-dir DIR --out-dir DIR [--tickers N] [--no-ledger]`. K2 (once F6 is complete) binds the pass receipt,
+publishes stage_b_run_inputs.json, rebuilds the quantiles from sources_config (stage_b_quantiles.json), then
+refuses stage_b_stage_not_built. Artifacts: stage_b_run_inputs.json and stage_b_quantiles.json; no report yet.
 Shipped, runs passing the argument and pre-registration checks refuse stage_b_amendment_pending before Stage A I/O."""
 import argparse
 import os
@@ -15,6 +15,7 @@ from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_prere
 # Private on purpose until #3198: reuse Stage A's one atomic publisher and typed refusal (a copy would diverge).
 # Making them public means editing their provider module and its other importers, outside the K1 cleanup.
 from experiments.size_quantile_stage_a import _publish, _refuse
+from experiments.size_quantile_stage_b_quantiles import rebuild_quantiles
 from experiments.size_quantile_stage_b_receipt import bind_pass_receipt
 
 CAP_BYTES = 8 * 2**30
@@ -45,16 +46,18 @@ def run(sources_config, stage_a_dir, out_dir, tickers=None, *, cap_bytes=CAP_BYT
             except OSError:
                 raise fail("WORKSPACE_REFUSED", "run_inputs_publish_failed: publishing stage_b_run_inputs.json did not complete",
                            details={"reason": "run_inputs_publish_failed"}) from None
-            decision("stage B run", "published stage_b_run_inputs.json; the first unbuilt stage is K2 (quantiles)")
-            raise _refuse("stage_b_stage_not_built", "K1 writes no report; the driver ends at the first unbuilt stage")
+            with stage("stage B quantiles"): rebuild_quantiles(sources_config, stage_a_dir, out, receipt["pins"], digest)
+            decision("stage B run", "published stage_b_run_inputs.json and stage_b_quantiles.json; the first unbuilt "
+                     "stage is K3 (fills)")
+            raise _refuse("stage_b_stage_not_built", "no report is written yet; the driver ends at the first unbuilt stage")
     except MemoryError:
         raise fail("RESOURCE_LIMIT_EXCEEDED", "stage B ran out of memory") from None
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="EXP-190 Stage B driver, slice K1 (pass receipt binder).")
+    parser = argparse.ArgumentParser(description="EXP-190 Stage B driver (manual-only; no production caller).")
     for flag in ("--sources-config", "--stage-a-dir", "--out-dir"):
         parser.add_argument(flag, required=True)
-    parser.add_argument("--tickers", type=int, default=None, help="requested ticker count; K1 loads no panel")
+    parser.add_argument("--tickers", type=int, default=None, help="requested ticker count; recorded in run inputs, never narrows quantiles")
     parser.add_argument("--no-ledger", action="store_true", help="accepted no-op: this runner writes no ledger")
     args = parser.parse_args(argv)
     try:
