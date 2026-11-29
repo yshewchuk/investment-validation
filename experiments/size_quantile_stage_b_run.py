@@ -9,6 +9,7 @@ import os
 import sys
 from pathlib import Path
 
+from engine.v2.data.errors import DataError
 from engine.v2.ops.errors import OpsError, fail
 from engine.v2.research.progress import decision, stage
 from experiments.memory_guard import rss_watchdog
@@ -59,7 +60,7 @@ def main(argv=None) -> int:
     args = parser.parse_args(argv)
     try:
         run(args.sources_config, args.stage_a_dir, args.out_dir, args.tickers, f_pins=args.f_pins)
-    except OpsError as exc:
+    except (OpsError, DataError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
     return 0

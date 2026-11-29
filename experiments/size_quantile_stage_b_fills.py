@@ -7,14 +7,15 @@ manifest_binding, snapshot_binding, fill_inputs_changed, plus the upstream sourc
 fill_inputs file on a refusal."""
 import contextlib
 import json
+import os
 import pathlib
 import sqlite3
+import stat
 import types
 
 import pandas as pd
 
 from engine.v2.contracts import ArtifactRef
-from engine.v2.data.errors import DataError
 from engine.v2.foundation import DocumentError, content_hash, from_document
 from engine.v2.ops.errors import fail
 from engine.v2.ops.experiments import experiment_spec_from_document
@@ -22,7 +23,6 @@ from engine.v2.research.progress import decision, stage
 from experiments import fair_value_inputs as fvi
 from experiments import fair_value_legs as fvl
 from experiments import (
-    size_pnl_prereg,
     size_pnl_readers,
     size_pnl_tables,
     size_quantile_sources,
@@ -42,8 +42,6 @@ def _typed():
         yield
     except (fvi.FairValueRefusal, fvl.FairValueRefusal, sv.Refusal) as exc:
         raise fail(exc.code, str(exc), details={"reason": exc.details["reason"]}) from None
-    except DataError as exc:
-        raise fail(exc.code, exc.problem.message, details=dict(exc.problem.details or {})) from None
     except sqlite3.Error:
         raise fail("RESOURCE_UNAVAILABLE", "catalog unavailable", details={"reason": "catalog_unavailable"}) from None
 
@@ -65,10 +63,17 @@ def fill_spec(spec):
 def load_pins(path):
     if path is None:
         raise qa._refuse("f_inputs_missing", "the spec selects F: pass --f-pins")
-    if pathlib.Path(path).is_file() and pathlib.Path(path).stat().st_size > MAX_PINS_BYTES:
-        raise fail("RESOURCE_LIMIT_EXCEEDED", "input_too_large: f pins", details={"reason": "input_too_large"})
     try:
-        return json.loads(size_pnl_prereg._read_bounded(pathlib.Path(path), MAX_PINS_BYTES))
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ValueError("the f pins are not a regular file")
+            if info.st_size > MAX_PINS_BYTES:
+                raise fail("RESOURCE_LIMIT_EXCEEDED", "input_too_large: f pins", details={"reason": "input_too_large"})
+            data = handle.read(MAX_PINS_BYTES + 1)
+        if len(data) > MAX_PINS_BYTES:
+            raise fail("RESOURCE_LIMIT_EXCEEDED", "input_too_large: f pins", details={"reason": "input_too_large"})
+        return json.loads(data.decode("utf-8"))
     except (OSError, ValueError, RecursionError, TypeError):
         raise qa._refuse("f_pins_unreadable", "the f pins are missing, not a regular file or not JSON") from None
 
@@ -79,7 +84,8 @@ def load_sources(sources_config):
         spec = experiment_spec_from_document(sources._read_json(cfg["spec"], "input_unreadable"))
         ref = from_document(ArtifactRef, sources._read_json(cfg["plan_ref"], "input_unreadable"))
     except (DocumentError, TypeError):
-        raise qa._refuse("input_unreadable", "a SIZE input document is invalid") from None
+        raise fail("INVALID_EXPERIMENT_SPEC", "a SIZE input document is invalid",
+                   details={"reason": "input_unreadable"}) from None
     conn, store = sources._open(cfg)
     try:
         sealed = size_quantile_sources.load_sealed_panel(conn, store, spec, ref)

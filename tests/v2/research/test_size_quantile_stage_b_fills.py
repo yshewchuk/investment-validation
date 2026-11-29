@@ -5,6 +5,7 @@ load_sources is stubbed in the driver tests; its collaborators are stubbed in th
 (K3b)."""
 import hashlib
 import json
+import os
 import sqlite3
 import types
 
@@ -12,8 +13,9 @@ import pandas as pd
 import pytest
 
 from engine import paths
+from engine.v2.data.errors import DataError
 from engine.v2.data.errors import fail as data_fail
-from engine.v2.foundation import content_hash
+from engine.v2.foundation import DocumentError, content_hash
 from experiments import fair_value_inputs as fvi
 from experiments import fair_value_legs as fvl
 from experiments import fair_value_run as fvr
@@ -202,9 +204,8 @@ def test_a_bad_constants_id_outranks_a_bad_manifest(tmp_path, monkeypatch):
     (fvi.FairValueRefusal("input_too_large", "over the cap", code="RESOURCE_LIMIT_EXCEEDED"),
      "RESOURCE_LIMIT_EXCEEDED", "input_too_large"),
     (fvl.FairValueRefusal("f_quote_mismatch"), "EXPERIMENT_IDENTITY_CONFLICT", "f_quote_mismatch"),
-    (data_fail("RESOURCE_UNAVAILABLE", "catalog busy"), "RESOURCE_UNAVAILABLE", None),
     (sqlite3.OperationalError("database is locked"), "RESOURCE_UNAVAILABLE", "catalog_unavailable"),
-], ids=["fair_value_inputs", "fair_value_legs", "data_error", "sqlite"])
+], ids=["fair_value_inputs", "fair_value_legs", "sqlite"])
 def test_a_load_sources_failure_surfaces_as_an_ops_error_with_its_code(tmp_path, monkeypatch, error, code, reason):
     w = _world(tmp_path, monkeypatch)
 
@@ -233,6 +234,84 @@ def test_main_passes_f_pins_through_and_returns_1_for_a_load_sources_refusal(tmp
     captured = capsys.readouterr()
     assert captured.out == "" and "RESOURCE_LIMIT_EXCEEDED" in captured.err
     assert (out / "stage_b_run_inputs.json").is_file() and not (out / NAME).exists()
+
+
+@pytest.mark.parametrize("code", ["CONTRACT_MISMATCH", "RESULT_LIMIT_EXCEEDED", "OBJECT_CORRUPT", "INPUT_CHANGED"])
+def test_a_data_error_from_load_sources_propagates_as_the_same_object(tmp_path, monkeypatch, code):
+    w = _world(tmp_path, monkeypatch)
+    error = data_fail(code, f"{code} from the data layer")
+
+    def raise_it(config):
+        w.opened.append(config)
+        raise error
+
+    monkeypatch.setattr(fills, "load_sources", raise_it)
+    out = tmp_path / "out"
+    with pytest.raises(DataError) as caught:
+        _drive(w, out, w.f_pins)
+    assert caught.value is error
+    assert (out / "stage_b_run_inputs.json").is_file() and not (out / NAME).exists()
+    assert len(w.opened) == 1 and w.calls == []
+
+
+@pytest.mark.parametrize("code", ["CONTRACT_MISMATCH", "RESULT_LIMIT_EXCEEDED", "OBJECT_CORRUPT", "INPUT_CHANGED"])
+def test_main_returns_1_and_names_a_data_error_code_on_stderr_with_empty_stdout(tmp_path, monkeypatch, capsys, code):
+    w = _world(tmp_path, monkeypatch)
+    monkeypatch.setattr(run_module, "require_preregistration", lambda **kw: {"spec_hash": w.fx["digest"]})
+    monkeypatch.setattr(run_module, "load_spec", lambda *a, **k: prereg.load_spec(w.fx["paths"]["spec_path"]))
+
+    def raise_it(config):
+        raise data_fail(code, f"{code} from the data layer")
+
+    monkeypatch.setattr(fills, "load_sources", raise_it)
+    out = tmp_path / "out"
+    argv = ["--sources-config", CFG, "--stage-a-dir", str(w.fx["stage"]), "--out-dir", str(out), "--tickers", "50",
+            "--f-pins", str(w.f_pins), "--no-ledger"]
+    assert run_module.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and code in captured.err
+    assert not (out / NAME).exists()
+
+
+def test_a_refused_source_document_is_an_invalid_spec_and_opens_no_catalog(monkeypatch):
+    monkeypatch.setattr(size_pnl_sources, "_config", lambda path: {"spec": "s", "plan_ref": "r"})
+    monkeypatch.setattr(size_pnl_sources, "_read_json", lambda path, reason: {})
+    monkeypatch.setattr(fills, "experiment_spec_from_document", lambda doc: "SPEC")
+
+    def refuse_document(cls, doc):
+        raise DocumentError("BAD_TYPE", "$", "not a plan reference")
+
+    def must_not_open(cfg):
+        raise AssertionError("sources._open must not run after a refused source document")
+
+    monkeypatch.setattr(fills, "from_document", refuse_document)
+    monkeypatch.setattr(size_pnl_sources, "_open", must_not_open)
+    err = _refusal(lambda: fills.load_sources("cfg"))
+    assert err.code == "INVALID_EXPERIMENT_SPEC" and err.problem.details["reason"] == "input_unreadable"
+
+
+@pytest.mark.parametrize("kind", ["symlink", "directory", "fifo", "nul_byte", "invalid_utf8"])
+def test_an_unreadable_f_pins_path_is_refused_before_any_fill_input_is_read(tmp_path, monkeypatch, kind):
+    w = _world(tmp_path, monkeypatch)
+    if kind == "symlink":
+        pins = tmp_path / "link.json"
+        pins.symlink_to(w.f_pins)
+    elif kind == "directory":
+        pins = tmp_path / "pins_dir"
+        pins.mkdir()
+    elif kind == "fifo":
+        pins = tmp_path / "pins.fifo"
+        os.mkfifo(pins)
+    elif kind == "nul_byte":
+        pins = str(w.f_pins) + "\x00"
+    else:
+        pins = tmp_path / "bad_utf8.json"
+        pins.write_bytes(b'{"manifest_sha256": "\xff"}')
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(w, out, pins))
+    assert err.code == "EXPERIMENT_IDENTITY_CONFLICT" and err.problem.details["reason"] == "f_pins_unreadable"
+    assert (out / "stage_b_run_inputs.json").is_file() and not (out / NAME).exists()
+    assert w.opened == [] and w.calls == [] and w.closed == []
 
 
 def test_the_committed_fill_spec_binds_model_a_and_passes_the_merged_seam():
