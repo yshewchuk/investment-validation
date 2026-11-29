@@ -607,7 +607,7 @@ def test_a_copy_in_a_second_exp_190_directory_under_another_parent_is_spec_locat
     assert refusal(lambda: _check(tmp_path, copied, ledger, exps)) == "spec_location_mismatch"
 
 
-def test_the_registered_location_passes_and_a_run_log_before_registration_refuses(tmp_path):
+def test_registered_location_passes_then_an_earlier_run_log_refuses_preregistered_after_run(tmp_path):
     exps = _own_experiments(tmp_path)
     spec = _write_spec(_own_dir(tmp_path))
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
