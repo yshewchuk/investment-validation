@@ -988,7 +988,7 @@ EXP-190 (`guides/size_quantile_move_design.md`): `size_quantile_prereg` never wr
 `size_quantile_stage_a.run_stage_a`: `stage_a_{years_invalid,report_changed,tails_mismatch,b3_changed}`, `spec_changed`, `implied_move_unbound`, reader/B3/arm-S-refusals; atomic v4 report.
 `size_quantile_run` (entry/smoke; 8 GiB watchdog→`RESOURCE_LIMIT_EXCEEDED`): `smoke_{tickers_invalid,out_dir_not_fresh}`, `{input_unreadable,out_dir_not_directory,run_inputs_changed}`; guard, pre-label/B3 refusals precede fits; smoke: no verdict.
 `size_quantile_amendment` (A1 re-read): `amendment_missing`, `amended_*`.
-`size_quantile_stage_b_{run,receipt,fills}`: `stage_b_amendment_pending` always; `{stage_a_not_passed,input_too_large,fill_*,f_*,stage_b_stage_not_built}`; fills: README.
+`size_quantile_stage_b_{run,receipt,fills}`: `stage_b_amendment_pending`; `{stage_a_not_passed,input_too_large,fill_*,f_*,stage_b_stage_not_built}`; publish `OSError`→`WORKSPACE_REFUSED`/`run_inputs_publish_failed`; fills:README.
 
 ## Fill model F
 

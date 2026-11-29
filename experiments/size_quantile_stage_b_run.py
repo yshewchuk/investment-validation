@@ -14,6 +14,8 @@ from engine.v2.ops.errors import OpsError, fail
 from engine.v2.research.progress import decision, stage
 from experiments.memory_guard import rss_watchdog
 from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
+# Private on purpose until #3198: reuse Stage A's one atomic publisher and typed refusal (a copy would diverge).
+# Making them public means editing their provider module and its other importers, outside the K1 cleanup.
 from experiments.size_quantile_stage_a import _publish, _refuse
 from experiments.size_quantile_stage_b_fills import open_fill_stage
 from experiments.size_quantile_stage_b_receipt import bind_pass_receipt
@@ -42,7 +44,11 @@ def run(sources_config, stage_a_dir, out_dir, tickers=None, *, f_pins=None, cap_
                 receipt = bind_pass_receipt(spec, stage_a_dir)
             body = {"schema_version": "stage_b_run_inputs.v1", "spec_hash": digest, "pins": receipt["pins"],
                     "sources": receipt["sources"], "label": receipt["label"], "tickers": tickers}
-            record = _publish(out, body, "stage_b_run_inputs.json", "run_inputs_changed")
+            try:
+                record = _publish(out, body, "stage_b_run_inputs.json", "run_inputs_changed")
+            except OSError:
+                raise fail("WORKSPACE_REFUSED", "run_inputs_publish_failed: publishing stage_b_run_inputs.json did not complete",
+                           details={"reason": "run_inputs_publish_failed"}) from None
             # K3: model A fill inputs
             open_fill_stage(spec, digest, record["content_hash"], sources_config, f_pins, out).close()
             decision("stage B run", "published stage_b_run_inputs.json; the first unbuilt stage is K2 (quantiles)")
