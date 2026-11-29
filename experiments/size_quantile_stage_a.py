@@ -3,7 +3,8 @@ Q, Q_raw, B0 and the reported S, B1, B2, B3 (size_quantile_reported). Q4 option 
 stays in the denominator, unpaired. Not included: y0 check, B0 conditional value, unconditional width terciles.
 Years unchecked vs Y0 (#2947). out_dir/fits, out_dir/stage_a_report.json; size_quantile_stage_a.v4: inputs, status,
 reasons, arm_verdicts, fit_status, selection_period_disclosure, not_included, floor_report, arms, crps_exclusions,
-unlabelled_in_period, reported, arm_s, headline_flags, crps_rows (in-period CRPS, seven frames), content_hash."""
+unlabelled_in_period, reported, arm_s, headline_flags, crps_rows (in-period CRPS, seven frames), content_hash.
+inputs.windows is the spec's windows block (stage_a_windows refuses unless it agrees with the periods and quarters)."""
 import json
 import os
 import tempfile
@@ -17,15 +18,17 @@ from engine.v2.foundation import content_hash, ensure_directory, fsync_directory
 from engine.v2.ops.errors import fail
 from engine.v2.research.progress import decision, stage
 from experiments import size_pnl_inputs
+from experiments.experiment_windows import REGISTERED, parse_windows
 from experiments.size_pnl_contrast import RESAMPLES, SEED
 from experiments.size_pnl_prereg import _read_bounded
 from experiments.size_pnl_readers import read_labels, read_production
 from experiments.size_quantile_arm_s import fit_arm_s
+from experiments.size_quantile_arm_tables import MIN_SCORED_SHARE, period_quarters, required_quarters
 from experiments.size_quantile_arm_verdict import judge_arm, stage_a_verdict
 from experiments.size_quantile_b3 import b3_quantiles, bind_series
 from experiments.size_quantile_baselines import band_quantiles, implied_quantiles, lead1_decision_dates, pool_quantiles
 from experiments.size_quantile_binding import bind_b3
-from experiments.size_quantile_calibration import (MIN_TAIL, PERIOD, QCOLS, calibrate, predictions_from_receipts,
+from experiments.size_quantile_calibration import (MIN_TAIL, QCOLS, calibrate, predictions_from_receipts,
                                                   score_crps)
 from experiments.size_quantile_folds import annual_folds
 from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
@@ -47,27 +50,51 @@ def _plain(value):
     return json.loads(json.dumps(value, default=lambda item: item.to_dict("records") if isinstance(item, pd.DataFrame)
                                  else item.tolist()), parse_constant=lambda _: None)
 
-def _in_period(sealed, targets):
-    """Admitted event ids whose event date is in PERIOD; ``targets`` is the target events indexed by event_id."""
-    return [e["event_id"] for e in sealed["events"]
-            if PERIOD[0] <= pd.Timestamp(targets.at[e["event_id"], "event_date"]) <= PERIOD[1]]
+def stage_a_windows(spec):
+    """The spec's Windows, refused (windows_invalid) unless its periods, stated quarters and floor agree with
+    Stage A."""
+    def bad(rule):
+        return fail("INVALID_EXPERIMENT_SPEC", f"windows invalid: {rule}", details={"reason": "windows_invalid"})
+    w = parse_windows(spec)
+    y0 = int(w.emit_from[:4])
+    want = [(f"{y0}H2", f"{y0}-07-01", f"{y0 + 1}-01-01")] + [(str(y), f"{y}-01-01", f"{y + 1}-01-01")
+                                                              for y in range(y0 + 1, w.outer_year + 1)]
+    if list(w.periods) != want:
+        raise bad("periods must be the second half of Y0, then each calendar year up to outer_year")
+    names, block = [n for n, _, _ in w.periods], spec.get("stage_a")
+    block = block if isinstance(block, dict) else {}
+    n = sum(len(qs) for qs in period_quarters(w).values())
+    if block.get("periods") != names or type(block.get("quarters")) is not int or block["quarters"] != n \
+            or block.get("min_scored_share") != MIN_SCORED_SHARE:
+        raise bad("stage_a periods, quarters and min_scored_share must agree with the windows and the code")
+    accuracy, calibration = required_quarters(n)
+    decision("quantile windows", f"periods={names} quarters={n} accuracy_quarters>={accuracy} "
+             f"calibration_quarters>={calibration}")
+    return w
 
 
-def check_decision_dates(sealed, years):
+def _in_period(sealed, targets, windows=REGISTERED):
+    """Admitted event ids whose event date is in the windows (emit_from up to outer_end); ``targets`` is the target
+    events indexed by event_id."""
+    lo, hi = pd.Timestamp(windows.emit_from), pd.Timestamp(windows.outer_end)
+    return [e["event_id"] for e in sealed["events"] if lo <= pd.Timestamp(targets.at[e["event_id"], "event_date"]) < hi]
+
+
+def check_decision_dates(sealed, years, windows=REGISTERED):
     """Refuse (decision_date_invalid) before any fit or label read unless every event a fit or Stage A scoring can
     touch has a valid lead-1 decision date: every annual fold's evaluation event and every in-period event."""
     targets = pd.DataFrame(sealed["context"]["target_events"]).set_index("event_id")
     ids = {e for fold in annual_folds(sealed, years).values() for e in fold["evaluation_event_ids"]}
-    ids |= set(_in_period(sealed, targets))
+    ids |= set(_in_period(sealed, targets, windows))
     lead1_decision_dates(sealed["context"]["target_events"], sorted(ids))
 
 
-def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3):
+def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows):
     """Step 5, after an all-ok walk and the arm S fits: admitted labels, calibration, CRPS, the verdicts and the
     reported tables. Returns a dict of the report's pieces."""
     predictions = predictions_from_receipts(walk)
     targets = pd.DataFrame(sealed["context"]["target_events"]).set_index("event_id")
-    in_period = _in_period(sealed, targets)
+    in_period = _in_period(sealed, targets, windows)
     ids = sorted(set(predictions.index) | set(in_period))
     with stage("stage A inputs"):
         moves = training_labels(sealed, [e["event_id"] for e in sealed["events"]], sealed["evaluation_labels_before"])
@@ -83,8 +110,9 @@ def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3):
                                                     moves["target_available_on"])])))
     in_set = set(in_period)  # Q4 option B: an in-period event with no label stays in the denominator, never paired
     unlabelled = [e for e in ids if e not in in_set and not np.isfinite(y.get(e, np.nan))]  # outside the periods
-    per_year = {yr: sum(pd.Timestamp(targets.at[e, "event_date"]).year == int(yr) for e in in_period
-                        if not np.isfinite(y.get(e, np.nan))) for yr in ("2023", "2024", "2025")}
+    per_year = {str(yr): sum(pd.Timestamp(targets.at[e, "event_date"]).year == yr for e in in_period
+                             if not np.isfinite(y.get(e, np.nan)))
+                for yr in range(int(windows.emit_from[:4]), windows.outer_year + 1)}
     decision("quantile stage A", f"labels requested={len(ids)} qualified={len(frame)} in_period={len(in_period)} "
              f"unlabelled={len(unlabelled)} unlabelled_in_period={per_year}")
     m3 = b3["series"].reindex(ids).to_numpy(float) if b3["rule"] == "v14_mae_winner" else np.nan
@@ -105,7 +133,7 @@ def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3):
                   "S": s_frame, "B1": band_quantiles(production["frame"], donors, events),
                   "B2": implied_quantiles(implied, donors, events),
                   "B3": b3_quantiles(production["frame"], labels, events, b3)}
-        scored, exclusions, extra = score_crps(frames, events, pools)
+        scored, exclusions, extra = score_crps(frames, events, pools, windows)
         results = {}
         for arm in ("Q", "Q_raw"):
             arm_frame = scored[arm]
@@ -116,9 +144,9 @@ def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3):
             native_dates = pd.to_datetime(ev["available"].to_numpy()[ok])
             history = pd.DataFrame({"q50": arm_frame["q50"].to_numpy(float)[ok], "y": ev["y"].to_numpy(float)[ok],
                                     "label_available": np.maximum(ended.to_numpy(), native_dates.to_numpy())})
-            results[arm] = judge_arm(arm, arm_frame, scored["B0"], events, history, raw=raw)
+            results[arm] = judge_arm(arm, arm_frame, scored["B0"], events, history, raw=raw, windows=windows)
         verdict = stage_a_verdict(results["Q"], results["Q_raw"])
-        reported = reported_tables(scored, scored["B0"], events, s_raw)
+        reported = reported_tables(scored, scored["B0"], events, s_raw, windows)
         flags = headline_flags(results, scored, events)
         crps = pd.DataFrame({name: scored[name]["crps"] for name in frames}).reindex(in_period)
         crps_rows = [{"event_id": e, **row} for e, row in crps.to_dict("index").items()]
@@ -165,14 +193,16 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
             spec, digest = load_spec(spec_path)
             if digest != guard["spec_hash"] or bound_spec_hash not in (None, digest):
                 raise _refuse("spec_changed", "the spec changed after its pre-registration check")
+            windows = stage_a_windows(spec)
             mode = size_pnl_inputs.selection_binding(spec)
             if spec["distribution_tails"]["min_donors"] != MIN_TAIL:
                 raise _refuse("stage_a_tails_mismatch", f"spec distribution_tails.min_donors is "
                               f"{spec['distribution_tails']['min_donors']} but the code's MIN_TAIL is {MIN_TAIL}")
             if not (isinstance(years, (list, tuple)) and all(isinstance(y, str) for y in years)
-                    and {"2023", "2024", "2025"} <= set(years) and years[-1] == "2025"):
+                    and {str(y) for y in range(int(windows.emit_from[:4]), windows.outer_year + 1)} <= set(years)
+                    and years[-1] == str(windows.outer_year)):
                 raise fail("INVALID_EXPERIMENT_SPEC", "years invalid", details={"reason": "stage_a_years_invalid"})
-            check_decision_dates(sealed, years)
+            check_decision_dates(sealed, years, windows)
             production = read_production(fetch, admitted, expected_hash=production_hash, table_hash=table_hash)
             binding = bind_b3(sealed["plan"], None if mode else b3_read("selection"), binding_mode=mode)
             b3 = {**bind_series(sealed["plan"], b3_read, binding, b3_admit), "rule": binding["rule"],
@@ -185,7 +215,7 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
             decision("quantile stage A", "branch=scoring" if scoring else "branch=fit_failed: no arm scored")
             if scoring:
                 s_results = fit_arm_s(sealed, spec, walk, Path(out_dir) / "fits")  # before any outcome read
-                out = _score(sealed, walk, production, fetch, admitted, s_results, implied, b3)
+                out = _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows)
             else:
                 s_results, out = {}, NOT_SCORED
             verdict, results, floors, exclusions = out["verdict"], out["results"], out["floors"], out["exclusions"]
@@ -194,7 +224,7 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
                 b3_reasons = ["selection_absent", *reported["B3"]["not_testable_reasons"]]
                 reported = {**reported, "B3": {**reported["B3"], "not_testable_reasons": b3_reasons}}
             inputs = {"sealed_binding": sealed["binding"], "spec_hash": guard["spec_hash"],
-                      "preregistered_at": guard["preregistered_at"], "years": list(years),
+                      "preregistered_at": guard["preregistered_at"], "years": list(years), "windows": windows.block(),
                       "sklearn_version": sklearn.__version__, "production_binding": production["binding"],
                       "production_table_hash": production["table_hash"], "b0_labels_hash": out["b0_hash"],
                       "b1b2_labels_hash": out["b1b2_hash"],

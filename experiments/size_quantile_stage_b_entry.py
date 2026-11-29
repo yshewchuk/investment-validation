@@ -2,7 +2,8 @@
 driver's fill stage.
 
 Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Stores no artifact: K4 stores
-decisions with the debit and must bind the M0 table hash. No exit field of the ladder chunk is used and no
+decisions with the debit and must bind the M0 table hash. After the coverage print it keeps ``fill.entry_state`` =
+(rows, events) for the exit half (size_quantile_stage_b_exit); the attribute is None until then. No exit field of the ladder chunk is used and no
 exit-side F table is built. The ladder loader (EXP-188's, unchanged) loads both the entry-date and exit-date chains
 into the chunk; entry reads no exit field of it. Row statuses: entered; non_trade (width_declined, ladder_too_coarse, or a fill skip
 reason); undetermined (event_not_in_ladder, forecast_missing, structure_unresolved, entry_quote_unusable).
@@ -74,6 +75,7 @@ def enter_chunk(run, chunk, events):
 def enter_twin_p(fill):
     """TWIN-P entry for every plan event of ``fill`` (open_fill_stage's namespace); returns the ENTRY_COLS frame."""
     with _typed(), stage("stage B TWIN-P entry"):
+        fill.entry_state = None
         src, plan = fill.sources, fill.sources.plan
         ids = [str(e) for e in plan["event_id"]]
         m0 = src.fetch(size_pnl_readers.PRODUCTION_COLUMNS, ids).assign(event_id=lambda f: f["event_id"].astype(str))
@@ -94,6 +96,7 @@ def enter_twin_p(fill):
                   else pd.DataFrame(columns=size_width_f_report_inputs.POINT_COLS))
         entry = counts[counts["point"] == "entry"]
         print("[stage_b_entry] entry coverage\n" + entry.to_csv(index=False), file=sys.stderr, end="")
+        fill.entry_state = (rows, events)
         tally = Counter(f"{s}:{r}" for s, r in zip(rows["status"], rows["reason"]))
         decision("stage B TWIN-P entry", f"rows={len(rows)} counts={dict(sorted(tally.items()))} "
                  f"rss={size_pnl_ladder._rss_mib():.0f}MiB")

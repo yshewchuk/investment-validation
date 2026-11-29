@@ -16,7 +16,7 @@ from experiments import size_mw_bias as bias, size_mw_inner as inner, size_mw_pr
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research import test_size_width_f_quotes as qt
 from tests.v2.research import test_size_width_f_run as f_run
-from tests.v2.research.test_size_mw_inner import _inner, _prepare, _refused, _world  # noqa: F401
+from tests.v2.research.test_size_mw_inner import _inner, _narrow, _prepare, _refused, _world  # noqa: F401
 from tests.v2.research.test_size_mw_outer import _inner_done, _outer, _with_march, pools  # noqa: F401
 from tests.v2.research.test_size_mw_prepare import QPINS, RECEIPT, _set_table, _table, isolated  # noqa: F401
 from tests.v2.research.test_size_pnl_driver import sources
@@ -45,6 +45,11 @@ def _lab(rows):
 @pytest.fixture
 def min_n_one(monkeypatch):
     monkeypatch.setattr(bias, "MIN_N", 1)
+
+
+@pytest.fixture(autouse=True)
+def _narrow_grid(monkeypatch):  # the width grid of the inner and outer stages is narrowed as in their modules (S3 runs all ten widths otherwise)
+    _narrow(monkeypatch)
 
 
 # ---- constants, model id, spec block ---------------------------------------------------

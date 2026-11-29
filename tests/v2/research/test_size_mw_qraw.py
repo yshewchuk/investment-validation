@@ -421,7 +421,7 @@ def test_a_q_raw_model_id_alone_that_differs_refuses_population_changed(stage, r
 def test_an_outer_stage_needs_the_q_raw_inner_too(tmp_path, monkeypatch, m0, stubbed):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
-    for arm in ("M0", "M3", "E-log", "N-log"): _inner(src, out, frames, pins, receipt, model=arm)  # Q_raw's inner is missing
+    for arm in ("M0", "BC", "M3", "E-log", "N-log"): _inner(src, out, frames, pins, receipt, model=arm)  # Q_raw's inner is missing
     calls = []
     exc = _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, model="M0", calls=calls))
     assert exc.code == CONFLICT and calls == []

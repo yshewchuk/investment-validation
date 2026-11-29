@@ -8,11 +8,11 @@ import pandas as pd
 from engine.pnl_sim import DRAWS
 from experiments import size_pnl_receipts as receipts
 from experiments import size_width_account as account
-from experiments import size_width_f_counts
+from experiments import experiment_windows, size_width_f_counts
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from experiments.size_width_errmodel import MIN_EVENTS
 from experiments.size_width_sizing import GRID
-from experiments.size_width_sweep import E_ARM, INNER, WINDOWS, admit_k
+from experiments.size_width_sweep import E_ARM, INNER, WINDOWS, admit_k, inner_names, inner_span, period_spans, tuning_label
 
 MIN_TRADES, SAME_K_SHARE = 300, 0.8
 FAKE_DRAWS = 20
@@ -105,16 +105,16 @@ def evaluate(sweep, by_structure, window, production=None):
     return result
 
 
-def run_inner(sweep, out, inputs_hash):
-    """Tune A, B, D, summarise E on 2023-24, write the atomic immutable receipts bound to ``inputs_hash``; returns
-    {"tuned": ..., "results": {arm_or_production: {"2023H2": evaluate, "2024": evaluate}}}."""
-    tuned = {arm: tune(sweep, arm) for arm in ("A", "B", "D")}
-    tuned["E"] = e_summary(sweep)
+def run_inner(sweep, out, inputs_hash, windows=experiment_windows.REGISTERED):
+    """Tune A, B, D, summarise E on the inner window, write the atomic immutable receipts bound to ``inputs_hash``; returns
+    {"tuned": ..., "results": {arm_or_production: {inner period: evaluate}}}."""
+    tuned = {arm: tune(sweep, arm, inner_span(windows)) for arm in ("A", "B", "D")}
+    tuned["E"] = e_summary(sweep, inner_span(windows))
     for arm, body in tuned.items():
         receipts.write_receipt(Path(out) / "receipts" / f"tuning_{arm}.json",
-                               {"experiment": "EXP-189", "arm": arm, "inputs_hash": inputs_hash, "window": "2023H2-2024", "body": body})
+                               {"experiment": "EXP-189", "arm": arm, "inputs_hash": inputs_hash, "window": tuning_label(windows), "body": body})
     labels = {"production": {n: 1.0 for n in NAMES}, **{arm: factors(arm, tuned[arm]) for arm in ("A", "B", "D", "E")}}
-    results = {label: {w: evaluate(sweep, by, WINDOWS[w]) for w in ("2023H2", "2024")} for label, by in labels.items()}
+    results = {label: {w: evaluate(sweep, by, period_spans(windows)[w]) for w in inner_names(windows)} for label, by in labels.items()}
     return {"tuned": tuned, "results": results}
 
 
@@ -151,12 +151,12 @@ def fake_model_ok(model):
     return model["s"] >= 0 and type(model.get("n")) is int and model["n"] >= MIN_EVENTS
 
 
-def _valid(arm, receipt):
+def _valid(arm, receipt, label):
     """True when ``receipt`` is EXP-189 arm ``arm`` on the inner window with a dict body; A, B, C and D bodies hold exactly the units
     of ``arm``, each with its members and a grid k (a bool is not a k). An arm C receipt also needs a calibrated fake with the
     protocol N and sim-draws count, the seed tag, and a valid fake model."""
     body = receipt.get("body")
-    if not (receipt.get("experiment") == "EXP-189" and receipt.get("arm") == arm and receipt.get("window") == "2023H2-2024"
+    if not (receipt.get("experiment") == "EXP-189" and receipt.get("arm") == arm and receipt.get("window") == label
             and isinstance(body, dict)):
         return False
     if arm not in ("A", "B", "C", "D"):
@@ -181,11 +181,11 @@ def _valid(arm, receipt):
         return False
 
 
-def frozen(out, arm, inputs_hash):
+def frozen(out, arm, inputs_hash, windows=experiment_windows.REGISTERED):
     """The factors of ``arm`` from its receipt, validated before they are read. A missing receipt refuses tuning_receipt_missing
     (load_receipt); a failed identity or shape check, or other inputs, refuses tuning_receipt_changed."""
     receipt = receipts.load_receipt(Path(out) / "receipts" / f"tuning_{arm}.json")
-    if not _valid(arm, receipt):
+    if not _valid(arm, receipt, tuning_label(windows)):
         raise Refusal(_CONFLICT, f"tuning receipt {arm} does not match EXP-189 arm {arm} on the inner window",
                       {"reason": "tuning_receipt_changed"})
     if receipt["inputs_hash"] != inputs_hash:
