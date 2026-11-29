@@ -101,6 +101,7 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", real_gate=F
         monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *a, **k: w.order.append("rebuild_quantiles"))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: w.entered.append(fill))  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
     return w
 
 

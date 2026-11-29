@@ -43,6 +43,11 @@ class _Conn:
         self.closed = True
 
 
+def _guard(tmp_path, **kwargs):
+    """The temp spec for these tests: its windows are Y0 2022 (the stub y0 below) with 14 quarters."""
+    return base._guard(tmp_path, windows=base.WINDOWS_2022, quarters=14, **kwargs)
+
+
 def _no_config(_path):
     raise AssertionError("the sources config must not be read")
 
@@ -151,7 +156,7 @@ def test_load_inputs_binds_b3_from_the_plan_and_the_selection_record(monkeypatch
 
 @pytest.mark.parametrize("boom", ["bind_b3", "bind_series"])
 def test_a_b3_refusal_propagates_before_any_fit_and_publishes_nothing(monkeypatch, tmp_path, boom):
-    guard, out = base._guard(tmp_path), tmp_path / "out"
+    guard, out = _guard(tmp_path), tmp_path / "out"
     error = fail("EXPERIMENT_IDENTITY_CONFLICT", f"{boom} refused", details={"reason": boom})
     calls = []
     _patch_load(monkeypatch, calls, boom=boom, error=error)
@@ -208,7 +213,7 @@ def test_fetch_memo_reads_each_key_once_and_returns_copies(monkeypatch):
 
 @pytest.mark.parametrize("tickers", [None, 3])
 def test_unsettled_spec_refuses_before_the_config_is_read(monkeypatch, tmp_path, tickers):
-    guard = base._guard(tmp_path, settled=False)
+    guard = _guard(tmp_path, settled=False)
     monkeypatch.setattr(run_mod.sources, "_config", _no_config)
     with pytest.raises(OpsError) as exc:
         run_mod.run("cfg.json", tmp_path / "out", tickers, **_paths(guard))
@@ -217,7 +222,7 @@ def test_unsettled_spec_refuses_before_the_config_is_read(monkeypatch, tmp_path,
 
 
 def test_full_run_writes_run_inputs_before_the_first_fit(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     seen, real, calls = {}, base._fake_fit(), []
 
     def regress(recipe, train_x, y, eval_x, *, columns):
@@ -233,6 +238,7 @@ def test_full_run_writes_run_inputs_before_the_first_fit(monkeypatch, tmp_path):
     assert run_inputs["schema_version"] == "size_quantile_run_inputs.v2" and run_inputs["mode"] == "full"
     assert run_inputs["years"] == ALL_YEARS and run_inputs["smoke_tickers"] is None
     assert run_inputs["y0"] == YEAR_Y0
+    assert run_inputs["windows"] == base.WINDOWS_2022 and report["inputs"]["windows"] == base.WINDOWS_2022
     assert run_inputs["b3_binding"] == base.B3_BINDING and "b0_labels_hash" not in run_inputs
     assert report["inputs"]["b3"]["binding"] == base.B3_BINDING
     assert run_inputs["content_hash"] == content_hash({k: v for k, v in run_inputs.items() if k != "content_hash"})
@@ -256,7 +262,7 @@ def test_full_run_writes_run_inputs_before_the_first_fit(monkeypatch, tmp_path):
 
 
 def test_a_bad_b0_label_refuses_only_after_the_fits_and_publishes_no_report(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     event = world["labels"].index[0]
     _env(monkeypatch, world, out, avail={event: world["dates"][event]})
     with pytest.raises(OpsError) as exc:
@@ -268,7 +274,7 @@ def test_a_bad_b0_label_refuses_only_after_the_fits_and_publishes_no_report(monk
 
 
 def test_y0_refusal_starts_no_fit_and_writes_nothing(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
 
     def y0_none(_sealed, _spec):
         raise fail("EXPERIMENT_IDENTITY_CONFLICT", "no Y0", details={"reason": "y0_none"})
@@ -291,7 +297,7 @@ def _spoil_lead1(world, match):
 
 
 def test_smoke_with_a_bad_lead1_date_refuses_before_any_file_or_fit(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     all_tickers = sorted({e["ticker"] for e in world["events"]})
     chosen = sorted(all_tickers, key=lambda t: (hashlib.sha256(f"{t}|exp190-smoke".encode()).hexdigest(), t))[0]
     # an evaluation event of 2022 or later, so the annual folds (all years) see it
@@ -309,7 +315,7 @@ def test_smoke_with_a_bad_lead1_date_refuses_before_any_file_or_fit(monkeypatch,
 
 
 def test_full_run_with_a_bad_lead1_date_refuses_before_any_fit_and_publishes_no_report(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _spoil_lead1(world, lambda t: t["event_date"] == "2025-06-05")
 
     def no_fit(*_args, **_kwargs):
@@ -325,7 +331,7 @@ def test_full_run_with_a_bad_lead1_date_refuses_before_any_fit_and_publishes_no_
 
 
 def test_smoke_selects_the_three_smallest_hash_tickers_and_writes_no_stage_a_report(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     all_tickers = sorted({e["ticker"] for e in world["events"]})
     expected = sorted(all_tickers, key=lambda t: (hashlib.sha256(f"{t}|exp190-smoke".encode()).hexdigest(), t))[:3]
 
@@ -368,7 +374,7 @@ def test_smoke_selects_the_three_smallest_hash_tickers_and_writes_no_stage_a_rep
 
 @pytest.mark.parametrize("tickers", [0, True])
 def test_invalid_smoke_tickers_refuse_before_the_config_is_read(monkeypatch, tmp_path, tickers):
-    guard = base._guard(tmp_path)
+    guard = _guard(tmp_path)
     monkeypatch.setattr(run_mod.sources, "_config", _no_config)
     with pytest.raises(OpsError) as exc:
         run_mod.run("cfg.json", tmp_path / "out", tickers, **_paths(guard))
@@ -376,7 +382,7 @@ def test_invalid_smoke_tickers_refuse_before_the_config_is_read(monkeypatch, tmp
 
 
 def test_smoke_into_a_non_empty_directory_refuses_before_the_config_is_read(monkeypatch, tmp_path):
-    guard, out = base._guard(tmp_path), tmp_path / "out"
+    guard, out = _guard(tmp_path), tmp_path / "out"
     out.mkdir()
     (out / "old.txt").write_text("x", encoding="utf-8")
     monkeypatch.setattr(run_mod.sources, "_config", _no_config)
@@ -389,7 +395,7 @@ def test_smoke_into_a_non_empty_directory_refuses_before_the_config_is_read(monk
 @pytest.mark.parametrize("tickers", [None, 3])
 def test_out_dir_that_cannot_be_a_directory_refuses_before_the_config_is_read(
         monkeypatch, tmp_path, tickers, kind):
-    guard = base._guard(tmp_path)
+    guard = _guard(tmp_path)
     if kind == "file":
         out, kept = tmp_path / "out", tmp_path / "out"
         out.write_text("x", encoding="utf-8")
@@ -411,7 +417,7 @@ def test_out_dir_that_cannot_be_a_directory_refuses_before_the_config_is_read(
 
 
 def test_watchdog_breach_refuses_resource_limit_and_publishes_no_report(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out)
 
     def busy(_cfg, _conn, _store, binding_mode=None):
@@ -426,7 +432,7 @@ def test_watchdog_breach_refuses_resource_limit_and_publishes_no_report(monkeypa
 
 
 def test_memory_error_in_a_smoke_fit_refuses_resource_limit_with_no_record(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out)
 
     def out_of_memory(*_args):
@@ -446,7 +452,7 @@ def test_default_cap_is_eight_gib_and_run_passes_it_to_the_watchdog(monkeypatch,
     def recording(limit_bytes, *_args, **_kwargs):
         seen.append(limit_bytes)
         yield
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out)
     monkeypatch.setattr(run_mod, "rss_watchdog", recording)
     run_mod.run("cfg.json", out, **_paths(guard))
@@ -478,7 +484,7 @@ def test_main_accepts_no_ledger_as_a_noop_and_passes_the_same_args(monkeypatch):
 
 
 def test_an_altered_run_inputs_identity_refuses_on_rerun_and_is_left_untouched(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out)
     run_mod.run("cfg.json", out, **_paths(guard))
     path = out / "run_inputs.json"
@@ -493,7 +499,7 @@ def test_an_altered_run_inputs_identity_refuses_on_rerun_and_is_left_untouched(m
 
 
 def test_an_altered_smoke_record_is_never_overwritten_by_a_rerun(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out)
     run_mod.run("cfg.json", out, 3, **_paths(guard))
     path = out / "smoke_record.json"
@@ -508,7 +514,7 @@ def test_an_altered_smoke_record_is_never_overwritten_by_a_rerun(monkeypatch, tm
 
 
 def test_stage_a_refuses_a_spec_that_differs_from_the_one_bound_in_run_inputs(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out)
     received, real = [], run_mod.run_stage_a
 
@@ -525,7 +531,7 @@ def test_stage_a_refuses_a_spec_that_differs_from_the_one_bound_in_run_inputs(mo
 
 
 def test_years_run_from_y0_through_the_last_sealed_year_the_y0_report_names(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out, y0=lambda _sealed, _spec: {**YEAR_Y0, "sealed_years": ["2023", "2024"]})
     run_mod.run("cfg.json", out, 3, **_paths(guard))
     run_inputs = json.loads((out / "run_inputs.json").read_text(encoding="utf-8"))
@@ -548,7 +554,7 @@ def test_main_without_the_option_passes_no_spec_path(monkeypatch):
 
 
 def test_full_path_whose_sealed_years_do_not_end_in_2025_refuses_before_any_artifact(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out, y0=lambda _sealed, _spec: {**YEAR_Y0, "sealed_years": ["2023", "2024"]})
 
     def no_stage_a_or_fit(*_args, **_kwargs):
@@ -564,7 +570,7 @@ def test_full_path_whose_sealed_years_do_not_end_in_2025_refuses_before_any_arti
 
 
 def test_run_inputs_written_by_run_pass_the_amended_run_inputs_reader(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out)
     run_mod.run("cfg.json", out, **_paths(guard))
     path = out / "run_inputs.json"
@@ -575,7 +581,7 @@ def test_run_inputs_written_by_run_pass_the_amended_run_inputs_reader(monkeypatc
 
 
 def test_run_uses_the_selected_spec_not_the_registered_one(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     spec = yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8"))
     spec["walk_forward"]["chain_share_min"] = 0.4321
     guard["spec_path"].write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
@@ -595,7 +601,7 @@ def test_run_uses_the_selected_spec_not_the_registered_one(monkeypatch, tmp_path
 
 
 def test_a_full_run_under_a_new_id_completes_with_its_own_spec(monkeypatch, tmp_path):
-    world, guard, out = _world(), base._guard(tmp_path), tmp_path / "out"
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     new = tmp_path / "new"
     spec = yaml.safe_load(guard["spec_path"].read_text(encoding="utf-8"))
     spec["id"] = "EXP-192"

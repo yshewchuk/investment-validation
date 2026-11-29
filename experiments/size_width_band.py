@@ -56,14 +56,14 @@ def build_bands(curves):
     return out
 
 
-def write_bands(out, bands, inputs_hash):
+def write_bands(out, bands, inputs_hash, window=WINDOW):
     """Publishes ``bands`` as the write-once tuning_band receipt under ``out``; returns the receipt."""
     if not isinstance(inputs_hash, str) or not inputs_hash:
         raise ValueError("inputs_hash must be a non-empty string")
     if not well_formed(bands):
         raise ValueError("tuning_band body is malformed")
     return receipts.write_receipt(Path(out) / "receipts" / "tuning_band.json",
-                                  {"experiment": "EXP-189", "arm": "band", "inputs_hash": inputs_hash, "window": WINDOW, "body": bands})
+                                  {"experiment": "EXP-189", "arm": "band", "inputs_hash": inputs_hash, "window": window, "body": bands})
 
 
 def well_formed(body):
@@ -92,12 +92,12 @@ def well_formed(body):
     return True
 
 
-def frozen_bands(out, inputs_hash):
+def frozen_bands(out, inputs_hash, window=WINDOW):
     """The frozen tuning_band body under ``out``; refuses when the receipt is missing, malformed, for other inputs, or changed."""
     data = receipts.load_receipt(Path(out) / "receipts" / "tuning_band.json")
     if not isinstance(inputs_hash, str) or not inputs_hash:  # refused on replay as on publication
         raise Refusal(_CONFLICT, "tuning band receipt does not match this run's inputs", {"reason": "tuning_receipt_changed"})
-    if ((data.get("experiment"), data.get("arm"), data.get("window")) != ("EXP-189", "band", WINDOW)
+    if ((data.get("experiment"), data.get("arm"), data.get("window")) != ("EXP-189", "band", window)
             or data.get("inputs_hash") != inputs_hash or not well_formed(data.get("body"))):
         raise Refusal(_CONFLICT, "tuning band receipt does not match this run's inputs", {"reason": "tuning_receipt_changed"})
     return data["body"]

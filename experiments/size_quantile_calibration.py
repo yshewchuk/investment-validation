@@ -10,6 +10,7 @@ import pandas as pd
 
 from engine.v2.ops.errors import fail
 from engine.v2.research.progress import Progress, decision, stage
+from experiments.experiment_windows import REGISTERED
 from experiments.label_availability import available_before, printed_before
 from experiments.size_quantile_metrics import Rules, crps_quantile
 
@@ -17,7 +18,6 @@ LEVELS = Rules().levels
 QCOLS = ["q10", "q25", "q40", "q50", "q60", "q75", "q90"]
 WINDOW_MONTHS, MIN_CALIBRATION, MIN_TAIL, FLOOR = 12, 500, 30, 0.5
 ARMS = ("Q", "Q_raw")
-PERIOD = (pd.Timestamp("2023-07-01"), pd.Timestamp("2025-12-31"))
 
 
 def predictions_from_receipts(receipts):
@@ -170,9 +170,10 @@ def quantile_points(quantiles, d_lo, d_hi):
     return u, x
 
 
-def score_crps(frames, events, calibrated):
+def score_crps(frames, events, calibrated, windows=REGISTERED):
     """(frames with a crps column, Q3 CRPS exclusion rows, floor rows of the frames not in ARMS). An ARMS frame uses
-    calibrate's pools (`calibrated`); any other frame builds its own pools from its quantiles with month_tables."""
+    calibrate's pools (`calibrated`); any other frame builds its own pools from its quantiles with month_tables.
+    In-period is emit_from to outer_end; one exclusion row per calendar year from emit_from's year to outer_year."""
     pools, out, exclusions, floors = dict(calibrated), {}, [], []
     for name, frame in frames.items():
         if not set(QCOLS + ["reason"]) <= set(frame.columns):
@@ -195,8 +196,8 @@ def score_crps(frames, events, calibrated):
         thin = len({m for m in months[finite] if (name, m) not in pools})
         decision("stage A CRPS", f"arm={name} scored={int(ok.sum())} thin_months={thin}")
         out[name] = frame.assign(crps=crps)
-        inper = ok & (dates >= PERIOD[0]) & (dates <= PERIOD[1])
+        inper = ok & (dates >= pd.Timestamp(windows.emit_from)) & (dates < pd.Timestamp(windows.outer_end))
         exclusions += [{"arm": name, "year": yr, "scored": int((inper & (dates.year == yr)).sum()),
                         "crps_excluded": int((inper & (dates.year == yr) & ~pooled).sum())}
-                       for yr in (2023, 2024, 2025)]
+                       for yr in range(int(windows.emit_from[:4]), windows.outer_year + 1)]
     return out, exclusions, floors

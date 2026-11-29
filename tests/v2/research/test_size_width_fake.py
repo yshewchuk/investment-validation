@@ -745,5 +745,6 @@ def test_on_sweep_runs_once_per_draw_and_once_for_the_anchor_and_changes_no_scor
     for d in (0, 1):  # seen[d] is draw d's sweep: its rows equal those of a separate hooked run_draw for draw d
         direct = []
         fake.run_draw(months, table, labels, model, d, sessions, draws=DRAW, on_sweep=direct.append)
-        pd.testing.assert_frame_equal(seen[d].rows([("CND-PS", 1.0)], fake.INNER), direct[0].rows([("CND-PS", 1.0)], fake.INNER))
+        inner = (pd.Timestamp("2023-07-01"), pd.Timestamp("2025-01-01"))
+        pd.testing.assert_frame_equal(seen[d].rows([("CND-PS", 1.0)], inner), direct[0].rows([("CND-PS", 1.0)], inner))
     assert anchor == fake.run_anchor(months, table, labels, sessions, draws=DRAW)

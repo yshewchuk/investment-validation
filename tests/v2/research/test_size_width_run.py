@@ -10,7 +10,7 @@ from pathlib import Path
 import pytest
 
 from engine.v2.ops.errors import fail
-from experiments import size_width_driver, size_width_prereg, size_width_report
+from experiments import experiment_windows, size_width_driver, size_width_prereg, size_width_report
 from tests.v2.research import test_size_pnl_driver as pnl
 
 RUN = Path(__file__).resolve().parents[3] / "experiments" / "EXP-189_short_vol_width_tuning" / "run.py"
@@ -18,6 +18,12 @@ CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
 OK = lambda: {"spec_hash": "SPEC", "spec_hash_checked": True}  # noqa: E731
 NO_SOURCES = "no_such_module_exp189:make"
 FAKE = "exp189_fake_sources:make"
+
+
+@pytest.fixture(autouse=True)
+def registered_windows(monkeypatch):
+    """run.py reads the spec through load_spec and parses its windows block; the fake receipt's spec hash is "SPEC"."""
+    monkeypatch.setattr(size_width_prereg, "load_spec", lambda spec_path=None: ({"windows": experiment_windows.REGISTERED.block()}, "SPEC"))
 
 
 def _run_main():

@@ -7,6 +7,7 @@ import pandas as pd
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import fail
 from engine.v2.research.progress import decision
+from experiments.experiment_windows import REGISTERED
 from experiments.size_quantile_arm_tables import evaluate_arm
 from experiments.size_quantile_calibration import QCOLS
 from experiments.size_quantile_metrics import Rules, pinball
@@ -56,11 +57,11 @@ def s_frames(results):
     return pd.DataFrame(rows, ids, [*QCOLS, "reason"]), pd.DataFrame(raws, ids, QCOLS), years
 
 
-def reported_tables(frames, b0, events, s_raw):
+def reported_tables(frames, b0, events, s_raw, windows=REGISTERED):
     """Per name in S, B1, B2, B3: status, reasons, share, drops and tables from evaluate_arm (no pass flags)."""
     out = {}
     for name in ("S", "B1", "B2", "B3"):
-        res = evaluate_arm(name, frames[name], b0, events, raw=s_raw if name == "S" else frames[name])
+        res = evaluate_arm(name, frames[name], b0, events, raw=s_raw if name == "S" else frames[name], windows=windows)
         out[name] = {k: res[k] for k in ("status", "not_testable_reasons", "share", "drops", "tables")}
     return out
 
