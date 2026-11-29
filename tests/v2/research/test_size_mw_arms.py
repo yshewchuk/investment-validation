@@ -6,6 +6,7 @@ import dataclasses
 
 import numpy as np
 import pandas as pd
+import pytest
 
 from experiments import size_mw_arms as arms, size_mw_inner as inner, size_mw_prepare as prepare, size_pnl_driver as base, size_pnl_receipts as receipts
 from tests.v2.research import test_size_mw_prepare as mp
@@ -14,6 +15,8 @@ from tests.v2.research.test_size_mw_inner import _inner, _prepare, _refused, _wo
 from tests.v2.research.test_size_mw_outer import _inner_done, _no_outer_writes, _outer, pools  # noqa: F401
 from tests.v2.research.test_size_mw_prepare import isolated  # noqa: F401
 from tests.v2.research.test_size_width_f_run import m0, stubbed  # noqa: F401
+
+CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
 
 
 def _per_arm(m0_=0, m3=0, elog=0, nlog=0):
@@ -81,10 +84,19 @@ def test_arms_sharing_a_model_id_run_once_under_the_first_name(tmp_path, monkeyp
 
 # ---- the arm binding's refusals: each writes nothing ---------------------------------------
 
+@pytest.mark.parametrize("periods", [["2023H2", "2024"], []], ids=["ends_with_2024", "empty"])
+def test_periods_that_do_not_end_with_the_outer_year_refuse_windows_invalid_and_write_nothing(tmp_path, monkeypatch, m0, periods):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    exc = _refused("windows_invalid", lambda: prepare.run(src, out, prereg=lambda: {**receipt, "periods": periods}))
+    assert exc.code == "INVALID_EXPERIMENT_SPEC"
+    assert not out.exists()
+
+
 def test_model_unresolved_refuses_with_the_real_resolver_and_writes_nothing(tmp_path, monkeypatch, m0):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     monkeypatch.setattr(base, "_prepare", mp.REAL_PREPARE)  # the default selection resolves M0 only
     exc = _refused("model_unresolved", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    assert exc.code == CONFLICT
     assert "M3 is not in the resolved roster" in str(exc)
     assert not out.exists()
 
@@ -98,7 +110,8 @@ def test_an_unresolved_arm_wins_over_a_missing_input_of_an_earlier_arm(tmp_path,
         tables = {**bound["tables"], "id-M3": {"status": "excluded", "reason": "missing"}}
         return {**roster, "models": [m for m in roster["models"] if m["model_id"] != "id-N-log"]}, {**bound, "tables": tables}, production
     monkeypatch.setattr(base, "_prepare", short)
-    _refused("model_unresolved", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    exc = _refused("model_unresolved", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    assert exc.code == CONFLICT
     assert not out.exists()
 
 
@@ -111,6 +124,7 @@ def test_an_excluded_arm_refuses_model_inputs_missing_and_names_the_arm(tmp_path
         return roster, {**bound, "tables": {**bound["tables"], "id-E-log": {"status": "excluded", "reason": "partial"}}}, production
     monkeypatch.setattr(base, "_prepare", excluded)
     exc = _refused("model_inputs_missing", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    assert exc.code == CONFLICT
     assert "E-log" in str(exc) and "partial" in str(exc)
     assert not out.exists()
 
@@ -119,6 +133,7 @@ def test_an_arm_without_a_2025_forecast_refuses_model_inputs_missing(tmp_path, m
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     monkeypatch.setitem(mp.OTHERS, "N-log", lambda t: t.loc[["E1", "E2"]])  # N-log has 2024 rows only
     exc = _refused("model_inputs_missing", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    assert exc.code == CONFLICT
     assert "N-log" in str(exc) and "2025" in str(exc)
     assert not out.exists()
 
@@ -145,7 +160,12 @@ def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts
     mdir = out / "models" / "M3"
     scored = pd.read_parquet(mdir / "scored" / "2024-02.parquet")
     assert "f_M3" in scored.columns and "f_M0" not in scored.columns
-    assert (scored["f_M3"] == 5.5).all() and set(scored["event_id"]) <= {"E1", "E2"}
+    assert not scored.empty
+    assert set(scored["event_id"].astype(str)) == {"E1", "E2"}
+    assert set(scored["structure"]) == {"TWIN-P", "TWIN-P5", "CND-PS", "BFLY-P", "BFLY-P5", "RAMP7", "CTR5"}
+    pairs = list(zip(scored["event_id"].astype(str), scored["structure"]))
+    assert len(pairs) == 14 and len(set(pairs)) == 14  # 2 events x 7 structures, one row each
+    assert (scored["f_M3"] == 5.5).all()
     body = receipts.load_receipt(mdir / "receipts" / "inner_summary.json")
     assert body["model"] == "M3" and body["model_id"] == "id-M3" and body["arms"] == ["M3"] and body["arm_binding"] == {"model": "M3"}
     inputs = receipts.load_receipt(mdir / "receipts" / "inputs_inner.json")
@@ -158,7 +178,8 @@ def test_an_arm_before_m0s_inner_refuses_reference_missing_and_writes_nothing(tm
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
     calls = []
-    _refused("reference_missing", lambda: _inner(src, out, frames, pins, receipt, model="M3", calls=calls))
+    exc = _refused("reference_missing", lambda: _inner(src, out, frames, pins, receipt, model="M3", calls=calls))
+    assert exc.code == CONFLICT
     assert not (out / "models" / "M3").exists() and calls == []
 
 
@@ -167,7 +188,8 @@ def test_an_arm_before_m0s_outer_refuses_reference_missing_and_writes_nothing(tm
     m3 = out / "models" / "M3"  # M3's inner stage is committed, so the directory already exists
     files_before = {p for p in m3.rglob("*") if p.is_file()}
     calls = []
-    _refused("reference_missing", lambda: _outer(src, out, frames, pins, receipt, model="M3", calls=calls))
+    exc = _refused("reference_missing", lambda: _outer(src, out, frames, pins, receipt, model="M3", calls=calls))
+    assert exc.code == CONFLICT
     assert not (m3 / "months").exists()
     assert not (m3 / "receipts" / "inputs_outer.json").exists()
     assert not (m3 / "receipts" / "outer_summary.json").exists()
@@ -182,7 +204,8 @@ def test_an_outer_stage_needs_every_arms_inner_and_then_each_arm_runs(tmp_path, 
     _prepare(src, out, receipt)
     for arm in ("M0", "M3", "E-log"): _inner(src, out, frames, pins, receipt, model=arm)  # N-log's inner is missing
     calls = []
-    _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, model="M0", calls=calls))
+    exc = _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, model="M0", calls=calls))
+    assert exc.code == CONFLICT
     assert calls == []
     _no_outer_writes(out)
     _inner(src, out, frames, pins, receipt, model="N-log")
@@ -199,7 +222,8 @@ def test_an_inner_arm_that_simulates_other_events_refuses_population_mismatch(tm
     _prepare(src, out, receipt)
     _inner(src, out, frames, pins, receipt)
     _one_m3_event_short(monkeypatch)
-    _refused("population_mismatch", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    exc = _refused("population_mismatch", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    assert exc.code == CONFLICT
     assert not (out / "models" / "M3" / "receipts" / "inner_summary.json").exists()
 
 
@@ -208,7 +232,8 @@ def test_an_outer_arm_that_simulates_other_events_refuses_population_mismatch(tm
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
     _outer(src, out, frames, pins, receipt, model="M0")
     _one_m3_event_short(monkeypatch)
-    _refused("population_mismatch", lambda: _outer(src, out, frames, pins, receipt, model="M3"))
+    exc = _refused("population_mismatch", lambda: _outer(src, out, frames, pins, receipt, model="M3"))
+    assert exc.code == CONFLICT
     assert not (out / "models" / "M3" / "receipts" / "outer_summary.json").exists()
 
 
@@ -220,7 +245,8 @@ def test_an_arm_table_that_moved_after_prepare_refuses_population_changed(tmp_pa
     _prepare(src, out, receipt)
     _inner(src, out, frames, pins, receipt)
     monkeypatch.setitem(mp.OTHERS, "M3", lambda t: t.assign(pred_move=6.5))  # M3's forecasts change after prepare
-    _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    exc = _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    assert exc.code == CONFLICT
     assert not (out / "models" / "M3").exists()
 
 
@@ -251,7 +277,8 @@ def test_an_m3_binding_that_moved_after_prepare_refuses_population_changed_at_in
     _prepare(src, out, receipt)
     _inner(src, out, frames, pins, receipt)  # M0 first
     monkeypatch.setattr(base, "_prepare", _rebound(base._prepare, "M3", {"model": "M3", "moved": True}))  # the binding moves; the values do not
-    _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    exc = _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt, model="M3"))
+    assert exc.code == CONFLICT
     assert not (out / "models" / "M3").exists()
 
 
@@ -263,7 +290,8 @@ def test_an_m3_binding_that_moved_after_prepare_refuses_population_changed_at_ou
     m3 = out / "models" / "M3"
     files_before = {p for p in m3.rglob("*") if p.is_file()}
     calls = []
-    _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, model="M3", calls=calls))
+    exc = _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, model="M3", calls=calls))
+    assert exc.code == CONFLICT
     assert calls == [] and not (m3 / "months").exists()
     assert not (m3 / "receipts" / "inputs_outer.json").exists() and not (m3 / "receipts" / "outer_summary.json").exists()
     assert {p for p in m3.rglob("*") if p.is_file()} == files_before
@@ -284,6 +312,7 @@ def test_an_m0_binding_that_moved_after_prepare_refuses_population_changed_at_in
     _prepare(src, out, receipt)
     _m0_binding_moves_in(monkeypatch, "inner")  # M0's binding moves for the arm check only; the loader still sees the prepared one
     exc = _refused("population_changed", lambda: _inner(src, out, frames, pins, receipt))
+    assert exc.code == CONFLICT
     assert "M0 inputs differ" in str(exc)
     assert not (out / "models" / "M0").exists()
 
@@ -292,6 +321,7 @@ def test_an_m0_binding_that_moved_after_prepare_refuses_population_changed_at_ou
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)  # every inner stage runs first, with the prepared binding
     _m0_binding_moves_in(monkeypatch, "outer")
     exc = _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, model="M0"))
+    assert exc.code == CONFLICT
     assert "M0 inputs differ" in str(exc)
     _no_outer_writes(out)
 
@@ -306,6 +336,7 @@ def test_an_m0_table_that_lost_a_common_event_refuses_an_m3_outer_population_cha
     files_before = {p for p in m3.rglob("*") if p.is_file()}
     calls = []
     exc = _refused("population_changed", lambda: _outer(src, out, frames, pins, receipt, model="M3", calls=calls))
+    assert exc.code == CONFLICT
     assert "the M0 forecasts differ" in str(exc) and calls == []
     assert not (m3 / "months").exists() and not (m3 / "receipts" / "inputs_outer.json").exists() and not (m3 / "receipts" / "outer_summary.json").exists()
     assert {p for p in m3.rglob("*") if p.is_file()} == files_before
