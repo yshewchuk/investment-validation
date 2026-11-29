@@ -848,7 +848,8 @@ It cannot pass yet: legacy fallback and v2 equality are not built.
 **Late-printing labels (a caveat, never a failure).** Per producer, `refit.<producer>.folds[].late_labels` and
 `late_labels_by_year` count training rows dated before `fold_start` whose own label prints on or after the entry close
 (last pre-print close) of an event in that fold. An abs-move label prints at the row's first post-print close; an
-IV-crush label at the daily row it was computed from. Dates are compared, so the same close counts.
+IV-crush label at the daily row it was computed from. Dates are compared, so the same close counts. Trading days are
+the dates in the snapshot's `daily_market`, any ticker: a ticker's own missing closes do not delay an abs-move print.
 `late_train_rows_*` counts rows late for at least one fold event; `late_events_*` counts fold events with at least one
 late row. `_min` and `_max` differ only through unknown sessions (no AMC or BMO row; both are tried):
 `_min` is late whichever applies, `_max` is the upper bound. `events_no_entry_close` events are left out of both.

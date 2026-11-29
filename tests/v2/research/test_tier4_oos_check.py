@@ -411,6 +411,9 @@ def test_fewer_than_min_rows_is_mismatch_without_fit(tmp_path, monkeypatch, mode
         assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
                                  "no_features": 0, "mismatches": 1}
         assert first["max_abs_diff"] is None
+        # Under the floor but still counted: its only training rows print in June 2014, long before the 2015-03-01 entry close.
+        assert first["late_labels"] == {"late_train_rows_min": 0, "late_train_rows_max": 0, "late_events_min": 0, "late_events_max": 0,
+                                        "events": 1, "events_unknown_session": 0, "events_no_entry_close": 0}
         assert len(doc["refit"][p]["folds"]) == 11 and doc["refit"][p]["failed_years"] == [2015]
     assert len(models["size"]) == 10 and len(models["crush"]) == 10
 

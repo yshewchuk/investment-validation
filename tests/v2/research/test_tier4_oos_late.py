@@ -224,3 +224,50 @@ def test_bounds_with_no_later_trading_day_is_timestamp_max():
     lo, hi, unknown = late.bounds(keys, events, cal, "first_post_print")
     assert lo.iloc[0] == pd.Timestamp.max and hi.iloc[0] == pd.Timestamp.max
     assert not unknown.iloc[0]
+
+
+def test_by_year_sums_fields_and_counts_folds_by_late_train_rows_max():
+    # Literal fold records. 2017 has two folds, listed 09-01 first: A (03-01) has late rows, B (09-01) has late_train_rows_max 0.
+    # 2018 has one fold. Every field differs per fold, so a sum, a first-value and a last-value give different results.
+    folds = [
+        {"fold_start": "2017-09-01", "late_labels": {"late_train_rows_min": 0, "late_train_rows_max": 0, "late_events_min": 4,
+                                                     "late_events_max": 6, "events": 7, "events_unknown_session": 3, "events_no_entry_close": 1}},
+        {"fold_start": "2017-03-01", "late_labels": {"late_train_rows_min": 0, "late_train_rows_max": 3, "late_events_min": 1,
+                                                     "late_events_max": 2, "events": 5, "events_unknown_session": 1, "events_no_entry_close": 2}},
+        {"fold_start": "2018-03-01", "late_labels": {"late_train_rows_min": 2, "late_train_rows_max": 5, "late_events_min": 8,
+                                                     "late_events_max": 9, "events": 11, "events_unknown_session": 4, "events_no_entry_close": 3}},
+    ]
+    assert late.by_year(folds) == {
+        # 2017 sums: train min 0+0, train max 0+3, events min 4+1, events max 6+2, events 7+5, unknown 3+1, no entry close 1+2.
+        "2017": {"late_train_rows_min": 0, "late_train_rows_max": 3, "late_events_min": 5, "late_events_max": 8, "events": 12,
+                 "events_unknown_session": 4, "events_no_entry_close": 3, "folds": 2, "folds_with_late": 1},
+        # 2018 is the single fold's own values; folds_with_late 1 because its late_train_rows_max 5 is above 0.
+        "2018": {"late_train_rows_min": 2, "late_train_rows_max": 5, "late_events_min": 8, "late_events_max": 9, "events": 11,
+                 "events_unknown_session": 4, "events_no_entry_close": 3, "folds": 1, "folds_with_late": 1},
+    }
+
+
+def test_fold_counts_each_late_count_uses_its_own_bound():
+    # Entry bounds differ, so each late_* count depends on using the right one: train min uses min(entry_hi), train max uses min(entry_lo),
+    # events min uses max(print_lo), events max uses max(print_hi). All three events have an unknown session.
+    print_lo = pd.Series(pd.to_datetime(["2017-02-28", "2017-03-01", "2017-02-24"]))
+    print_hi = pd.Series(pd.to_datetime(["2017-02-28", "2017-03-02", "2017-02-27"]))
+    entry_lo = pd.Series(pd.to_datetime(["2017-02-27", "2017-03-02"]))
+    entry_hi = pd.Series(pd.to_datetime(["2017-03-01", "2017-03-03"]))
+    unknown = pd.Series([True, True])
+    assert late.fold_counts(print_lo, print_hi, entry_lo, entry_hi, unknown) == {
+        # Train min: only print_lo 03-01 is >= min(entry_hi) 03-01.
+        "late_train_rows_min": 1,
+        # Train max: all three print_hi values are >= min(entry_lo) 02-27.
+        "late_train_rows_max": 3,
+        # Events min: only entry_hi 03-01 is <= max(print_lo) 03-01.
+        "late_events_min": 1,
+        # Events max: both entry_lo values (02-27, 03-02) are <= max(print_hi) 03-02.
+        "late_events_max": 2,
+        # Two events in the fold.
+        "events": 2,
+        # Both events have an unknown session.
+        "events_unknown_session": 2,
+        # Both entry closes are present.
+        "events_no_entry_close": 0,
+    }
