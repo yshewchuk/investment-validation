@@ -17,6 +17,7 @@ from engine.models.training import common, iv_crush, size_model
 from engine.v2.data.query import ARROW_TYPES
 from engine.v2.data.repository import Repository
 from experiments import tier4_oos_check as tier4
+from experiments import tier4_oos_late as late
 from experiments import tier4_oos_refit as refit
 from tests.data_scan_support import catalog_and_store, commit_tables, contract_for, contract_ref_for, publish_and_inspect
 
@@ -149,10 +150,10 @@ def _daily(ticker, day, iv30):
                 src_spot="orats", src_iv="orats", src_mcap="orats")
 
 
-def _world(stored, *, extra_panel=(), edits=None, skip=(), post_nan=(), n_base=600):
+def _world(stored, *, extra_panel=(), edits=None, skip=(), post_nan=(), n_base=600, extra_events=(), extra_daily=()):
     """Base: n_base events in 2014 (BMO, pre 100 / post 90 => crush -10; size 4; default 600). Each in-check stored row: AMC, pre 100 / post 150
     => crush +50; size label 100. `edits` maps ticker to panel overrides; `skip` drops a ticker's earnings and daily rows;
-    `post_nan` nulls a ticker's post-print iv30."""
+    `post_nan` nulls a ticker's post-print iv30. `extra_events` / `extra_daily` are appended as given (default none)."""
     panel, events, daily = [], [], []
     for i in range(n_base):
         ticker = f"B{i:03d}"
@@ -168,7 +169,7 @@ def _world(stored, *, extra_panel=(), edits=None, skip=(), post_nan=(), n_base=6
         if ticker not in skip:
             events.append(_earnings(ticker, day, "AMC"))
             daily += [_daily(ticker, day, 100.0), _daily(ticker, day + ONE_DAY, np.nan if ticker in post_nan else 150.0)]
-    return panel + list(extra_panel), events, daily
+    return panel + list(extra_panel), events + list(extra_events), daily + list(extra_daily)
 
 
 def _publish(store, name, rows, by_year):
@@ -184,9 +185,10 @@ def _publish(store, name, rows, by_year):
     return contract, fragments
 
 
-def _snapshot(tmp_path, rows, *, extra_panel=(), edits=None, skip=(), drop=(), post_nan=(), n_base=600):
+def _snapshot(tmp_path, rows, *, extra_panel=(), edits=None, skip=(), drop=(), post_nan=(), n_base=600, extra_events=(), extra_daily=()):
     conn, clock, store = catalog_and_store(tmp_path)
-    panel, events, daily = _world(rows, extra_panel=extra_panel, edits=edits, skip=skip, post_nan=post_nan, n_base=n_base)
+    panel, events, daily = _world(rows, extra_panel=extra_panel, edits=edits, skip=skip, post_nan=post_nan, n_base=n_base,
+                                  extra_events=extra_events, extra_daily=extra_daily)
     data = {TABLE: (rows, False), PANEL: (panel, False), EARN: (events, True), DAILY: (daily, True)}
     built = {name: _publish(store, name, *data[name]) for name in data if name not in drop}
     snap = commit_tables(conn, clock, {n: frags for n, (_, frags) in built.items()},
@@ -205,7 +207,7 @@ def _receipt(tmp_path):
 
 
 def _strip(fold):
-    return {k: v for k, v in fold.items() if k != "max_abs_diff"}
+    return {k: v for k, v in fold.items() if k not in ("max_abs_diff", "late_labels")}
 
 
 def test_clean_run_is_incomplete_never_pass(tmp_path, capsys, stub_registry):
@@ -218,10 +220,10 @@ def test_clean_run_is_incomplete_never_pass(tmp_path, capsys, stub_registry):
         assert f"[tier4_oos] stage {stage} end" in captured.err
     assert "producers done 2/2" in captured.err
     assert "folds done 22/22" in captured.err
-    assert "not implemented: v2_equality, late_labels" in captured.err
+    assert "not implemented: v2_equality" in captured.err
     doc = _receipt(tmp_path)
     assert doc["status"] == "incomplete" and doc["failure"] is None
-    assert doc["stages_not_run"] == ["v2_equality", "late_labels"]
+    assert doc["stages_not_run"] == ["v2_equality"]
     assert doc["years"] == [2015, 2025]
     assert doc["row_checks"] == CLEAN_CHECKS
     assert doc["inputs"]["snapshot_id"] == snap.snapshot_id
@@ -231,7 +233,7 @@ def test_clean_run_is_incomplete_never_pass(tmp_path, capsys, stub_registry):
     assert doc["inputs"]["table_rows"] == 11
     assert doc["inputs"]["refit_rows"] == {PANEL: 611, EARN: 611, DAILY: 1222}
     shas = {Path(m.__file__).name: hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest()
-            for m in (size_model, iv_crush, common, tier4, refit)}
+            for m in (size_model, iv_crush, common, tier4, refit, late)}
     assert doc["inputs"]["module_sha256"] == shas
     for p in PRODUCERS:
         assert (doc["refit"][p]["rows"], doc["refit"][p]["mismatches"], doc["refit"][p]["failed_years"]) == (11, 0, [])
@@ -409,6 +411,9 @@ def test_fewer_than_min_rows_is_mismatch_without_fit(tmp_path, monkeypatch, mode
         assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
                                  "no_features": 0, "mismatches": 1}
         assert first["max_abs_diff"] is None
+        # Under the floor but still counted: its only training rows print in June 2014, long before the 2015-03-01 entry close.
+        assert first["late_labels"] == {"late_train_rows_min": 0, "late_train_rows_max": 0, "late_events_min": 0, "late_events_max": 0,
+                                        "events": 1, "events_unknown_session": 0, "events_no_entry_close": 0}
         assert len(doc["refit"][p]["folds"]) == 11 and doc["refit"][p]["failed_years"] == [2015]
     assert len(models["size"]) == 10 and len(models["crush"]) == 10
 
