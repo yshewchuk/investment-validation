@@ -36,7 +36,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--f-pins", default=None, help="F spec only, inner and outer: JSON with manifest_sha256 and files (the pinned tables)")
     parser.add_argument("--f-quotes", default=None, help="F spec only, inner and outer: MODULE:FUNC, called with the parsed args, returns (read_quotes, snapshot_id)")
     parser.add_argument("--fill-variant", default=None, help="model A spec only, inner and outer: primary (default) or spread050; recorded in the receipts")
-    parser.add_argument("--f-max-object-bytes", type=int, default=None, help="F spec only: per-fragment byte cap of the experiments.size_width_f_chains reader (default 256 MiB)")
+    parser.add_argument("--f-max-object-bytes", type=int, default=None, help="F spec only: per-fragment byte cap of the experiments.size_width_f_chains reader (default 768 MiB)")
     parser.add_argument("--no-ledger", action="store_true", required=True, help="required: every non-recorded run uses --no-ledger")
     return parser
 
