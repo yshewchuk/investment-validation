@@ -1,4 +1,4 @@
-"""EXP-191 S1a prepare stage: the population (2023-2025 events, the common event set of the stored arms: M0, M3, E-log, N-log), then its receipt as the stage commit."""
+"""EXP-191 prepare stage: the population (2023-2025 events, the common event set of the stored arms: M0, M3, E-log, N-log; BC's rows are M0's), the BC ratios through January of the outer year (bias_ratio receipt), then the population receipt as the stage commit."""
 import os
 import sys
 import time
@@ -8,7 +8,7 @@ import pandas as pd
 
 from engine.v2.foundation import ensure_directory
 from engine.v2.ops.errors import fail
-from experiments import size_mw_arms as arms, size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base
+from experiments import size_mw_arms as arms, size_mw_bias as bias, size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base
 from experiments import size_width_a_fills, size_width_driver as driver
 from experiments import size_width_f_report_inputs as report_inputs
 
@@ -41,7 +41,7 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
     plan = set(src.plan_frame["event_id"].astype(str))
     own = {"M0": set(loaded["table"].index.astype(str)) & plan}  # the loaded M0 table is already cut by the facts and label rules
     missing, labelled = base._facts_missing(loaded["facts_all"]), set(loaded["labels"].index.astype(str))  # labelled covers every admitted pre-outer event, not only M0's rows: driver._load reads labels with event_ids=None
-    for arm in arms.ARMS[1:]:
+    for arm in arms.STORED[1:]:
         t = bound_arms[arm]["table"]
         ids = set(t.index.astype(str)) & plan
         extra = ids - set(loaded["facts_all"].index.astype(str))
@@ -49,11 +49,12 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
         pre = {str(e) for e, d in zip(t.index, pd.to_datetime(t["event_date"])) if d < pd.Timestamp(base.OUTER[0])}
         own[arm] = ids - miss - (pre - labelled)
     common = set.intersection(*own.values())  # E is within own["M0"], the loaded M0 rows: the rows driver._load fetches facts for
+    bias_body, _ = bias.fixed(src, int(year))  # R1 order: reader refusals before empty_population; nothing is written yet
     table = loaded["table"][loaded["table"].index.astype(str).isin(common)]
     if not (pd.to_datetime(table["event_date"]) >= pd.Timestamp(base.OUTER[0])).any(): raise fail("EXPERIMENT_IDENTITY_CONFLICT", "the planned population is empty or has no 2025 event", details={"reason": "empty_population" if table.empty else "outer_predictions_unbound"})
     eids = table.index.astype(str)
-    population = pd.DataFrame({"event_id": eids, "event_date": pd.to_datetime(table["event_date"]).to_numpy(), "f_M0": table["pred_move"].to_numpy(dtype=float),
-                               **{f"f_{a}": bound_arms[a]["table"]["pred_move"].set_axis(bound_arms[a]["table"].index.astype(str)).reindex(eids).to_numpy(dtype=float) for a in arms.ARMS[1:]}, "pred_crush": table["pred_crush"].to_numpy(dtype=float)})
+    population = pd.DataFrame({"event_id": eids, "event_date": pd.to_datetime(table["event_date"]).to_numpy(), "f_M0": table["pred_move"].to_numpy(dtype=float), "f_BC": bias.scale(table, bias_body["months"])["pred_move"].to_numpy(dtype=float),
+                               **{f"f_{a}": bound_arms[a]["table"]["pred_move"].set_axis(bound_arms[a]["table"].index.astype(str)).reindex(eids).to_numpy(dtype=float) for a in arms.STORED[1:]}, "pred_crush": table["pred_crush"].to_numpy(dtype=float)})
     population = population.sort_values("event_id", kind="mergesort", ignore_index=True)
     out = Path(out_dir)
     ensure_directory(out / "receipts")
@@ -61,16 +62,18 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
     admitted = pd.to_datetime(src.admitted["events"]["event_date"]).dt.year
     years, year_of = sorted({int(p[:4]) for p in receipt["periods"]}), {str(e): pd.Timestamp(d).year for e, d in zip(src.plan_frame["event_id"], src.plan_frame["event_date"])}
     coverage = {}
-    for y in years:
-        own_y = {a: {e for e in own[a] if year_of[e] == y} for a in own}
+    for y in years:  # lost_only over the stored arms only; BC has M0's own coverage, so it is not another arm in any "others"
+        own_y = {a: {e for e in own[a] if year_of[e] == y} for a in arms.STORED}
         lost = {}
-        for a in arms.ARMS:
-            others = [own_y[b] for b in arms.ARMS if bound_arms[b]["model_id"] != bound_arms[a]["model_id"]]
+        for a in arms.STORED:
+            others = [own_y[b] for b in arms.STORED if bound_arms[b]["model_id"] != bound_arms[a]["model_id"]]
             lost[a] = len(set.intersection(*others) - own_y[a]) if others else 0
-        coverage[str(y)] = row = {"admitted": int((admitted == y).sum()), "common": sum(year_of[e] == y for e in common), "own": {a: len(own_y[a]) for a in own}, "lost_only": lost}
+        own_n = {a: len(own_y[a]) for a in arms.STORED}
+        coverage[str(y)] = row = {"admitted": int((admitted == y).sum()), "common": sum(year_of[e] == y for e in common), "own": {a: own_n["M0" if a == "BC" else a] for a in arms.ARMS}, "lost_only": {a: lost["M0" if a == "BC" else a] for a in arms.ARMS}}  # BC's own and lost_only are M0's
         print(f"[size_mw] coverage {y} admitted={row['admitted']} common={row['common']} excluded={row['admitted'] - row['common']} own={row['own']} lost_only={row['lost_only']}", file=sys.stderr)
+    bias_hash = base._receipt(out / "receipts" / "bias_ratio.json", bias_body, "population_changed")["content_hash"]
     body = {"stage": "prepare", "inputs": loaded["inputs"], "fill_model": receipt["fill_model"], "coverage": coverage,
-            "events": len(population), "population_sha256": digest, "sources": source_hashes(),
+            "events": len(population), "population_sha256": digest, "sources": source_hashes(), "bias_ratio": bias_hash,
             "arms": {a: {k: bound_arms[a][k] for k in ("model_id", "run_as", "names", "bindings")} for a in arms.ARMS}}
     base._receipt(out / "receipts" / "population.json", body, "population_changed")
     print(f"[size_mw] stage=prepare end elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)

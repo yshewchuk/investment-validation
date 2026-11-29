@@ -161,7 +161,7 @@ def test_the_inner_run_walks_the_ladder_once(tmp_path, monkeypatch, m0, stubbed)
 
 # ---- refusals: each leaves no models/ directory and reads no quote ---------------------
 
-@pytest.mark.parametrize("model", ["BC", "Q_raw", None])
+@pytest.mark.parametrize("model", ["bc", "Q_raw", None])  # wrong case is unknown: "BC" is a real arm
 def test_an_unknown_model_refuses_before_any_input(tmp_path, monkeypatch, m0, stubbed, model):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     calls = []
@@ -185,7 +185,7 @@ def test_a_missing_population_refuses_population_missing(tmp_path, monkeypatch, 
 
 def test_a_source_file_missing_from_the_directory_refuses_population_changed(tmp_path, monkeypatch, m0, stubbed):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
-    _prepare(src, out, receipt)  # population.json names the real source files
+    _prepare(src, out, receipt)  # population.json names the real source files and bias_ratio.json's hash
     empty = tmp_path / "empty"
     empty.mkdir()
     monkeypatch.setattr(inner, "HERE", empty)  # so every named source is missing
@@ -349,7 +349,7 @@ def _inner_argv(tmp_path, expected, *extra):
 
 
 def test_model_bc_refuses_model_unknown_even_when_the_expected_file_is_absent(tmp_path, capsys, passed_guard):
-    code = RUN_MODULE.main(_inner_argv(tmp_path, tmp_path / "missing.json", "--model", "BC"))
+    code = RUN_MODULE.main(_inner_argv(tmp_path, tmp_path / "missing.json", "--model", "bc"))
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2 and refusal["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refusal["reason"] == "model_unknown"
 

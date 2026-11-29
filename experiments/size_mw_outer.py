@@ -1,4 +1,4 @@
-"""EXP-191 S2 outer stage: an arm's 2025 stage at k = 1 under model A (M0, M3, E-log, N-log). Manual-only: no production entrypoint calls it.
+"""EXP-191 outer stage: an arm's 2025 stage at k = 1 under model A (M0, BC, M3, E-log, N-log). BC's 2025 ratios are computed monthly, after each earlier month's decisions are frozen and its labels read (R6). Manual-only: no production entrypoint calls it.
 Refusals in order: prereg, the outer window from the spec's periods, bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's outer), inner_incomplete (every arm's inner must be committed), then population_mismatch in the loop.
 Nothing is written before the checks. Each output month is frozen (R6) before its labels are read; the outer summary is written last (the commit)."""
 import os
@@ -11,7 +11,7 @@ import pandas as pd
 from engine.pnl_sim import DRAWS
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import fail
-from experiments import size_mw_arms as arms, size_mw_inner as inner, size_mw_prepare as prepare, size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base
+from experiments import size_mw_arms as arms, size_mw_bias as bias, size_mw_inner as inner, size_mw_prepare as prepare, size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base
 from experiments import size_pnl_readers as readers, size_pnl_receipts as receipts, size_width_driver as driver
 from experiments import size_width_f_select as select, size_width_f_store as store
 from experiments.size_pnl_pool import build_pool
@@ -34,7 +34,12 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     ids = set(src.plan_frame["event_id"].astype(str)) & set(stored["event_id"].astype(str))  # the population E
     table, arm_binding = arms.stage_table(src, "outer", pop, model, loaded["table"])
     table = table[table.index.astype(str).isin(ids)]
-    inner._check_forecasts(table, stored, model)  # the whole table, 2025 forecasts included
+    bc = model == "BC"
+    if bc:  # before any write: BC's ratios through January (fixed, R6) and the 2025 production, which is a forecast source only
+        entries, bc_labels = inner.bias_entries(src, pop, int(year))
+        production = bias.forecasts(src, base.OUTER[1])
+        inner._check_forecasts(bias.scale(table, entries), stored, "BC", pd.Timestamp(f"{year}-02-01"))  # stored f_BC is NaN from February on
+    else: inner._check_forecasts(table, stored, model)  # the whole table, 2025 forecasts included
     if model != "M0": inner._check_forecasts(loaded["table"][loaded["table"].index.astype(str).isin(ids)], stored, "M0")  # every common row is in the reloaded M0 table, so facts_all holds its complete facts (E is within M0's rows)
     bound = {"population_receipt": pop["content_hash"], "population_sha256": pop["population_sha256"], "fill_model": f.binding}
     inputs_hash = content_hash({**bound, "load": loaded["inputs_hash"]})
@@ -57,7 +62,11 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
             gap = readers.read_labels(src.fetch, src.admitted, start=read_to, end=period.start_time, event_ids=None)
             print(f"[size_mw] outer gap labels {read_to.date()}..{period.start_time.date()} rows={len(gap)}", file=sys.stderr)
             fresh_labels.append(gap); labels = pd.concat([labels, gap]); read_to = period.start_time
-        cutoff, rows, printed = inner.pool_inputs(table, labels, src.plan_frame, period)
+        if bc:  # the month's ratio needs only labels dated before this month (R6); pool and decisions use the scaled rows
+            bias.later(entries, production, pd.concat([bc_labels, *fresh_labels]), src.plan_frame, int(year), period)
+            events, pool_table = bias.scale(events, entries, ("pred_move", "pred_abs_move")), bias.scale(table, entries)
+        else: pool_table = table
+        cutoff, rows, printed = inner.pool_inputs(pool_table, labels, src.plan_frame, period)
         pool = build_pool(rows, printed)
         sims = sweep.pricing.simulate(chunk, events, pool, draws=DRAWS)
         simulated = sorted(str(e) for e in events["event_id"] if sims.get(str(e)) is not None)
@@ -78,7 +87,8 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     sweep.store.close(inputs_hash, None)  # report inputs are bound before the summary
     body = {"stage": "outer", "model": model, "inputs_hash": inputs_hash, **bound, **arm_info, "inner_summary": inner_summary["content_hash"], "outer_period": year,
             "outer_labels": content_hash(base._label_rows(fresh_labels)), "months": record, "sources": prepare.source_hashes(),
-            "report_inputs": receipts.load_receipt(mdir / "receipts" / "report_inputs_outer.json")["content_hash"]}
+            "report_inputs": receipts.load_receipt(mdir / "receipts" / "report_inputs_outer.json")["content_hash"],
+            **({"bias_ratios": {m: e for m, e in entries.items() if m >= f"{year}-02"}} if bc else {})}  # the months computed in the loop
     receipts.write_receipt(mdir / "receipts" / "outer_summary.json", body)  # the stage commit, written last
     print(f"[size_mw] stage=outer end elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
     return {"stage": "outer", "model": model, "months": len(record), "output_months": sum(bool(m["output"]) for m in record.values())}

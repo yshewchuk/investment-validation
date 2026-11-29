@@ -15,7 +15,7 @@ import pytest
 
 from engine.v2.ops.errors import OpsError
 from experiments import lib, size_mw_prepare as prepare, size_mw_prereg as guard
-from experiments import size_pnl_driver as base, size_pnl_readers as readers
+from experiments import size_pnl_driver as base, size_pnl_readers as readers, size_pnl_receipts as receipts
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research.test_size_pnl_driver import EXPECTED, FACTS, PLAN_FRAME, sources
 
@@ -68,7 +68,7 @@ def isolated(monkeypatch, tmp_path):
 
 
 def _per_arm(n):
-    return {"M0": n, "M3": n, "E-log": n, "N-log": n}
+    return {"M0": n, "BC": n, "M3": n, "E-log": n, "N-log": n}  # BC's coverage is M0's
 
 
 def _table(ids=tuple(ROWS), moved=None):
@@ -104,10 +104,11 @@ def test_the_population_receipt_and_logs_of_a_happy_run(tmp_path, monkeypatch, c
     captured = capsys.readouterr()
     assert captured.out == ""
     frame = pd.read_parquet(out / "population.parquet")
-    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_M3", "f_E-log", "f_N-log", "pred_crush"]
+    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_BC", "f_M3", "f_E-log", "f_N-log", "pred_crush"]
     assert frame["event_id"].tolist() == ["E1", "E2", "E3", "E4"]
     assert frame["event_date"].tolist() == list(pd.to_datetime(["2023-06-10", "2024-08-07", "2025-01-15", "2025-02-12"]))
     assert frame["f_M0"].tolist() == [5.0, 6.0, 7.0, 8.0]
+    assert frame["f_BC"].tolist()[:3] == [5.0, 6.0, 7.0] and np.isnan(frame["f_BC"].iloc[3])  # default MIN_N: every month falls back to r = 1.0; E4 is after January 2025
     for arm in ("M3", "E-log", "N-log"): assert frame[f"f_{arm}"].tolist() == [5.0, 6.0, 7.0, 8.0]  # the fake arms copy M0's table
     assert frame["pred_crush"].tolist() == [-12.0, -11.0, -10.0, -9.0]
     coverage = {"2023": {"admitted": 1, "common": 1, "own": _per_arm(1), "lost_only": _per_arm(0)},
@@ -118,6 +119,8 @@ def test_the_population_receipt_and_logs_of_a_happy_run(tmp_path, monkeypatch, c
     assert body["stage"] == "prepare" and body["events"] == 4 and body["coverage"] == coverage
     assert body["arms"]["M3"] == {"model_id": "id-M3", "run_as": "M3", "names": ["M3"], "bindings": {"inner": {"model": "M3"}, "outer": {"model": "M3"}}}
     assert body["arms"]["M0"]["run_as"] == "M0" and body["arms"]["M0"]["names"] == ["M0"]
+    assert body["arms"]["BC"]["run_as"] == "BC" and body["arms"]["BC"]["names"] == ["BC"] and body["arms"]["BC"]["bindings"] == body["arms"]["M0"]["bindings"]
+    assert body["bias_ratio"] == receipts.load_receipt(out / "receipts" / "bias_ratio.json")["content_hash"]
     assert body["fill_model"] == FILL and body["inputs"]["spec_hash"] == "SPEC"
     assert body["population_sha256"] == _sha(out / "population.parquet")
     assert body["sources"]["EXP-191_model_x_width_short_vol/run.py"] == _sha(RUN)

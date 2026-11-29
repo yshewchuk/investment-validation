@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EXP-191 runner, slices S1a, S1b and S2, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner and outer stages; the inner and outer stages run one arm (M0, M3, E-log or N-log)."""
+"""EXP-191 runner, slices S1a, S1b and S2, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner and outer stages; the inner and outer stages run one arm (M0, BC, M3, E-log or N-log)."""
 import argparse
 import contextlib
 import json
@@ -29,7 +29,7 @@ def main(argv=None) -> int:
     parser.add_argument("--sources", required=True, help="MODULE:FUNC, called with the parsed args, returns a Sources")
     parser.add_argument("--sources-config", default=None, help="JSON config read by the --sources factory")
     parser.add_argument("--no-ledger", action="store_true", required=True, help="required: every run uses --no-ledger")
-    parser.add_argument("--model", default=None, help="inner and outer: the arm, one of M0, M3, E-log, N-log")
+    parser.add_argument("--model", default=None, help="inner and outer: the arm, one of M0, BC, M3, E-log, N-log")
     parser.add_argument("--f-pins", default=None, help="inner and outer: the pinned F inputs JSON, with --f-quotes")
     parser.add_argument("--f-quotes", default=None, help="inner and outer: MODULE:FUNC returning (quote reader, snapshot id)")
     parser.add_argument("--fill-variant", default=None, help="inner and outer: the model A variant (needs --f-pins)")
