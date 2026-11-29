@@ -7,6 +7,7 @@ import pandas as pd
 import pytest
 
 from engine.v2.ops.errors import OpsError, fail
+from experiments import experiment_windows
 from experiments import size_pnl_assemble as assemble_mod
 from experiments import size_pnl_contrast as contrast
 from experiments import size_pnl_decisions as decisions
@@ -72,16 +73,27 @@ def _rows(dates, roles=ROLES):
     return rows
 
 
+# The default windows cover the fixture's 2024 and 2025 events (no inner window, so the report has no inner decisions).
+# They are not the registered windows, so default reports carry the widened-run section.
+DEFAULT_WINDOWS = {"data_start": "2023-01-01", "emit_from": "2024-01-01", "inner_end": "2025-01-01", "outer_year": 2025,
+                   "periods": [{"name": "2024", "start": "2024-01-01", "end": "2025-01-01"},
+                               {"name": "2025", "start": "2025-01-01", "end": "2026-01-01"}]}
+
+
 def build(tmp_path, *, rows_fn=None, pairs=None, dates=None, scope=None, plan_tickers=TICKERS, roles=ROLES, inputs_extra=None):
     """A complete outer run directory: inner receipt, inputs_outer, outer.json and decisions.parquet.
-    inputs_outer records the real plan binding of ``plan_frame(plan_tickers)``; ``inputs_extra`` is merged in before it is written, so the chain holds."""
+    inputs_outer carries DEFAULT_WINDOWS unless ``inputs_extra`` overrides "windows"; an override of None writes no windows key and binds
+    the registered windows. The plan binding is computed under the same windows. ``inputs_extra`` is merged in before it is written, so the chain holds."""
     out = tmp_path / "out"
     rdir = out / "receipts"
+    extra = {"windows": DEFAULT_WINDOWS, **(inputs_extra or {})}
+    block = extra.pop("windows")
+    win = experiment_windows.REGISTERED if block is None else experiment_windows.parse_windows({"windows": block})
     tuning.write_receipt(rdir / "inner.json", {"stage": "inner", "models": list(roles), "excluded": {}})
     inputs = tuning.write_receipt(rdir / "inputs_outer.json", {
         "stage": "inputs", "roster": _roster(pairs or PAIRS_OK, roles), "models": {mid: {"status": "ready"} for mid in roles},
         "identity": IDENTITY, "spec_hash": SPEC_HASH, "snapshot": SNAPSHOT,
-        "plan": size_pnl_driver.plan_binding(plan_frame(plan_tickers)), **(inputs_extra or {})})
+        "plan": size_pnl_driver.plan_binding(plan_frame(plan_tickers), win), **({} if block is None else {"windows": block}), **extra})
     rows = _rows(dates or EVENT_DATES, roles)
     rows = rows_fn(rows) if rows_fn else rows
     frame = rows if isinstance(rows, pd.DataFrame) else pd.DataFrame(rows)
@@ -149,7 +161,8 @@ def test_happy_path_writes_every_section_in_order(tmp_path):
     out = build(tmp_path)
     summary = assemble_mod.assemble(out, plan_frame(), admitted=None)
     text = (out / "REPORT.md").read_text(encoding="utf-8")
-    assert summary["report"] == str(out / "REPORT.md") and summary["sections"] == 19 and summary["rows"] > 0  # 10 + marks basis + breakeven note + harsh note (Amendment 1) + accounts (Amendment 2) + the Amendment 6 board-match section + the three G_PROD sections + the Amendment 6 production-audit section
+    assert summary["report"] == str(out / "REPORT.md") and summary["rows"] > 0  # 10 + marks basis + breakeven note + harsh note (Amendment 1) + accounts (Amendment 2) + the Amendment 6 board-match section + the three G_PROD sections + the Amendment 6 production-audit section
+    assert summary["sections"] == 20 and "### Widened run (post-hoc)" in text  # the 19 registered sections plus the widened-run section (the default windows are not the registered ones)
     assert text.startswith("# EXP-188 REPORT")
     assert "independent books" in text and "### Production audit" in text
     heads = ["### T1", "### T2", "### T3", "### T4", "### T6", "### T7", "### T8", "### T9", "### T10"]
@@ -203,8 +216,9 @@ def test_non_testable_pair_is_reported_and_the_report_is_written(tmp_path):
 
 
 def test_fewer_than_two_quarters_is_not_testable(tmp_path):
-    one_quarter = {"E01": "2024-02-15", "E02": "2024-02-20", "E03": "2024-03-01", "E04": "2024-03-05"}
-    out = build(tmp_path, dates=one_quarter)
+    # Pair H's two models keep their 2024 rows only, both in one quarter; the other models keep 2025, so both periods stay covered.
+    dates = {"E01": "2024-02-15", "E02": "2024-02-20", "E03": "2025-02-15", "E04": "2025-05-15"}
+    out = build(tmp_path, dates=dates, rows_fn=lambda rows: [row for row in rows if not (row["model_id"] in ("m-hsq", "m-habs") and row["event_id"] in ("E03", "E04"))])
     assemble_mod.assemble(out, plan_frame(), admitted=None)
     text = (out / "REPORT.md").read_text(encoding="utf-8")
     assert "| H1 | H | as_is | not_testable: too_few_quarters_or_tickers |" in text
@@ -374,20 +388,26 @@ REGISTERED_WINDOWS = {"data_start": "2023-01-01", "emit_from": "2023-07-01", "in
                                   {"name": "2025", "start": "2025-01-01", "end": "2026-01-01"}]}
 
 
-def test_non_registered_windows_receipt_refuses_as_unsupported_and_writes_no_report(tmp_path):
+def test_shifted_windows_over_the_2024_2025_fixture_refuse_report_period_missing(tmp_path):
+    # The fixture's events are all in 2024 and 2025, so none of the shifted periods (2019H2, 2020, 2021) has a short-vol row.
     out = build(tmp_path, inputs_extra={"windows": SHIFTED_WINDOWS})
     with pytest.raises(Refusal) as caught:
         assemble_mod.assemble(out, plan_frame(), admitted=None)
     assert caught.value.code == CONFLICT
-    assert caught.value.details["reason"] == "report_windows_unsupported"
+    assert caught.value.details["reason"] == "report_period_missing"
+    assert "2019H2, 2020, 2021" in str(caught.value)
     assert not (out / "REPORT.md").exists()
+
+
+# The registered windows need a 2023H2 event: E01 moves to 2023 here (the plan's own dates are not read by the report).
+REG_DATES = {"E01": "2023-08-15", "E02": "2024-05-15", "E03": "2025-02-15", "E04": "2025-05-15"}
 
 
 def test_registered_windows_receipt_succeeds(tmp_path):
     (tmp_path / "plain").mkdir()
     (tmp_path / "windowed").mkdir()
-    plain = build(tmp_path / "plain")  # the same fixture with no windows key
-    out = build(tmp_path / "windowed", inputs_extra={"windows": REGISTERED_WINDOWS})
+    plain = build(tmp_path / "plain", dates=REG_DATES, inputs_extra={"windows": None})  # no windows key: the registered windows bind
+    out = build(tmp_path / "windowed", dates=REG_DATES, inputs_extra={"windows": REGISTERED_WINDOWS})
     assemble_mod.assemble(plain, plan_frame(), admitted=None)
     assemble_mod.assemble(out, plan_frame(), admitted=None)
     text = (out / "REPORT.md").read_text(encoding="utf-8")
@@ -454,16 +474,15 @@ def test_unknown_decision_status_refuses_as_decisions_invalid(tmp_path):
     assert not (out / "REPORT.md").exists()
 
 
-def test_2025_only_decisions_are_not_testable_and_t7_still_shows_stats(tmp_path):
+def test_2025_only_decisions_refuse_report_period_missing(tmp_path):
     dates = {"E01": "2025-02-15", "E02": "2025-05-15", "E03": "2025-08-15", "E04": "2025-11-15"}
     out = build(tmp_path, dates=dates)
-    assemble_mod.assemble(out, plan_frame(), admitted=None)
-    text = (out / "REPORT.md").read_text(encoding="utf-8")
-    verdicts = [_cells(line) for line in _section_lines(text, "### T10") if line.startswith("| H")]
-    assert verdicts == [["H1", "+1", "not_testable"], ["H2", "-1", "not_testable"], ["H3", "+1", "not_testable"]]
-    assert ("not_testable because the required full year(s) [2024] are absent from the outer decisions; "
-            "the inner window publishes no decisions") in text
-    assert "| H1 | H | as_is | ok | 4 | 1 |" in text
+    with pytest.raises(Refusal) as caught:
+        assemble_mod.assemble(out, plan_frame(), admitted=None)
+    assert caught.value.code == CONFLICT
+    assert caught.value.details["reason"] == "report_period_missing"
+    assert "period(s) 2024;" in str(caught.value)  # the 2024 period has no short-vol row, so no report is written
+    assert not (out / "REPORT.md").exists()
 
 
 def test_requested_identity_matches_the_receipts(tmp_path):
@@ -793,8 +812,8 @@ def test_mid_column_adds_the_harsh_sections_after_the_headline_verdicts(tmp_path
     summary = assemble_mod.assemble(out, plan_frame(), admitted=None)
     text = (out / "REPORT.md").read_text(encoding="utf-8")
     harsh = [line for line in _sections(text) if line.startswith(HARSH)]
-    # the 10 headline sections, 4 harsh sections, the marks basis, the breakeven note (no endpoints here), the accounts, the board-match section, the three G_PROD sections and the Amendment 6 production-audit section
-    assert summary["sections"] == 22
+    # the 10 headline sections, 4 harsh sections, the marks basis, the widened-run section (default windows), the breakeven note (no endpoints here), the accounts, the board-match section, the three G_PROD sections and the Amendment 6 production-audit section
+    assert summary["sections"] == 23
     assert [line.rsplit(": ", 1)[1] for line in harsh] == ["T4 Short-vol, as is", "T6 Straddle buy rules",
                                                             "T7 Contrasts", "T10 Verdicts"]
     assert text.index(harsh[0]) > text.index("### T10 Verdicts")
@@ -1144,9 +1163,6 @@ def test_no_g_prod_rows_renders_with_an_empty_straddle_book(tmp_path):
 
 # ---- Amendment 5: short-vol E and straddle E_str are separate populations ----
 
-TWO = {"E01": "2024-02-15", "E02": "2024-05-15"}  # two quarters (2024Q1, 2024Q2) and two tickers (AAA, BBB) in the plan
-
-
 def _e01_straddle_undetermined(rows):
     """E01's straddle rows are undetermined under every model (a missing forecast); its short-vol rows stay taken."""
     return [{**row, "status": "undetermined", "reason": "missing_forecast", "pnl_dollars": 0.0}
@@ -1154,30 +1170,32 @@ def _e01_straddle_undetermined(rows):
 
 
 def test_straddle_undetermined_row_keeps_its_event_in_e_and_drops_it_from_e_str(tmp_path):
-    out = build(tmp_path, rows_fn=_e01_straddle_undetermined, dates=TWO)
+    # The default four events: 2024Q1 (E01), 2024Q2 (E02), 2025Q1 (E03), 2025Q2 (E04); the plan's tickers AAA, BBB, CCC, AAA.
+    out = build(tmp_path, rows_fn=_e01_straddle_undetermined)
     assemble_mod.assemble(out, plan_frame(), admitted=None)
     text = (out / "REPORT.md").read_text(encoding="utf-8")
     assert "undetermined_events_excluded: 0" in text
     assert "undetermined_straddle_events_excluded: 1" in text
-    assert _cells(next(line for line in _section_lines(text, "### T2") if line.startswith("| total |")))[1] == "2"  # E01 stays in short-vol E
+    assert _cells(next(line for line in _section_lines(text, "### T2") if line.startswith("| total |")))[1] == "4"  # E01 stays in short-vol E
     t7 = _section_lines(text, "### T7")
-    assert _cells(next(line for line in t7 if line.startswith("| H1 | H | as_is |")))[3:5] == ["ok", "2"]
-    # E_str is {E02} alone, so the straddle contrast and the H3 intersection (E intersect E_str = {E02}) are not testable.
-    assert _cells(next(line for line in t7 if line.startswith("| H2 | H | G_PROD |")))[3] == "not_testable: too_few_quarters_or_tickers"
-    assert _cells(next(line for line in t7 if line.startswith("| H3 | H | as_is |")))[3] == "not_testable: too_few_quarters_or_tickers"
+    assert _cells(next(line for line in t7 if line.startswith("| H1 | H | as_is |")))[3:5] == ["ok", "4"]
+    # E_str is {E02, E03, E04}: three quarters and three tickers, so the straddle contrast and the H3 intersection are testable with n = 3.
+    assert _cells(next(line for line in t7 if line.startswith("| H2 | H | G_PROD |")))[3:5] == ["ok", "3"]
+    assert _cells(next(line for line in t7 if line.startswith("| H3 | H | as_is |")))[3:5] == ["ok", "3"]
 
 
 def test_short_vol_undetermined_row_drops_its_event_from_e_but_not_from_e_str(tmp_path):
-    out = build(tmp_path, rows_fn=_e01_undetermined_for_m_hsq, dates=TWO)
+    # E01 is undetermined for m-hsq, so it leaves short-vol E for every model; E = {E02, E03, E04} (2024Q2, 2025Q1, 2025Q2).
+    out = build(tmp_path, rows_fn=_e01_undetermined_for_m_hsq)
     assemble_mod.assemble(out, plan_frame(), admitted=None)
     text = (out / "REPORT.md").read_text(encoding="utf-8")
     assert "undetermined_events_excluded: 1" in text
     assert "undetermined_straddle_events_excluded: 0" in text
-    assert _cells(next(line for line in _section_lines(text, "### T2") if line.startswith("| total |")))[1] == "1"  # E is {E02}
+    assert _cells(next(line for line in _section_lines(text, "### T2") if line.startswith("| total |")))[1] == "3"  # E is {E02, E03, E04}
     t7 = _section_lines(text, "### T7")
-    assert _cells(next(line for line in t7 if line.startswith("| H2 | H | G_PROD |")))[3:5] == ["ok", "2"]  # E_str keeps E01
-    assert _cells(next(line for line in t7 if line.startswith("| H1 | H | as_is |")))[3] == "not_testable: too_few_quarters_or_tickers"
-    assert _cells(next(line for line in t7 if line.startswith("| H3 | H | as_is |")))[3] == "not_testable: too_few_quarters_or_tickers"
+    assert _cells(next(line for line in t7 if line.startswith("| H2 | H | G_PROD |")))[3:5] == ["ok", "4"]  # E_str keeps E01
+    assert _cells(next(line for line in t7 if line.startswith("| H1 | H | as_is |")))[3:5] == ["ok", "3"]
+    assert _cells(next(line for line in t7 if line.startswith("| H3 | H | as_is |")))[3:5] == ["ok", "3"]  # E intersect E_str = {E02, E03, E04}
 
 
 def test_h3_contrast_pairs_the_intersection_of_the_two_books():
