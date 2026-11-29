@@ -30,8 +30,8 @@ def account_tables(sweep, by, windows):
     return results, stats
 
 
-def by_label(factors):
-    """The labelled factor tables: P (k = 1 for every structure) and the given arms' factors."""
+def with_p(factors):
+    """``factors`` with the P rule added first: P (k = 1 for every structure) plus the given arms."""
     return {"P": {n: 1.0 for n in NAMES}, **factors}
 
 
@@ -48,7 +48,7 @@ def tune_inner(sweep, mdir, model, inputs_hash):
     tuned = {a: tuning.tune(sweep, a) for a in ("A", "B", "D")}
     tuned["E"] = tuning.e_summary(sweep)
     factors = {a: tuning.factors(a, tuned[a]) for a in WIDTH_ARMS}
-    results, stats = account_tables(sweep, by_label(factors), ("2023H2", "2024"))
+    results, stats = account_tables(sweep, with_p(factors), ("2023H2", "2024"))  # P, A, B, D, E: with_p adds P
     tunings = {a: receipts.write_receipt(mdir / "receipts" / f"tuning_{a}.json", {"experiment": "EXP-191", "model": model, "arm": a, "inputs_hash": inputs_hash, "window": "2023H2-2024", "body": tuned[a]})["content_hash"] for a in WIDTH_ARMS}
     same = [n for n, s in tuned["E"].items() if s["same_k"]]
     print(f"[size_mw] tuning model={model} A={_decisions(tuned['A'])} B={_decisions(tuned['B'])} D={_decisions(tuned['D'])} E same_k={','.join(same) or '-'} elapsed={time.monotonic() - t0:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
@@ -56,7 +56,7 @@ def tune_inner(sweep, mdir, model, inputs_hash):
 
 
 def frozen(out, inners, model):
-    """By_label of ``model``'s width factors. Every model's tuning receipts (``inners``: run_as model -> its inner summary) are loaded once and must hash to the content hash
+    """``with_p`` of ``model``'s width factors (P, A, B, D, E). Every model's tuning receipts (``inners``: run_as model -> its inner summary) are loaded once and must hash to the content hash
     their own inner summary binds, else tuning_receipt_changed. The inputs_hash is the same for every model, so only that bound hash tells a copied or re-made receipt apart. ``receipts.load_receipt`` itself refuses tuning_receipt_missing and tuning_receipt_unreadable."""
     kept, count = {}, 0
     for m in inners:
@@ -67,4 +67,4 @@ def frozen(out, inners, model):
             count += 1
             if m == model: kept[arm] = tuning.factors(arm, r["body"])
     print(f"[size_mw] tuning receipts verified={count} models={len(inners)}", file=sys.stderr)
-    return by_label(kept)
+    return with_p(kept)
