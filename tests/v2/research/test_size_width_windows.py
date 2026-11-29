@@ -174,7 +174,9 @@ def test_run_inner_on_the_shifted_block_labels_each_tuning_receipt_and_result(tm
     assert tuning.frozen(tmp_path, "E", "h1", SHIFTED_W) == {n: "E" for n in NAMES}
     with pytest.raises(Refusal) as caught:
         tuning.frozen(tmp_path, "A", "h1")
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "tuning_receipt_changed"
+    assert str(caught.value) == "tuning receipt A does not match EXP-189 arm A on the inner window"
 
 
 def test_calibration_fits_only_the_rows_dated_in_the_shifted_inner_window(monkeypatch):
@@ -194,10 +196,24 @@ def test_calibration_fits_only_the_rows_dated_in_the_shifted_inner_window(monkey
 
 def test_run_fake_writes_the_shifted_window_label_into_tuning_c(tmp_path, monkeypatch):
     monkeypatch.setattr(tuning, "FAKE_SIM_DRAWS", 200)
-    monkeypatch.setattr(fake, "calibration", lambda *a, **k: {"ok": True, "rmse_rel": 0.0, "mae_rel": 0.0})
-    monkeypatch.setattr(fake, "run_draw", lambda *a, **k: {n: {k2: {"ret": 0.01, "se": 0.0, "trades": 150} for k2 in GRID} for n in NAMES})
+    seen = {"cal": [], "draws": []}
+
+    def cal_stub(*a, **k):
+        seen["cal"].append((a, k))
+        return {"ok": True, "rmse_rel": 0.0, "mae_rel": 0.0}
+
+    def draw_stub(*a, **k):
+        seen["draws"].append(k)
+        return {n: {k2: {"ret": 0.01, "se": 0.0, "trades": 150} for k2 in GRID} for n in NAMES}
+    monkeypatch.setattr(fake, "calibration", cal_stub)
+    monkeypatch.setattr(fake, "run_draw", draw_stub)
     res = fake.run_fake([("chunk", None, True)], None, None, GOOD_FAKE, {}, tmp_path, "h1", n=20, draws=200, windows=SHIFTED_W)
     assert res["status"] == "ok"
+    # run_fake passes windows to calibration positionally (the fifth argument) and to each run_draw by keyword
+    assert len(seen["cal"]) == 1
+    cal_args, cal_kwargs = seen["cal"][0]
+    assert len(cal_args) == 5 and cal_args[4] == SHIFTED_W and cal_kwargs == {}
+    assert len(seen["draws"]) == 20 and all(k["windows"] == SHIFTED_W for k in seen["draws"])
     assert receipts.load_receipt(tmp_path / "receipts" / "tuning_C.json")["window"] == "2019H2-2020"
 
 
@@ -210,6 +226,7 @@ def test_the_outer_stage_refuses_shifted_windows_before_any_source_call_and_writ
         driver.run(_touching(touched), "outer", out, prereg=OK)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
     assert caught.value.problem.details["reason"] == "outer_windows_unsupported"
+    assert caught.value.problem.message == "the outer stage covers the registered windows only until its widening lands"
     assert touched == [] and not out.exists()
     assert "outer_windows_unsupported" in capsys.readouterr().err
 
@@ -224,6 +241,7 @@ def test_an_old_shape_windows_block_refuses_windows_invalid_before_any_source_ca
         driver.run(_touching(touched), "inner", out, prereg=OK)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
     assert caught.value.problem.details["reason"] == "windows_invalid"
+    assert caught.value.problem.message == "windows invalid: rule 1: windows must have exactly data_start, emit_from, inner_end, outer_year, periods"
     assert touched == [] and not out.exists()
 
 
@@ -234,6 +252,7 @@ def test_a_spec_hash_that_differs_from_the_receipt_refuses_spec_not_preregistere
     with pytest.raises(Refusal) as caught:
         driver.run(_touching(touched), "inner", out, prereg=OK)
     assert caught.value.code == CONFLICT and caught.value.details["reason"] == "spec_not_preregistered"
+    assert str(caught.value) == "the spec differs from the preregistered one"
     assert touched == [] and not out.exists()
 
 
@@ -250,6 +269,7 @@ def test_require_pins_without_any_2019_pin_refuses_table_absent_with_one_warning
         wf.require_pins(PIN_PLAN, pinned)
     assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "table_absent" and caught.value.details["years"] == [2019]
+    assert str(caught.value) == "EXPERIMENT_IDENTITY_CONFLICT table_absent: no F pin for tables the stage plan needs"
     assert caught.value.details["paths"] == ["quotes/year=2019/month=12.parquet", "rates/year=2019/month=12.parquet"]
     records = [r for r in caplog.records if r.name == "size_width_f_quotes" and r.levelno == logging.WARNING]
     assert [r.getMessage() for r in records] == ["[f_pins] refused: reason=table_absent years=[2019] missing=2"]
@@ -266,6 +286,7 @@ def test_an_f_inner_run_missing_its_2024_pins_refuses_in_require_pins_before_any
         fr._f_run(src, out, "inner", fr._fill(pins), sel.FInputs(dropped, reader, "snap-1"))
     assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "table_absent" and caught.value.details["years"] == [2024]
+    assert str(caught.value) == "EXPERIMENT_IDENTITY_CONFLICT table_absent: no F pin for tables the stage plan needs"
     assert caught.value.details["paths"] == ["quotes/year=2024/month=02.parquet", "rates/year=2024/month=01.parquet",
                                              "rates/year=2024/month=02.parquet"]
     assert calls == [] and not out.exists()
@@ -351,6 +372,7 @@ def test_run_py_refuses_an_old_shape_windows_block_before_the_sources_factory_ev
     assert run_py.main(runmod._argv(tmp_path, sources=runmod.FAKE)) == 2
     refused = json.loads(capsys.readouterr().out)
     assert refused["refused"] == "INVALID_EXPERIMENT_SPEC" and refused["reason"] == "windows_invalid"
+    assert refused["message"] == "INVALID_EXPERIMENT_SPEC: windows invalid: rule 1: windows must have exactly data_start, emit_from, inner_end, outer_year, periods"
     assert calls == []
 
 
@@ -382,6 +404,7 @@ def test_run_py_refuses_a_spec_that_differs_from_the_preregistered_one_before_th
     assert run_py.main(runmod._argv(tmp_path, sources=runmod.FAKE)) == 2
     refused = json.loads(capsys.readouterr().out)
     assert refused["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refused["reason"] == "spec_not_preregistered"
+    assert refused["message"] == "the spec differs from the preregistered one"
     assert calls == []
 
 
@@ -542,11 +565,17 @@ def test_flex_admit_takes_the_shifted_windows_from_the_real_shifted_inner_summar
     flex.admit(summary, bands, frozen, windows=SHIFTED_W)  # admits: the summary's accounts are keyed 2019H2 and 2020
     with pytest.raises(Refusal) as caught:
         flex.admit(summary, bands, frozen)  # registered windows look for 2023H2 and 2024 accounts, which are absent
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "tuning_receipt_changed"
+    assert str(caught.value) == "fallback summaries do not match the frozen receipts"
     flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2020", "2021")), windows=SHIFTED_W)  # SHIFTED_W's outer year is 2021
     with pytest.raises(Refusal) as caught:
         flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2021")), windows=SHIFTED_W)  # no 2020 account key
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "tuning_receipt_changed"
+    assert str(caught.value) == "fallback summaries do not match the frozen receipts"
     with pytest.raises(Refusal) as caught:
         flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2020", "2025")), windows=SHIFTED_W)  # registered outer key, no 2021
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "tuning_receipt_changed"
+    assert str(caught.value) == "fallback summaries do not match the frozen receipts"
