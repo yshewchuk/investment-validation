@@ -287,14 +287,14 @@ def test_t9_difference_and_missing_pool():
         {"model_id": "m1", "pool": "native_full_history", "pnl_per_event": 3.5},
         {"model_id": "m2", "pool": "common_2023", "pnl_per_event": 1.0},
     ]
-    out = t9_pool_sensitivity(rows)
+    out = t9_pool_sensitivity(rows, data_start="2023-01-01")
     assert "| m1 | 2 | 3.5 | 1.5 |" in out
     assert "| m2 | 1 | - | - |" in out
 
 
 def test_t10_known_categories_and_note():
     pairs = {"p0": {"as_is": _summary(1)}, "p1": {"as_is": _summary(1)}}
-    out = t10_verdicts({"H1": (1, pairs), "H2": (-1, pairs)})
+    out = t10_verdicts({"H1": (1, pairs), "H2": (-1, pairs)}, full_years=(2024, 2025))
     assert "| H1 | +1 | clear |" in out
     assert "| H2 | -1 | reversed |" in out
     assert "75%" in out and "60%" in out
@@ -326,9 +326,9 @@ def test_cents_and_t3_t6_t9_refusals():
     assert "| m1 | 2 | 12345.67 |" in t4_shortvol(cents, {"m1": 2})
     row = {"model_id": "m1", "pool": "common_2023", "pnl_per_event": 2.0}
     with pytest.raises(ValueError, match="duplicate"):
-        t9_pool_sensitivity([row, dict(row)])
+        t9_pool_sensitivity([row, dict(row)], data_start="2023-01-01")
     with pytest.raises(ValueError, match="unknown pool"):
-        t9_pool_sensitivity([{**row, "pool": "bogus"}])
+        t9_pool_sensitivity([{**row, "pool": "bogus"}], data_start="2023-01-01")
     scored = pd.DataFrame({"model_id": ["m1"], "rule": ["R_L"], "pnl_dollars": [1.0]})
     decisions = pd.DataFrame({"model_id": ["m1"], "rule": ["R_L"], "status": ["maybe"]})
     with pytest.raises(ValueError, match="unknown decision status"):
@@ -339,7 +339,7 @@ def test_cents_and_t3_t6_t9_refusals():
 
 def test_t10_verdicts_disclose_the_post_hoc_revision():
     pairs = {"p0": {"as_is": _summary(1)}, "p1": {"as_is": _summary(1)}}
-    out = t10_verdicts({"H1": (1, pairs)})
+    out = t10_verdicts({"H1": (1, pairs)}, full_years=(2024, 2025))
     assert POST_HOC in out
     assert "preregistered_original" in out
 

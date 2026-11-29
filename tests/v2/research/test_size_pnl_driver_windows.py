@@ -11,6 +11,7 @@ import pytest
 
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
+from experiments import experiment_windows
 from experiments import size_pnl_assemble as assemble_mod
 from experiments import size_pnl_driver as driver
 from experiments import size_pnl_inputs as inputs
@@ -153,17 +154,44 @@ def test_walking_skeleton_runs_inner_then_outer_on_the_shifted_window(tmp_path, 
     assert probe.years == [2021, 2021]  # the outer roster, and the inner re-bind in the outer preflight
 
 
-def test_the_real_report_refuses_the_shifted_windows_and_writes_no_report(tmp_path, monkeypatch, probe):
+def test_the_real_report_refuses_the_shifted_periods_it_cannot_cover_and_writes_no_report(tmp_path, monkeypatch, probe):
+    # The report accepts only taken/not_taken/undetermined, so the published decisions carry a legal status here.
+    monkeypatch.setattr(driver.shortvol, "decide", lambda scored: scored.assign(cutoff=np.nan, status="not_taken", reason="not_taken"))
     use_chunks(monkeypatch, [("2019Q2", chunk("E1")), ("2020Q3", chunk("E2"))])
     driver.run(sources(), "inner", tmp_path, prereg=OK)
     use_chunks(monkeypatch, [("2020Q3", chunk("E2")), ("2021Q1", chunk("E3", "E4"))])
     driver.run(sources(), "outer", tmp_path, prereg=OK)
     monkeypatch.setattr(ladder, "check_plan", lambda admitted, plan: None)  # plan admission is not under test here
+    # By hand: the windows bind and the plan binds. E1 (2019-06-10) is warm-up history, before emit_from 2019-07-01, so it emits no row:
+    # period 2019H2 has no short-vol row. E2 (2020-08-07) covers 2020 and E3, E4 (2021) cover 2021. So only 2019H2 is missing.
     with pytest.raises(Refusal) as caught:
         assemble_mod.assemble(tmp_path, PLAN_FRAME, admitted=None)
     assert caught.value.code == CONFLICT
-    assert caught.value.details["reason"] == "report_windows_unsupported"
+    assert caught.value.details["reason"] == "report_period_missing"
+    assert "period(s) 2019H2;" in str(caught.value)
     assert not (tmp_path / "REPORT.md").exists()
+
+
+def test_the_walking_skeleton_end_to_end_writes_the_widened_report_with_every_period_covered(tmp_path, monkeypatch, probe):
+    # The same stubs, but emit_from 2019-06-01 makes E1 (2019-06-10) emit a row in period 2019H2, so every period is covered.
+    block = {"data_start": "2019-01-01", "emit_from": "2019-06-01", "inner_end": "2021-01-01", "outer_year": 2021,
+             "periods": [{"name": "2019H2", "start": "2019-06-01", "end": "2020-01-01"},
+                         {"name": "2020", "start": "2020-01-01", "end": "2021-01-01"},
+                         {"name": "2021", "start": "2021-01-01", "end": "2022-01-01"}]}
+    monkeypatch.setattr(driver.size_pnl_prereg, "load_spec", lambda spec_path=None: ({"windows": copy.deepcopy(block)}, "SPEC"))
+    monkeypatch.setattr(driver.shortvol, "decide", lambda scored: scored.assign(cutoff=np.nan, status="not_taken", reason="not_taken"))
+    monkeypatch.setattr(ladder, "check_plan", lambda admitted, plan: None)  # plan admission is not under test here
+    use_chunks(monkeypatch, [("2019Q2", chunk("E1")), ("2020Q3", chunk("E2"))])
+    driver.run(sources(), "inner", tmp_path, prereg=OK)
+    use_chunks(monkeypatch, [("2020Q3", chunk("E2")), ("2021Q1", chunk("E3", "E4"))])
+    driver.run(sources(), "outer", tmp_path, prereg=OK)
+    assemble_mod.assemble(tmp_path, PLAN_FRAME, admitted=None, windows=experiment_windows.parse_windows({"windows": block}))
+
+    report = (tmp_path / "REPORT.md").read_text(encoding="utf-8")
+    for literal in ("### Widened run (post-hoc)", "snapshot snap-1", "plan_id PLAN", "panel_id P",
+                    "Inner window (2019H2-2020), not the headline", "per-model pool from 2019", "(2020, 2021; 2019 partial)"):
+        assert literal in report
+    assert list(tmp_path.rglob("*.tmp")) == []
 
 
 def test_a_spec_without_a_windows_key_refuses_before_any_source_call_or_write(tmp_path, monkeypatch):

@@ -1,12 +1,13 @@
-"""EXP-191 S2 model arms: the four stored arms (M0, M3, E-log, N-log), each bound to its roster model. Manual-only: consumed by size_mw_prepare/inner/outer/run.py."""
+"""EXP-191 S2/S2b model arms: the four stored arms (M0, M3, E-log, N-log), each bound to its roster model, and Q_raw (size_mw_qraw), bound to its pinned fit files. Manual-only: consumed by size_mw_prepare/inner/outer/run.py."""
 import re
 
 import pandas as pd
 
 from engine.v2.ops.errors import fail
-from experiments import size_pnl_driver as base
+from experiments import size_mw_qraw as qraw, size_pnl_driver as base
 
-ARMS = ("M0", "M3", "E-log", "N-log")  # the EXP-188 roster roles; BC and Q_raw come in later slices
+ARMS = ("M0", "M3", "E-log", "N-log")  # the EXP-188 roster roles: they define the common set E; BC comes in a later slice
+MODELS = (*ARMS, qraw.ARM)  # every runnable model, in fixed order
 _CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
 
 def outer_window(receipt):
@@ -36,8 +37,12 @@ def bind(src, year):
     group = {arm: [a for a in ARMS if ids[a] == ids[arm]] for arm in ARMS}
     return {arm: {"model_id": ids[arm], "run_as": group[arm][0], "names": group[arm], "bindings": {"inner": inner_bound["tables"][ids[arm]]["binding"], "outer": bound["tables"][ids[arm]]["binding"]}, "table": bound["tables"][ids[arm]]["table"]} for arm in ARMS}
 
-def stage_table(src, stage, pop, arm, m0_table):
-    """The arm's (table, binding) in ``stage`` (M0's table is ``m0_table``); population_changed when the arm's model, inputs or binding differ from the prepared population's. M0's binding is checked like every arm's."""
+def stage_table(src, stage, pop, arm, m0_table, stored, receipt):
+    """The arm's (table, binding) in ``stage`` (M0's table is ``m0_table``); population_changed when the arm's model, inputs or binding differ from the prepared population's. M0's binding is checked like every arm's. Q_raw has no roster model: its forecasts are the population's own f_Q_raw (``stored``), its pins the receipt's."""
+    if arm == qraw.ARM:
+        pins = qraw.pins(receipt)
+        if pop["arms"][arm]["model_id"] != qraw.model_id(pins) or pop["arms"][arm]["bindings"][stage] != qraw.binding(pins): raise base.Refusal(_CONFLICT, f"{arm} inputs differ from the prepared population's", {"reason": "population_changed"})
+        return qraw.table(m0_table, stored), qraw.binding(pins)
     roster, bound, _ = base._prepare(src, stage, None)
     mid = _model_id(roster, arm)
     entry = bound["tables"].get(mid)

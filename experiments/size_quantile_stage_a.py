@@ -16,6 +16,7 @@ import sklearn
 from engine.v2.foundation import content_hash, ensure_directory, fsync_directory
 from engine.v2.ops.errors import fail
 from engine.v2.research.progress import decision, stage
+from experiments import size_pnl_inputs
 from experiments.size_pnl_contrast import RESAMPLES, SEED
 from experiments.size_pnl_prereg import _read_bounded
 from experiments.size_pnl_readers import read_labels, read_production
@@ -164,6 +165,7 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
             spec, digest = load_spec(spec_path)
             if digest != guard["spec_hash"] or bound_spec_hash not in (None, digest):
                 raise _refuse("spec_changed", "the spec changed after its pre-registration check")
+            mode = size_pnl_inputs.selection_binding(spec)
             if spec["distribution_tails"]["min_donors"] != MIN_TAIL:
                 raise _refuse("stage_a_tails_mismatch", f"spec distribution_tails.min_donors is "
                               f"{spec['distribution_tails']['min_donors']} but the code's MIN_TAIL is {MIN_TAIL}")
@@ -172,7 +174,7 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
                 raise fail("INVALID_EXPERIMENT_SPEC", "years invalid", details={"reason": "stage_a_years_invalid"})
             check_decision_dates(sealed, years)
             production = read_production(fetch, admitted, expected_hash=production_hash, table_hash=table_hash)
-            binding = bind_b3(sealed["plan"], b3_read("selection"))
+            binding = bind_b3(sealed["plan"], None if mode else b3_read("selection"), binding_mode=mode)
             b3 = {**bind_series(sealed["plan"], b3_read, binding, b3_admit), "rule": binding["rule"],
                   "m3_candidate_id": binding["m3_candidate_id"]}
             if bound_b3_binding not in (None, b3["binding"]):
@@ -187,6 +189,10 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
             else:
                 s_results, out = {}, NOT_SCORED
             verdict, results, floors, exclusions = out["verdict"], out["results"], out["floors"], out["exclusions"]
+            reported = out["reported"]
+            if mode and "B3" in reported:  # B3 gates nothing; its reason leads the not_testable list
+                b3_reasons = ["selection_absent", *reported["B3"]["not_testable_reasons"]]
+                reported = {**reported, "B3": {**reported["B3"], "not_testable_reasons": b3_reasons}}
             inputs = {"sealed_binding": sealed["binding"], "spec_hash": guard["spec_hash"],
                       "preregistered_at": guard["preregistered_at"], "years": list(years),
                       "sklearn_version": sklearn.__version__, "production_binding": production["binding"],
@@ -210,7 +216,7 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
                         **res["conditional"], "rows": res["conditional"]["rows"].rename_axis("event_id").reset_index()}}
                         for arm, res in results.items()},
                     "crps_exclusions": exclusions, "unlabelled_in_period": out["per_year"],
-                    "reported": out["reported"], "arm_s": out["arm_s"], "headline_flags": out["headline_flags"],
+                    "reported": reported, "arm_s": out["arm_s"], "headline_flags": out["headline_flags"],
                     "crps_rows": out["crps_rows"]}
             document = _publish(Path(out_dir), body)
             decision("quantile stage A", f"final status={document['status']} reasons={document['reasons']}")

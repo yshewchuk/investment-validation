@@ -1,10 +1,10 @@
 """EXP-190 Stage B driver, slice K3: `python -m experiments.size_quantile_stage_b_run --sources-config CFG
 --stage-a-dir DIR --out-dir DIR [--tickers N] [--f-pins PINS] [--no-ledger]`. K1 (once F6 is complete) binds the pass
 receipt and publishes stage_b_run_inputs.json; K2 rebuilds quantiles (stage_b_quantiles.json); K3 opens the model A
-fill inputs (sources_config and --f-pins, no quote) and publishes stage_b_fill_inputs.json; then refuses
-stage_b_stage_not_built; no report yet. After the argument and pre-registration checks and before Stage A I/O,
-require_f6_complete refuses stage_b_amendment_pending unless the spec's F6 amendment is complete and seals the
-A1b model A."""
+fill inputs (sources_config and --f-pins, no quote) and publishes stage_b_fill_inputs.json; K3b runs the TWIN-P entry on
+those inputs (no artifact); then refuses stage_b_stage_not_built; no report yet. After the argument and
+pre-registration checks and before Stage A I/O, require_f6_complete refuses stage_b_amendment_pending unless the spec's
+F6 amendment is complete and seals the A1b model A."""
 import argparse
 import os
 import sys
@@ -18,6 +18,7 @@ from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_prere
 # Private on purpose until #3198: reuse Stage A's one atomic publisher and typed refusal (a copy would diverge).
 # Making them public means editing their provider module and its other importers, outside the K1 cleanup.
 from experiments.size_quantile_stage_a import _publish, _refuse
+from experiments.size_quantile_stage_b_entry import enter_twin_p
 from experiments.size_quantile_stage_b_fills import open_fill_stage
 from experiments.size_quantile_stage_b_quantiles import rebuild_quantiles
 from experiments.size_quantile_stage_b_receipt import bind_pass_receipt
@@ -72,10 +73,15 @@ def run(sources_config, stage_a_dir, out_dir, tickers=None, *, f_pins=None, cap_
                 raise fail("WORKSPACE_REFUSED", "run_inputs_publish_failed: publishing stage_b_run_inputs.json did not complete",
                            details={"reason": "run_inputs_publish_failed"}) from None
             with stage("stage B quantiles"): rebuild_quantiles(sources_config, stage_a_dir, out, receipt["pins"], digest)
-            # K3: model A fill inputs
-            open_fill_stage(spec, digest, record["content_hash"], sources_config, f_pins, out).close()
+            # K3a: model A fill inputs; K3b: TWIN-P entry on them, then the sources are closed
+            fill = open_fill_stage(spec, digest, record["content_hash"], sources_config, f_pins, out)
+            try:
+                enter_twin_p(fill)
+            finally:
+                fill.close()
             decision("stage B run", "published stage_b_run_inputs.json, stage_b_quantiles.json and "
-                     "stage_b_fill_inputs.json; the first unbuilt stage is K4 (decisions)")
+                     "stage_b_fill_inputs.json; TWIN-P entry ran (no artifact); TWIN-P exit is not built; "
+                     "the first unbuilt stage is K4 (decisions)")
             raise _refuse("stage_b_stage_not_built", "no report is written yet; the driver ends at the first unbuilt stage")
     except MemoryError:
         raise fail("RESOURCE_LIMIT_EXCEEDED", "stage B ran out of memory") from None

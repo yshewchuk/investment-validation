@@ -1,6 +1,7 @@
 """EXP-188 S9c: assemble REPORT.md from the outer stage's receipts and decisions.parquet. Research-only: reached from `run.py --stage report`. Read-only over receipts; never rescores."""
 import contextlib
 import hashlib
+import json
 import os
 import resource
 import stat
@@ -38,9 +39,12 @@ MARKS_NOTE = ("the headline marks for every per-trade table, contrast and the T1
               "(rung-2 zero-bid legs at alpha 0) is reported as harsh fills, reported only, not a verdict basis; Amendment 1 named marks_mid a sensitivity.")
 MARKS_NOTE_PRIMARY = ("The decisions carry no marks_mid columns, so the headline fell back to the stored primary marks (rung-2 zero-bid legs at alpha 0) "
                       "and the report is not on the mid basis.")
-AMENDMENT_6_STRADDLE_NOTE = ("Amendment 6 (2026-11-24, post-hoc revision by the user): the straddle rule is production's STR-THRU gate "
-                             "G_PROD only (R_L and R_L2 removed); H2 is evaluated on G_PROD over E_str. "
-                             "The 2025 gate rows alone cannot supply the 2024 full-year sign, so an H2 verdict that requires 2024 reads not_testable.")
+def _straddle_note(win):
+    """Amendment 6's straddle note; its last sentence (omitted when no full year precedes the outer year) names that year's gate rows and the full-year sign."""
+    prior = ", ".join(str(y) for y in win.full_years if y < win.outer_year)
+    last = f" The {win.outer_year} gate rows alone cannot supply the {prior} full-year sign, so an H2 verdict that requires {prior} reads not_testable." if prior else ""
+    return ("Amendment 6 (2026-11-24, post-hoc revision by the user): the straddle rule is production's STR-THRU gate "
+            "G_PROD only (R_L and R_L2 removed); H2 is evaluated on G_PROD over E_str." + last)
 # name -> (predicted sign, arm -> legs, arms). A leg is (book, arm_or_rule value, sign); d = sum(sign * (median - mean)).
 # Judgement call: H3 pairs each short-vol arm with the straddle leg G_PROD over E_str (Amendment 6); H2 is G_PROD alone.
 HYPOTHESES = {
@@ -74,6 +78,7 @@ def _admit(reason, message):
 
 
 def _not_testable(title, reason):
+    _log(f"not_testable section={title} reason={reason}")
     return f"### {title}\n\nnot_testable: {reason}"
 
 
@@ -111,9 +116,9 @@ def _contrast_cell(frame, events, pair, legs, quarter_of, tick):
     return contrast.contrast(d.to_numpy(dtype=float), quarters, tickers)
 
 
-def _contrasts(frame, events, roster, role_model, label_of, outer_models, quarter_of, tick):
+def _contrasts(frame, events, roster, role_model, label_of, outer_models, quarter_of, tick, *, full_years):
     """shown: {(hyp, pair, arm): summary or reason}; classify_in: {hyp: (sign, {pair: {arm: summary or None}})}.
-    A summary missing a year of contrast.FULL_YEARS is shown but enters classify_in as None (not_testable)."""
+    A summary missing a year of ``full_years`` is shown but enters classify_in as None (not_testable)."""
     shown, classify_in = {}, {}
     for hyp, (sign, legs_for, arms) in HYPOTHESES.items():
         pairs = {}
@@ -125,7 +130,7 @@ def _contrasts(frame, events, roster, role_model, label_of, outer_models, quarte
             for arm in arms:
                 cell = reason or _contrast_cell(frame, events, pair, legs_for(arm), quarter_of, tick)
                 shown[(hyp, pid, arm)] = cell
-                full = isinstance(cell, dict) and set(contrast.FULL_YEARS) <= set(cell["year_signs"])
+                full = isinstance(cell, dict) and set(full_years) <= set(cell["year_signs"])
                 pairs[pid][arm] = cell if full else None
         classify_in[hyp] = (sign, pairs)
     return shown, classify_in
@@ -269,23 +274,40 @@ def _harsh(text):
     return "### Harsh fills, reported only, not a verdict basis: " + text[len("### "):]
 
 
-def _inner_title(text):
-    """An inner-window section, titled as the inner window and never as the headline."""
-    return "### Inner window (2023H2-2024), not the headline: " + text[len("### "):]
+def _inner_title(text, label):
+    """An inner-window section, titled as the inner window (``label``: its first period through the year before outer_year) and never as the headline."""
+    return f"### Inner window ({label}), not the headline: " + text[len("### "):]
 
 
-def _verdicts(classify_in, missing_years, inner_present=False, basis="mid", *, straddle):
-    """The T10 section, with the note that a missing full year makes its verdicts not testable. With inner decisions it pools
-    them with the outer ones."""
-    verdicts = report.t10_verdicts(classify_in)
-    if missing_years and inner_present:
-        verdicts += "\n\n" + f"not_testable because the required full year(s) {missing_years} are absent from the inner and outer decisions."
-    elif missing_years:
-        verdicts += "\n\n" + (f"not_testable because the required full year(s) {missing_years} are absent from the outer decisions; "
-                              "the inner window publishes no decisions, so this verdict needs inner evidence (design question, see PR).")
+def _log_not_testable(shown, full_years):
+    """One stderr line counting the not-testable contrast cells by reason: a string cell by its string, a summary lacking a full year as missing_full_years."""
+    reasons = [cell if isinstance(cell, str) else "missing_full_years" for cell in shown.values()
+               if isinstance(cell, str) or not set(full_years) <= set(cell["year_signs"])]
+    _log("not_testable cells " + (", ".join(f"{r}={reasons.count(r)}" for r in sorted(set(reasons))) or "none"))
+
+
+def _widened_section(win, inputs):
+    """The post-hoc widened-run section, shown only when the windows are not the registered ones: its caveats and the bindings it runs under."""
+    ident, reg = inputs["identity"], experiment_windows.REGISTERED
+    return "\n".join([
+        "### Widened run (post-hoc)", "",
+        f"- post-hoc: the {reg.data_start[:4]}-{reg.outer_year} results had been seen before this widening was chosen.",
+        f"- store change: the research store was fully re-captured for the widened run; windows {json.dumps(win.block(), sort_keys=True)}; "
+        f"snapshot {inputs['snapshot']}; plan_id {ident['plan_id']}; panel_id {ident['panel_id']}.",
+        "- M0 look-ahead: the champion's features and hyperparameters were chosen with later data.",
+        f"- M0 look-ahead: a month's model may train on a label printed after an early-month event's entry close; pre-{reg.data_start[:4]} M0 counts only if the tier-4 check (design section 3, W0b) shows it was trained on data before each event.",
+        "- fill-date caveat: model A's fills postdate every scored period.",
+        "- M1-M3 are chosen on all inner years, so inner results are in-sample for selection.",
+        f"- G_PROD was fitted through {reg.outer_year - 1} and the straddle book is {win.outer_year} only, so H2 and H3 rest on {win.outer_year}."])
+
+
+def _verdicts(classify_in, inner_present=False, basis="mid", *, straddle, win):
+    """The T10 section. With inner decisions it pools them with the outer ones, under the windows' full years."""
+    verdicts = report.t10_verdicts(classify_in, full_years=win.full_years)
     if inner_present:
-        verdicts += ("\n\nT10 pools the inner (2023H2-2024) and outer (2025) decisions by the registered rule: predicted sign in every full year "
-                     "(2024, 2025; 2023 partial).")
+        partial = "" if win.emit_from.endswith("-01-01") else f"; {win.emit_from[:4]} partial"
+        verdicts += ("\n\n" + f"T10 pools the inner ({win.periods[0][0]}-{win.outer_year - 1}) and outer ({win.outer_year}) decisions by the registered rule: "
+                     f"predicted sign in every full year ({', '.join(str(y) for y in win.full_years)}{partial}).")
     verdicts += "\n\n" + AMENDMENT_5_NOTE
     if basis == "mid":
         verdicts += "\n\n" + "T10 reads the mid marks (post-hoc revision by the user, 2026-11-24); the pre-registered primary-marks verdict is the harsh-fills section."
@@ -293,7 +315,7 @@ def _verdicts(classify_in, missing_years, inner_present=False, basis="mid", *, s
         verdicts += "\n\n" + "T10 reads the stored primary marks (no marks_mid columns in the decisions)."
     else:
         verdicts += "\n\n" + "T10 here reads the harsh fills (rung-2 zero-bid legs at alpha 0): reported only, not a verdict basis."
-    verdicts += "\n\n" + AMENDMENT_6_STRADDLE_NOTE + "\n\n" + straddle
+    verdicts += "\n\n" + _straddle_note(win) + "\n\n" + straddle
     return verdicts
 
 
@@ -328,9 +350,9 @@ def _check_valuation_columns(*frames):
         raise _refuse("report_decisions_columns", "the outer, inner and gate decisions carry different optional valuation columns (pnl_dollars_mid, pnl_dollars_a0, pnl_dollars_a1); every window must be produced by the same run")
 
 
-def _sections(out, outer, inputs, inner, tickers, stored_gate=None, accepted_gap=None, ladder=None, board_ledger=None):
-    """The report's sections in order. Reads receipt fields throughout; the caller maps a missing or mistyped field to a refusal.
-    Returns (sections, inner row count)."""
+def _sections(out, outer, inputs, inner, tickers, stored_gate=None, accepted_gap=None, ladder=None, board_ledger=None, *, win):
+    """The report's sections in order, under the windows ``win``. Reads receipt fields throughout; the caller maps a missing or mistyped field to a refusal.
+    Refuses report_period_missing when a window period has no short-vol row. Returns (sections, inner row count)."""
     raw = _load_decisions(out, outer)
     gate_raw = raw[raw["arm_or_rule"] == GATE_RULE]  # Amendment 3/6: the G_PROD rows, the input of the G_PROD sections (they are also in raw)
     inner_raw = _load_inner(out, outer, inner)
@@ -393,7 +415,7 @@ def _sections(out, outer, inputs, inner, tickers, stored_gate=None, accepted_gap
     def tables(scored, ctx):
         """T4, T6 and T7 of ``scored`` (its ``pnl_dollars`` is the P&L under test) in the window's context ``ctx``,
         with the contrast summaries ``shown`` and the T10 input ``classify`` that the same call computed."""
-        shown, classify = _contrasts(scored, ctx["events"], roster, role_model, label_of, outer_models, ctx["quarter_of"], tick)
+        shown, classify = _contrasts(scored, ctx["events"], roster, role_model, label_of, outer_models, ctx["quarter_of"], tick, full_years=win.full_years)
         short = scored[scored["book"] == "short_vol"].rename(columns={"arm_or_rule": "arm"})
         long_rows = scored[scored["book"] == "straddle"].rename(columns={"arm_or_rule": "rule"})
         sections = [report.t4_shortvol(short, ctx["n_short"]),
@@ -409,12 +431,17 @@ def _sections(out, outer, inputs, inner, tickers, stored_gate=None, accepted_gap
     inner_frame, inner_undet_e, inner_undet_str = _window(inner_raw) if inner_raw is not None else (None, 0, 0)
     inner_present = inner_frame is not None
     combined = pd.concat([inner_frame, frame]) if inner_present else frame  # T10 pools the windows by the registered rule
+    dates = combined["event_date"][(combined["book"] == "short_vol").to_numpy()]  # PERIOD COVERAGE: a missing period refuses, it never drops
+    missing = [name for name, start, end in win.periods if not ((dates >= pd.Timestamp(start)) & (dates < pd.Timestamp(end))).any()]
+    _log(f"periods={','.join(name for name, _s, _e in win.periods)} missing={','.join(missing) or 'none'}")
+    if missing:
+        raise _refuse("report_period_missing", f"no short-vol event in period(s) {', '.join(missing)}; the report refuses rather than dropping a period")
     ctx_c = _context(combined)
-    missing_years = sorted(set(contrast.FULL_YEARS) - {int(y) for y in combined["event_date"].dt.year})
     o_tables, shown_o, classify_o = tables(frame, ctx_o)
     # Without an inner window the pooled frame is the outer frame: reuse its contrasts rather than bootstrapping them again.
-    _shown_c, classify_c = (_contrasts(combined, ctx_c["events"], roster, role_model, label_of, outer_models, ctx_c["quarter_of"], tick)
-                            if inner_present else (shown_o, classify_o))
+    shown_c, classify_c = (_contrasts(combined, ctx_c["events"], roster, role_model, label_of, outer_models, ctx_c["quarter_of"], tick, full_years=win.full_years)
+                           if inner_present else (shown_o, classify_o))
+    _log_not_testable(shown_c, win.full_years)
     note = (f"short-vol undetermined rows exclude events from E: {undet_e}; "
             f"straddle undetermined rows (G_PROD over E_str: H2, H3, T6, straddle T7) exclude events from E_str: {undet_str}; "
             f"H3 uses E intersect E_str. "
@@ -432,13 +459,14 @@ def _sections(out, outer, inputs, inner, tickers, stored_gate=None, accepted_gap
     sections = [
         _run_section(outer, undet_e, undet_str),
         f"### Marks basis (post-hoc revision by the user, 2026-11-24)\n\n{marks_note}",
+        *([_widened_section(win, inputs)] if win != experiment_windows.REGISTERED else []),
         report.t1_roster(_roster_rows(roster, outer_models, inputs, inner, label_of)),
         report.t2_in_e(frame[frame["book"] == "short_vol"][["event_id", "quarter"]].drop_duplicates(), note),
         _not_testable("T3 Forecast calibration", "labels_not_in_decisions"),
         *o_tables,
         report.t8_rungs(_shares(frame), models=[label_of[m] for m in outer["models"]]),
         _not_testable("T9 Pool sensitivity", "native_pool_arm_not_produced"),
-        _verdicts(classify_c, missing_years, inner_present, basis="mid" if has_mid else "primary", straddle=straddle),
+        _verdicts(classify_c, inner_present, basis="mid" if has_mid else "primary", straddle=straddle, win=win),
     ]
     if inner_present:  # the inner window, after the outer tables: never the headline
         ctx_i = _context(inner_frame)
@@ -447,7 +475,8 @@ def _sections(out, outer, inputs, inner, tickers, stored_gate=None, accepted_gap
                       f"H3 uses E intersect E_str. Inner window only; run totals are the outer receipt's.")
         (t4_as_is, t6, t7), _shown_i, _classify_i = tables(inner_frame, ctx_i)
         t2_inner = report.t2_in_e(inner_frame[inner_frame["book"] == "short_vol"][["event_id", "quarter"]].drop_duplicates(), inner_note)
-        sections += [_inner_title(text) for text in (t2_inner, t4_as_is, t6, t7)]
+        inner_label = f"{win.periods[0][0]}-{win.outer_year - 1}"
+        sections += [_inner_title(text, inner_label) for text in (t2_inner, t4_as_is, t6, t7)]
     inner_rows = len(inner_raw) if inner_present else 0
     if "pnl_dollars_harsh" not in frame.columns:  # the headline fell back to the stored primary marks: no harsh section
         sections += [_not_testable("Harsh fills (reported only)", "pnl_dollars_mid_not_in_decisions")]
@@ -456,9 +485,9 @@ def _sections(out, outer, inputs, inner, tickers, stored_gate=None, accepted_gap
         harsh, _shown_ho, classify_ho = tables(frame.assign(pnl_dollars=frame["pnl_dollars_harsh"]), ctx_o)
         if inner_present:
             combined_harsh = pd.concat([w.assign(pnl_dollars=w["pnl_dollars_harsh"]) for w in (inner_frame, frame)])
-            _shown_h, classify_ho = _contrasts(combined_harsh, ctx_c["events"], roster, role_model, label_of, outer_models, ctx_c["quarter_of"], tick)
+            _shown_h, classify_ho = _contrasts(combined_harsh, ctx_c["events"], roster, role_model, label_of, outer_models, ctx_c["quarter_of"], tick, full_years=win.full_years)
         # no inner window: the pooled harsh frame is the outer one, so its contrasts are reused
-        sections += [_harsh(text) for text in (*harsh, _verdicts(classify_ho, missing_years, inner_present, basis="harsh", straddle=straddle))]
+        sections += [_harsh(text) for text in (*harsh, _verdicts(classify_ho, inner_present, basis="harsh", straddle=straddle, win=win))]
     # Amendment 7: breakeven alpha per model, book and year, on the pooled evaluated frame. The G_PROD taken rows are already in it:
     # the straddle population is E_str (same restriction as gprod_report.sections), and raw's G_PROD rows are its straddle rows.
     # Re-adding them from gate_raw counted every taken G_PROD trade twice.
@@ -467,7 +496,7 @@ def _sections(out, outer, inputs, inner, tickers, stored_gate=None, accepted_gap
     sections += gprod_secs  # Amendment 3: the G_PROD sections, after the Amendment 1 ones and before the accounts
     m0 = raw[(raw["model_id"] == role_model.get("M0")) & (raw["book"] == "short_vol") & (raw["arm_or_rule"] == "as_is")][["event_id", "structure", "event_date"]]
     sections.append(board_match.section(board_ledger, m0, None))  # Amendment 6: the board-match check, research-only
-    sections.append(size_pnl_audit.section())  # Amendment 6: the production-audit table, static text
+    sections.append(size_pnl_audit.section(data_start=win.data_start))  # Amendment 6: the production-audit table, with the window's pool year
     every = raw  # raw holds the G_PROD rows too: the Amendment 2 accounts read every row once
     taken_all = every[every["status"] == "taken"].assign(model_id=every["model_id"].map(label_of), taken=True)  # Amendment 2: every taken row, not only E
     universe = every.assign(model_id=every["model_id"].map(label_of))  # Amendment 2: every decision row, of any status, discovers the account keys
@@ -475,9 +504,10 @@ def _sections(out, outer, inputs, inner, tickers, stored_gate=None, accepted_gap
     return sections, inner_rows
 
 
-def assemble(out_dir, plan, *, admitted, expected=None, spec_hash=None, snapshot=None, stored_gate=None, accepted_gap=None, ladder=None, board_ledger=None):
+def assemble(out_dir, plan, *, admitted, expected=None, spec_hash=None, snapshot=None, stored_gate=None, accepted_gap=None, ladder=None, board_ledger=None, windows=None):
     """Write ``out_dir/REPORT.md`` from the outer receipts and decisions.parquet; returns a JSON-safe summary.
     Each of expected, spec_hash and snapshot that is given must equal the matching field of inputs_outer.json.
+    ``windows`` is the Windows parsed from the hash-checked spec (or None); it must equal the windows the receipts bind (a receipt with no windows key binds the registered ones).
     ``stored_gate`` is {'selected': {event_id: ret_mid}} from production's stored walk-forward 2025 gate decisions; required when the run has G_PROD rows (None refuses stored_gate_required in the M0 agreement section).
     ``accepted_gap`` is an optional non-empty note that accepts an agreement below the bar; ``ladder`` is an optional {label: {event_id: score}} of decomposition steps.
     ``plan`` is the plan frame (sources.plan_frame) and ``admitted`` the sources' admitted events; the shared plan
@@ -513,18 +543,18 @@ def assemble(out_dir, plan, *, admitted, expected=None, spec_hash=None, snapshot
     with _admit("report_receipt_malformed", "outer.json lacks a scope field"):
         if outer["scope"] is not None:  # a smoke receipt binds a restricted plan that this report cannot recover
             raise _refuse("report_scope_unsupported", "the report covers full-population outer runs only; this receipt is a smoke scope")
+    # The report's windows: the receipt's block, or the registered ones for a receipt that predates the block.
+    win = experiment_windows.parse_windows({"windows": inputs["windows"]}) if "windows" in inputs else experiment_windows.REGISTERED
+    if windows is not None and windows != win:
+        raise _refuse("report_windows_mismatch", "the spec's windows differ from the windows inputs_outer.json binds")
     requested = {"identity": expected, "spec_hash": spec_hash, "snapshot": snapshot}
     with _admit("report_receipt_malformed", "inputs_outer.json lacks a bound identity field"):
         mismatched = [key for key, want in requested.items() if want is not None and inputs[key] != want]
         with _admit("report_tickers_invalid", "the plan frame cannot be bound"):
-            binding = size_pnl_driver.plan_binding(plan)
-        registered = experiment_windows.REGISTERED.block()
-        windows_bad = inputs.get("windows", registered) != registered  # a receipt with no windows key predates the block and stays accepted
+            binding = size_pnl_driver.plan_binding(plan, win)
         plan_bad = inputs.get("plan") != binding
     if mismatched:
         raise _refuse("report_inputs_mismatch", f"inputs_outer.json differs from the requested {', '.join(mismatched)}")
-    if windows_bad:
-        raise _refuse("report_windows_unsupported", "the report covers the registered windows only until it is widened (slice W4); inputs_outer.json binds other windows")
     if plan_bad:
         raise _refuse("report_inputs_mismatch", "the plan's tickers do not match the receipted plan")
     if (out / "receipts" / "inner_decisions.json").exists():  # the inner window's tickers feed the pooled T10 bootstrap: bind them too
@@ -536,14 +566,14 @@ def assemble(out_dir, plan, *, admitted, expected=None, spec_hash=None, snapshot
             bound_inputs = inner.get("inputs")
             inner_unchained = bound_inputs is None or inner_inputs.get("content_hash") != bound_inputs
             with _admit("report_tickers_invalid", "the plan frame cannot be bound"):
-                inner_binding = size_pnl_driver.inner_plan_binding(plan)
-            inner_bad = inner_inputs.get("plan") != inner_binding
+                inner_binding = size_pnl_driver.inner_plan_binding(plan, win)
+            inner_bad = inner_inputs.get("plan") != inner_binding or inner_inputs.get("windows", experiment_windows.REGISTERED.block()) != win.block()
         if inner_unchained:
             raise _refuse("report_receipt_chain_mismatch", "inputs_inner.json is not the receipt inner.json binds")
         if inner_bad:
-            raise _refuse("report_inputs_mismatch", "the plan's inner-window rows do not match inputs_inner.json")
+            raise _refuse("report_inputs_mismatch", "the plan's inner-window rows or windows do not match inputs_inner.json")
     with _admit("report_receipt_malformed", "a receipt or decisions row lacks a required field"):
-        sections, inner_rows = _sections(out, outer, inputs, inner, tickers, stored_gate, accepted_gap, ladder, board_ledger)
+        sections, inner_rows = _sections(out, outer, inputs, inner, tickers, stored_gate, accepted_gap, ladder, board_ledger, win=win)
     text = report.build_report(sections)
     path = out / "REPORT.md"
     handle = tempfile.NamedTemporaryFile("w", dir=out, delete=False, suffix=".tmp", encoding="utf-8")
@@ -557,5 +587,6 @@ def assemble(out_dir, plan, *, admitted, expected=None, spec_hash=None, snapshot
         receipts._fsync_dir(out)
     finally:
         tmp.unlink(missing_ok=True)
+    _log("section titles " + " | ".join(text.split("\n", 1)[0].removeprefix("### ") for text in sections))
     _log(f"end elapsed={time.monotonic() - started:.1f}s rss={_rss_mb():.0f}MB sections={len(sections)} inner_rows={inner_rows}")
     return {"report": str(path), "sections": len(sections), "rows": outer["rows"]}

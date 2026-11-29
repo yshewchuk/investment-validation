@@ -5,6 +5,7 @@ import math
 import sys
 
 from engine.v2.ops.errors import fail
+from experiments.size_pnl_inputs import PRE_SELECTION
 
 _HGB_PREFIX = "magnitude_ridge_hgb_recipe"
 _SUBSET = "HMOSXLP"
@@ -140,17 +141,26 @@ def _b3_body(plan, selection, report):
             "m3_pinball_p50_from_mae": pinball, "m3_band_status": band_status, "m3_band": band}
 
 
-def bind_b3(plan, selection, report=None):
+def bind_b3(plan, selection, report=None, *, binding_mode=None):
     """Bind B3 to the v14 MAE winner (or its fallback) and report M3's inner band; stderr log only.
 
-    Which years of B3 predictions exist is decided in Q4b.
+    Which years of B3 predictions exist is decided in Q4b. A pre-selection binding reads no selection and is
+    ``selection_absent`` (B3 not testable), so it refuses any selection or report.
     """
     try:
-        result = _b3_body(plan, selection, report)
+        if binding_mode == PRE_SELECTION:
+            if selection is not None or report is not None:
+                raise _refuse("selection_binding_mismatch", "a pre-selection binding takes no selection or report")
+            result = {"plan_id": plan["plan_id"], "m3_candidate_id": None, "b3_candidate_id": None,
+                      "rule": "selection_absent", "kind": None, "m3_pinball_p50_from_mae": None,
+                      "m3_band_status": "selection_absent", "m3_band": []}
+        else:
+            result = _b3_body(plan, selection, report)
     except _MALFORMED as exc:
         raise _refuse("m3_unbound", f"malformed v14 document ({type(exc).__name__})") from None
     band = ",".join(f"{e['inner_year']}:{e['pinball_mean']}/{e['coverage_p10_p90']}" for e in result["m3_band"])
-    print(f"[quantile_bind] m3={result['m3_candidate_id']} b3={result['b3_candidate_id']} "
+    print(f"[quantile_bind] mode={binding_mode or 'selected'} m3={result['m3_candidate_id']} "
+          f"b3={result['b3_candidate_id']} "
           f"rule={result['rule']} p50_pinball={result['m3_pinball_p50_from_mae']} "
           f"band_status={result['m3_band_status']} band={band or '-'}", file=sys.stderr)
     return result

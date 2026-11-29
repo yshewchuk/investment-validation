@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EXP-191 runner, slices S1a, S1b and S2, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner, outer and report stages; the inner and outer stages run one arm (M0, M3, E-log or N-log)."""
+"""EXP-191 runner, slices S1a, S1b, S2 and S2b, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner, outer and report stages; the inner and outer stages run one arm (M0, M3, E-log, N-log or Q_raw). S2b: prepare reads Q_raw's pinned fit files from the --sources-config key exp190_fits_dir."""
 import argparse
 import contextlib
 import json
@@ -29,7 +29,7 @@ def main(argv=None) -> int:
     parser.add_argument("--sources", required=True, help="MODULE:FUNC, called with the parsed args, returns a Sources")
     parser.add_argument("--sources-config", default=None, help="JSON config read by the --sources factory")
     parser.add_argument("--no-ledger", action="store_true", required=True, help="required: every run uses --no-ledger")
-    parser.add_argument("--model", default=None, help="inner and outer: the arm, one of M0, M3, E-log, N-log")
+    parser.add_argument("--model", default=None, help="inner and outer: the arm, one of M0, M3, E-log, N-log, Q_raw")
     parser.add_argument("--f-pins", default=None, help="inner and outer: the pinned F inputs JSON, with --f-quotes")
     parser.add_argument("--f-quotes", default=None, help="inner and outer: MODULE:FUNC returning (quote reader, snapshot id)")
     parser.add_argument("--fill-variant", default=None, help="inner and outer: the model A variant (needs --f-pins)")
@@ -50,23 +50,22 @@ def main(argv=None) -> int:
             args.expected_identities = expected = None if args.stage == "report" else shared["_read_json"](args.expected)
             if args.stage != "report" and not (isinstance(expected, dict) and {"plan_id", "registration_id", "seal_id", "panel_id"} <= set(expected)):
                 raise fail("INVALID_EXPERIMENT_SPEC", "--expected must be a JSON object with plan_id, registration_id, seal_id, panel_id", details={"reason": "input_unreadable"})
-            from experiments import size_mw_prepare, size_pnl_driver  # after the gates
-            sources = None if args.stage == "report" else size_pnl_driver.check_sources(shared["_factory"](args.sources, args, "--sources", "sources_invalid"))
-            if sources is not None and sources.expected != expected:
-                raise fail("EXPERIMENT_IDENTITY_CONFLICT", "--expected differs from the sources' expected identities", details={"reason": "expected_mismatch"})
-            if args.stage == "report":
-                from experiments import size_mw_report  # after the guard and the flag check; reads nothing of --expected or --sources
-                summary = size_mw_report.run(args.out_dir, prereg=lambda: receipt)
-            elif args.stage == "prepare":
-                summary = size_mw_prepare.run(sources, args.out_dir, prereg=lambda: receipt)
-            else:
+            from experiments import size_mw_prepare, size_mw_qraw, size_pnl_driver  # after the gates
+            with contextlib.nullcontext() if args.stage == "report" else size_mw_qraw.split_sources_config(args) as fits_dir:  # both factories see the config without exp190_fits_dir
+                sources = None if args.stage == "report" else size_pnl_driver.check_sources(shared["_factory"](args.sources, args, "--sources", "sources_invalid"))
+                if sources is not None and sources.expected != expected:
+                    raise fail("EXPERIMENT_IDENTITY_CONFLICT", "--expected differs from the sources' expected identities", details={"reason": "expected_mismatch"})
                 if (args.f_pins is None) != (args.f_quotes is None) or (args.fill_variant is not None and args.f_pins is None): raise fail("INVALID_EXPERIMENT_SPEC", "--f-pins and --f-quotes come together, and --fill-variant needs --f-pins", details={"reason": "f_inputs_incomplete"})
                 f_inputs = None
                 if args.f_pins is not None:
                     pair = shared["_factory"](args.f_quotes, args, "--f-quotes", "f_quotes_invalid")
                     if not (isinstance(pair, (tuple, list)) and len(pair) == 2 and callable(pair[0])): raise fail("INVALID_EXPERIMENT_SPEC", "--f-quotes must return (quote reader, snapshot id)", details={"reason": "f_quotes_invalid"})
                     f_inputs = size_width_f_select.FInputs(shared["_read_json"](args.f_pins), *pair, "primary" if args.fill_variant is None else args.fill_variant)
-                summary = (size_mw_outer if args.stage == "outer" else size_mw_inner).run(sources, args.out_dir, model=args.model, f_inputs=f_inputs, prereg=lambda: receipt)
+                if args.stage == "report":
+                    from experiments import size_mw_report  # after the guard and the flag check; reads nothing of --expected or --sources
+                    summary = size_mw_report.run(args.out_dir, prereg=lambda: receipt)
+                elif args.stage == "prepare": summary = size_mw_prepare.run(sources, args.out_dir, prereg=lambda: receipt, fits_dir=fits_dir)
+                else: summary = (size_mw_outer if args.stage == "outer" else size_mw_inner).run(sources, args.out_dir, model=args.model, f_inputs=f_inputs, prereg=lambda: receipt)
     except (OpsError, Refusal, DataError, fair_value_inputs.FairValueRefusal, fair_value_legs.FairValueRefusal) as exc:
         details = exc.problem.details if isinstance(exc, (OpsError, DataError)) else exc.details
         print(json.dumps({"refused": exc.code, "message": re.sub(r"(?<![\w.])/[^\s:'\"]+", "<path>", str(exc)), "reason": details.get("reason")}))
