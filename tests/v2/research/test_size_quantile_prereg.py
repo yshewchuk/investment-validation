@@ -63,6 +63,8 @@ def _run_log_path(case):
 
 
 def _check(case, spec_path, ledger_path, experiments_dir=None):
+    """The guard with the run log under ``case``; the experiments dir defaults to the one holding the spec."""
+    experiments_dir = Path(spec_path).parents[1] if experiments_dir is None else experiments_dir
     return size_quantile_prereg.require_preregistration(
         spec_path=spec_path, ledger_path=ledger_path, run_log_path=_run_log_path(case),
         experiments_dir=experiments_dir)
@@ -71,8 +73,20 @@ def _check(case, spec_path, ledger_path, experiments_dir=None):
 def _own_experiments(case):
     """A tmp experiments dir holding exactly one EXP-190_* directory."""
     exps = case / "exps"
-    (exps / "EXP-190_x").mkdir(parents=True)
+    (exps / "EXP-190_x").mkdir(parents=True, exist_ok=True)
     return exps
+
+
+def _own_dir(case):
+    """The registered location of the EXP-190 spec under a tmp case: exps/EXP-190_x/spec.yaml."""
+    return _own_experiments(case) / "EXP-190_x"
+
+
+def _real_ledger(path):
+    """A ledger with the four PLANNED rows the real spec needs: the original, A1, A1b, and the spec itself."""
+    spec = yaml.safe_load(read_bounded_state(REAL_SPEC, 1 << 20).decode("utf-8"))
+    digests = [lib.spec_hash({**spec, "amendments": spec["amendments"][:n]}) for n in range(len(spec["amendments"]) + 1)]
+    return _write_ledger(path, [_planned_row(digest) for digest in digests])
 
 
 def refusal(callable_):
@@ -90,13 +104,13 @@ def refusal(callable_):
 
 
 def test_missing_ledger_file_is_planned_row_missing(tmp_path):
-    spec = _write_spec(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
     ledger = tmp_path / "LEDGER.csv"
     assert refusal(lambda: _check(tmp_path, spec, ledger)) == "planned_row_missing"
 
 
 def test_planned_row_of_the_right_hash_gives_a_checked_receipt(tmp_path):
-    spec = _write_spec(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
     digest = _digest(spec)
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(digest)])
     receipt = _check(tmp_path, spec, ledger)
@@ -105,27 +119,27 @@ def test_planned_row_of_the_right_hash_gives_a_checked_receipt(tmp_path):
 
 
 def test_wrong_hash_is_spec_hash_mismatch(tmp_path):
-    spec = _write_spec(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row("0" * 64)])
     assert refusal(lambda: _check(tmp_path, spec, ledger)) == "spec_hash_mismatch"
 
 
 def test_two_planned_rows_are_ambiguous(tmp_path):
-    spec = _write_spec(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
     digest = _digest(spec)
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(digest), _planned_row(digest)])
     assert refusal(lambda: _check(tmp_path, spec, ledger)) == "planned_row_ambiguous"
 
 
 def test_planned_row_for_another_id_only_is_planned_row_missing(tmp_path):
-    spec = _write_spec(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
     digest = _digest(spec)
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(digest, id="EXP-189")])
     assert refusal(lambda: _check(tmp_path, spec, ledger)) == "planned_row_missing"
 
 
 def test_declared_amendment_needs_two_planned_rows(tmp_path):
-    spec = _write_spec(tmp_path, amendments=["a"])
+    spec = _write_spec(_own_dir(tmp_path), amendments=["a"])
     digest = _digest(spec)
     exps = _own_experiments(tmp_path)
     one = _write_ledger(tmp_path / "ONE.csv", [_planned_row(digest)])
@@ -135,13 +149,13 @@ def test_declared_amendment_needs_two_planned_rows(tmp_path):
 
 
 def test_spec_id_changed_to_exp_189_is_spec_id_mismatch(tmp_path):
-    spec = _write_spec(tmp_path, id="EXP-189")
+    spec = _write_spec(_own_dir(tmp_path), id="EXP-189")
     ledger = tmp_path / "LEDGER.csv"
     assert refusal(lambda: _check(tmp_path, spec, ledger)) == "spec_id_mismatch"
 
 
 def test_null_preregistered_at_is_preregistered_at_missing(tmp_path):
-    spec = _write_spec(tmp_path, preregistered_at=None)
+    spec = _write_spec(_own_dir(tmp_path), preregistered_at=None)
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
     assert refusal(lambda: _check(tmp_path, spec, ledger, _own_experiments(tmp_path))) == "preregistered_at_missing"
 
@@ -153,7 +167,7 @@ def test_unparseable_spec_is_spec_unreadable(tmp_path):
 
 
 def test_guard_never_writes_the_ledger_or_registers(tmp_path):
-    spec = _write_spec(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
     ledger = tmp_path / "LEDGER.csv"
     assert refusal(lambda: _check(tmp_path, spec, ledger)) == "planned_row_missing"
     assert not ledger.exists()
@@ -161,7 +175,7 @@ def test_guard_never_writes_the_ledger_or_registers(tmp_path):
 
 
 def test_successful_check_leaves_the_ledger_bytes_unchanged(tmp_path):
-    spec = _write_spec(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
     before = ledger.read_bytes()
     receipt = _check(tmp_path, spec, ledger, _own_experiments(tmp_path))
@@ -175,7 +189,7 @@ def test_successful_check_leaves_the_ledger_bytes_unchanged(tmp_path):
 
 
 def test_pending_stage_b_refuses_even_with_a_matching_planned_row(tmp_path):
-    spec = _write_spec(tmp_path, settled=False)
+    spec = _write_spec(_own_dir(tmp_path), settled=False)
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
     before = ledger.read_bytes()
     assert refusal(lambda: _check(tmp_path, spec, ledger, _own_experiments(tmp_path))) == "stage_b_pending"
@@ -183,13 +197,13 @@ def test_pending_stage_b_refuses_even_with_a_matching_planned_row(tmp_path):
 
 
 def test_missing_stage_b_refuses_even_with_a_matching_planned_row(tmp_path):
-    spec = _write_spec(tmp_path, drop_stage_b=True)
+    spec = _write_spec(_own_dir(tmp_path), drop_stage_b=True)
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
     assert refusal(lambda: _check(tmp_path, spec, ledger, _own_experiments(tmp_path))) == "stage_b_pending"
 
 
 def test_non_dict_stage_b_refuses_even_with_a_matching_planned_row(tmp_path):
-    spec = _write_spec(tmp_path, stage_b="settled")
+    spec = _write_spec(_own_dir(tmp_path), stage_b="settled")
     ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
     assert refusal(lambda: _check(tmp_path, spec, ledger, _own_experiments(tmp_path))) == "stage_b_pending"
 
@@ -203,7 +217,7 @@ def test_real_spec_with_a_planned_row_passes_stage_b_and_the_stamp_check(tmp_pat
     ledger = _write_ledger(tmp_path / "LEDGER.csv",
                            [_planned_row(original), _planned_row(with_a1), _planned_row(with_a1b),
                             _planned_row(_digest(REAL_SPEC))])
-    receipt = _check(tmp_path, REAL_SPEC, ledger, _own_experiments(tmp_path))
+    receipt = _check(tmp_path, REAL_SPEC, ledger)
     assert receipt["spec_hash_checked"] is True
     assert receipt["spec_hash"] == _digest(REAL_SPEC)
     assert receipt["preregistered_at"] == "2026-11-27 22:03:00+00:00"
@@ -217,7 +231,7 @@ def test_real_spec_without_the_a1c_row_refuses_planned_row_ambiguous(tmp_path):
     with_a1b = lib.spec_hash({**spec, "amendments": spec["amendments"][:2]})
     ledger = _write_ledger(tmp_path / "LEDGER.csv",
                            [_planned_row(original), _planned_row(with_a1), _planned_row(with_a1b)])
-    assert refusal(lambda: _check(tmp_path, REAL_SPEC, ledger, _own_experiments(tmp_path))) == "planned_row_ambiguous"
+    assert refusal(lambda: _check(tmp_path, REAL_SPEC, ledger)) == "planned_row_ambiguous"
 
 
 @pytest.mark.parametrize("ledger_text", [None, ",".join(lib.LEDGER_COLUMNS) + "\n"])  # missing file, or header only
@@ -225,7 +239,7 @@ def test_real_spec_with_an_empty_ledger_refuses_planned_row_missing(tmp_path, le
     ledger = tmp_path / "LEDGER.csv"
     if ledger_text is not None:
         ledger.write_text(ledger_text, encoding="utf-8")
-    assert refusal(lambda: _check(tmp_path, REAL_SPEC, ledger, _own_experiments(tmp_path))) == "planned_row_missing"
+    assert refusal(lambda: _check(tmp_path, REAL_SPEC, ledger)) == "planned_row_missing"
 
 
 # --------------------------------------------------------------------------
@@ -456,3 +470,175 @@ def test_real_spec_records_the_2026_11_27_decisions():
     assert "open_decisions.stage_b_arms" not in raw
     assert "open_decisions.buildability_fallback" not in raw
     assert "open_decisions.tau_window_aggregation" not in raw
+
+
+# --------------------------------------------------------------------------
+# a widened new-id spec (EXP-192) under its own <id>_ directory
+# --------------------------------------------------------------------------
+
+
+def _widened(base, dirname="EXP-192_x", spec_id="EXP-192"):
+    """A settled copy of the EXP-190 spec with its id changed, at base/<dirname>/spec.yaml."""
+    case = base / dirname
+    case.mkdir(parents=True)
+    return _write_spec(case, id=spec_id)
+
+
+def test_a_new_id_spec_in_its_own_directory_passes_with_its_own_planned_row(tmp_path):
+    exps = tmp_path / "exps"
+    spec = _widened(exps)
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
+    receipt = _check(tmp_path, spec, ledger, exps)
+    assert receipt["spec_hash_checked"] is True
+    assert receipt["spec_hash"] == _digest(spec)
+
+
+def test_a_new_id_spec_with_only_an_exp_190_planned_row_is_planned_row_missing(tmp_path):
+    exps = tmp_path / "exps"
+    spec = _widened(exps)
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
+    assert refusal(lambda: _check(tmp_path, spec, ledger, exps)) == "planned_row_missing"
+
+
+def test_an_exp_190_spec_ignores_an_exp_192_planned_row(tmp_path):
+    spec = _write_spec(_own_dir(tmp_path))
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
+    assert refusal(lambda: _check(tmp_path, spec, ledger, _own_experiments(tmp_path))) == "planned_row_missing"
+
+
+def test_the_same_spec_outside_an_id_directory_is_spec_id_mismatch(tmp_path):
+    spec = _widened(tmp_path / "exps")
+    other = tmp_path / "other"
+    other.mkdir()
+    copied = other / "spec.yaml"
+    copied.write_text(spec.read_text(encoding="utf-8"), encoding="utf-8")
+    assert refusal(lambda: _check(tmp_path, copied, tmp_path / "LEDGER.csv")) == "spec_id_mismatch"
+
+
+def test_a_second_directory_for_the_new_id_is_experiment_id_conflict(tmp_path):
+    exps = tmp_path / "exps"
+    spec = _widened(exps)
+    (exps / "EXP-192_y").mkdir()
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
+    assert refusal(lambda: _check(tmp_path, spec, ledger, exps)) == "experiment_id_conflict"
+
+
+def test_a_sibling_spec_claiming_the_new_id_is_experiment_id_conflict(tmp_path):
+    exps = tmp_path / "exps"
+    spec = _widened(exps)
+    sibling = exps / "EXP-191_z"
+    sibling.mkdir()
+    (sibling / "spec.yaml").write_text(yaml.safe_dump({"id": "EXP-192"}))
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
+    assert refusal(lambda: _check(tmp_path, spec, ledger, exps)) == "experiment_id_conflict"
+
+
+def test_main_check_forwards_the_spec_path(monkeypatch, tmp_path):
+    recorded = []
+    monkeypatch.setattr(size_quantile_prereg, "require_preregistration",
+                        lambda **kwargs: recorded.append(kwargs) or {"spec_hash_checked": True})
+    spec = tmp_path / "EXP-192_x" / "spec.yaml"
+    assert size_quantile_prereg.main(["--check", "--spec-path", str(spec)]) == 0
+    assert recorded == [{"spec_path": spec}]
+
+
+def test_main_check_without_the_option_uses_the_registered_spec(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(size_quantile_prereg, "require_preregistration",
+                        lambda **kwargs: recorded.append(kwargs) or {"spec_hash_checked": True})
+    assert size_quantile_prereg.main(["--check"]) == 0
+    assert recorded == [{"spec_path": REAL_SPEC}]
+
+
+# --------------------------------------------------------------------------
+# near-miss ids and an unparseable sibling
+# --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("spec_id", ["EXP-19", "EXP-1920", "exp-192", "EXP-192 ", "EXP-19A", 192],
+                         ids=["two_digits", "four_digits", "lowercase", "trailing_space", "letter_suffix", "int"])
+def test_near_miss_spec_ids_in_their_own_directory_refuse_spec_id_mismatch(tmp_path, spec_id):
+    case = tmp_path / f"{spec_id}_x"
+    case.mkdir()
+    spec = _write_spec(case, id=spec_id)
+    assert refusal(lambda: load_spec(spec)) == "spec_id_mismatch"
+
+
+def test_unparseable_sibling_that_mentions_the_new_id_refuses(tmp_path):
+    exps = tmp_path / "exps"
+    (exps / "EXP-192_x").mkdir(parents=True)
+    sibling = exps / "EXP-191_z"
+    sibling.mkdir()
+    (sibling / "spec.yaml").write_text("id: EXP-192\n: [unclosed")
+    assert refusal(lambda: check_id_free(exps, "EXP-192")) == "experiment_id_conflict"
+
+
+def test_unparseable_sibling_that_mentions_only_exp_190_does_not_refuse_the_new_id(tmp_path):
+    exps = tmp_path / "exps"
+    own = exps / "EXP-192_x"
+    own.mkdir(parents=True)
+    sibling = exps / "EXP-191_z"
+    sibling.mkdir()
+    (sibling / "spec.yaml").write_text("id: EXP-190\n: [unclosed")
+    assert check_id_free(exps, "EXP-192") == own
+
+
+# --------------------------------------------------------------------------
+# the guarded spec must be the registered file, not a copy (spec_location_mismatch)
+# --------------------------------------------------------------------------
+
+
+def test_a_byte_identical_copy_outside_the_experiments_dir_is_spec_location_mismatch(tmp_path):
+    # the copy's PLANNED hash matches the ledger's last row; only its location is wrong
+    exps = _own_experiments(tmp_path)
+    copied = tmp_path / "copy" / "spec.yaml"
+    copied.parent.mkdir()
+    copied.write_bytes(REAL_SPEC.read_bytes())
+    ledger = _real_ledger(tmp_path / "LEDGER.csv")
+    assert refusal(lambda: _check(tmp_path, copied, ledger, exps)) == "spec_location_mismatch"
+
+
+def test_a_copy_in_a_second_exp_190_directory_under_another_parent_is_spec_location_mismatch(tmp_path):
+    exps = _own_experiments(tmp_path)
+    copied = tmp_path / "other" / "EXP-190_x" / "spec.yaml"
+    copied.parent.mkdir(parents=True)
+    copied.write_bytes(REAL_SPEC.read_bytes())
+    ledger = _real_ledger(tmp_path / "LEDGER.csv")
+    assert refusal(lambda: _check(tmp_path, copied, ledger, exps)) == "spec_location_mismatch"
+
+
+def test_registered_location_passes_then_an_earlier_run_log_refuses_preregistered_after_run(tmp_path):
+    exps = _own_experiments(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
+    receipt = size_quantile_prereg.require_preregistration(spec_path=spec, ledger_path=ledger, experiments_dir=exps)
+    assert receipt["spec_hash_checked"] is True and receipt["first_run_ts"] is None
+    run_log = spec.parent / "results" / "run_log.jsonl"
+    run_log.parent.mkdir()
+    run_log.write_text('{"ts": "2026-11-25T11:00:00+00:00"}\n', encoding="utf-8")  # one hour before STAMP
+    assert refusal(lambda: size_quantile_prereg.require_preregistration(
+        spec_path=spec, ledger_path=ledger, experiments_dir=exps)) == "preregistered_after_run"
+
+
+def test_a_copy_of_the_new_id_outside_its_directory_is_spec_location_mismatch(tmp_path):
+    exps = tmp_path / "exps"
+    spec = _widened(exps)
+    copied = tmp_path / "copy" / "EXP-192_y" / "spec.yaml"
+    copied.parent.mkdir(parents=True)
+    copied.write_bytes(spec.read_bytes())
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec), id="EXP-192")])
+    assert refusal(lambda: _check(tmp_path, copied, ledger, exps)) == "spec_location_mismatch"
+
+
+def test_a_symlink_to_the_registered_spec_takes_the_default_run_log_from_its_registered_directory(tmp_path):
+    exps = _own_experiments(tmp_path)
+    spec = _write_spec(_own_dir(tmp_path))
+    ledger = _write_ledger(tmp_path / "LEDGER.csv", [_planned_row(_digest(spec))])
+    run_log = spec.parent / "results" / "run_log.jsonl"
+    run_log.parent.mkdir()
+    run_log.write_text('{"ts": "2026-11-25T11:00:00+00:00"}\n', encoding="utf-8")  # one hour before STAMP
+    link = tmp_path / "link" / "spec.yaml"
+    link.parent.mkdir()
+    link.symlink_to(spec)
+    assert refusal(lambda: size_quantile_prereg.require_preregistration(
+        spec_path=link, ledger_path=ledger, experiments_dir=exps)) == "preregistered_after_run"

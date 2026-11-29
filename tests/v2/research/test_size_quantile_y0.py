@@ -10,6 +10,7 @@ from engine.v2.data.errors import fail as data_fail
 from engine.v2.data.repository import Repository
 from engine.v2.ops.errors import OpsError
 from engine.v2.research._pricing import TradingCalendar
+from experiments import size_quantile_y0 as y0_mod
 from experiments.size_quantile_y0 import capped_chain_keys, y0_report
 from tests.test_v2_research_chain_read_cap import _commit_chains, _rows
 
@@ -89,7 +90,13 @@ class _FakeRepo:
 REPO = _FakeRepo()
 
 
-def _sealed(rows=ROWS, admitted=None):
+def _default_folds(rows):
+    return [{"outer": {"year": "2025", "training_candidate_event_ids": [r[0] for r in rows if r[2] < "2025-01-01"]},
+             "inner": [{"year": y, "training_candidate_event_ids": [r[0] for r in rows if r[2] < f"{y}-01-01"]}
+                       for y in ("2023", "2024")]}]
+
+
+def _sealed(rows=ROWS, admitted=None, folds=None):
     return {
         "binding": "bind-y0", "repository": REPO, "snapshot": "snap",
         "events": [{"event_id": r[0], "ticker": r[1], "event_date": r[2], "session": r[3]}
@@ -100,10 +107,7 @@ def _sealed(rows=ROWS, admitted=None):
         "fold_events": [{"event_id": r[0], "ticker": r[1], "event_date": r[2],
                          "forecasts": [{"source_session_ceiling": r[2]}]} for r in rows],
         "evaluation_labels_before": "2030-01-01",
-        "plan": {"folds": [{"outer": {"year": "2025", "training_candidate_event_ids": [
-                                r[0] for r in rows if r[2] < "2025-01-01"]},
-                            "inner": [{"year": y, "training_candidate_event_ids": [
-                                r[0] for r in rows if r[2] < f"{y}-01-01"]} for y in ("2023", "2024")]}]},
+        "plan": {"folds": _default_folds(rows) if folds is None else folds},
     }
 
 
@@ -147,13 +151,14 @@ def test_happy_path_returns_the_hand_written_report_and_calls_each_source_once(c
     rec = Recorder()
     out = _run(rec, max_object_bytes=1234, chain_max_object_bytes=5678)
     assert out == {"y0": "2021", "sealed_binding": "bind-y0", "chain_share_min": 0.5, "training_years_min": 2,
-                   "years": HAPPY}
+                   "years": HAPPY, "sealed_years": ["2023", "2024", "2025"]}
     assert rec.calendar_calls == [(REPO, "snap", 1234)]
     assert rec.chain_caps == [5678] * len(MONTHS)
     assert rec.label_calls == [(sorted(r[0] for r in ROWS if _year(r) <= "2024"), "2025-01-01")]
     assert [{(k[1].year, k[1].month) for k in call} for call in rec.chain_calls] == [{m} for m in MONTHS]
     err = capsys.readouterr().err
-    for line in ("  [quantile y0] year=2019 events=4 no_window=1 with_chains=2 chain_share=0.500 "
+    for line in ("  [quantile y0] sealed_years=2023..2025",
+                 "  [quantile y0] year=2019 events=4 no_window=1 with_chains=2 chain_share=0.500 "
                  "fold=population_collapsed training_years=na passes=no",
                  "  [quantile y0] year=2021 events=4 no_window=0 with_chains=3 chain_share=0.750 "
                  "fold=ok training_years=2 passes=yes",
@@ -307,6 +312,44 @@ def test_events_after_2025_are_ignored():
     out = _run(rec, sealed=_sealed(rows))
     assert out["years"] == HAPPY and out["y0"] == "2021"
     assert all(k[1].year <= 2025 for call in rec.chain_calls for k in call)
+
+
+# A shifted plan (outer 2021, inner 2020): the report ends at 2021, so the 2022-2025 events are not counted.
+SHIFTED = [{"outer": {"year": "2021", "training_candidate_event_ids": [
+                "e19a", "e19b", "e19c", "e19d", "e20a", "e20b", "e20c", "e20d"]},
+            "inner": [{"year": "2020", "training_candidate_event_ids": ["e19a", "e19b", "e19c", "e19d"]}]}]
+
+
+def test_a_shifted_plan_ends_the_report_at_its_last_sealed_year_and_ignores_later_events(capsys, monkeypatch):
+    real = y0_mod.Progress
+    monkeypatch.setattr(y0_mod, "Progress", lambda name, total: real(name, total, min_interval=0))
+    rec = Recorder()
+    out = _run(rec, sealed=_sealed(folds=SHIFTED))
+    assert [r["year"] for r in out["years"]] == ["2019", "2020", "2021"]
+    assert out["years"] == HAPPY[:3]
+    assert out["y0"] == "2021" and out["sealed_years"] == ["2020", "2021"]
+    assert all(k[1].year <= 2021 for call in rec.chain_calls for k in call)
+    err = capsys.readouterr().err
+    assert "  [quantile y0] sealed_years=2020..2021" in err
+    for tick in ("1/3", "2/3", "3/3"):
+        assert f"  [quantile y0 folds] {tick}," in err
+
+
+def test_a_shifted_plan_names_its_last_year_in_the_y0_none_message():
+    with pytest.raises(OpsError) as exc:
+        _run(Recorder(), sealed=_sealed(folds=SHIFTED), spec=_spec(share=1.0))
+    assert exc.value.problem.message == ("y0_none: no Y0: the latest reported year (2021) does not pass, "
+                                         "or no year is reported")
+
+
+def test_a_bad_sealed_years_plan_refuses_before_the_calendar_chain_or_label_callables():
+    gap = [{"outer": {"year": "2021", "training_candidate_event_ids": ["e19a"]},
+            "inner": [{"year": "2019", "training_candidate_event_ids": ["e19a"]}]}]
+    rec = Recorder()
+    with pytest.raises(OpsError) as exc:
+        _run(rec, sealed=_sealed(folds=gap))
+    assert _refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "fold_parity_mismatch")
+    assert rec.calendar_calls == [] and rec.chain_calls == [] and rec.label_calls == []
 
 
 class _IntSub(int):
