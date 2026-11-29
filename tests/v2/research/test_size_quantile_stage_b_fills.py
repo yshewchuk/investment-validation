@@ -50,7 +50,7 @@ def _sha(path):
 
 
 def _spec_edit(pins, *, constants_id=aa.DOC["constants_id"], variant="primary", model_id="A", manifest=None,
-               amend_fill=True, reingest=True):
+               amend_fill=True, reingest=True, a1c=False):
     def edit(spec):
         spec["stage_b"]["fill_model"] = {
             "carry_dividend_mode": "f7_orats_borrow_discrete_dividend", "vol_scale": 0.01, "rate_scale": 0.01,
@@ -63,18 +63,22 @@ def _spec_edit(pins, *, constants_id=aa.DOC["constants_id"], variant="primary", 
         if amend_fill:
             spec["amendments"][0]["f6_fill"] = {"model": {"id": model_id, "constants_id": constants_id,
                                                           "fvf_id": fvr.fvf_id(), "variant": variant}}
+        if a1c:
+            assert amend_fill, "an A1c answer seals the A1b model A fill pin, so it needs one"
+            spec["amendments"].append(k1._a1c(constants_id))
     return edit
 
 
-def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", **spec_kw):
+def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", real_gate=False, **spec_kw):
     """Pinned tables under tmp_path/root, the constants file, a synthetic A1b f6_fill spec, load_sources stubbed.
-    w.plan is what the stubbed load_sources returns, so a test can change it between driver runs."""
+    w.plan is what the stubbed load_sources returns, so a test can change it between driver runs. real_gate adds a
+    sealed A1c entry and leaves require_f6_complete unstubbed; otherwise the gate is stubbed open."""
     frames = tfr._frames() if frames is None else frames
     root = tfr._tables(tmp_path, frames)
     pins = qt._pins(root)
     monkeypatch.setattr(paths, "ROOT", tmp_path)
     constants = aa._constants(tmp_path, monkeypatch)
-    fx = k1._build(tmp_path, spec_edit=_spec_edit(pins, **spec_kw))
+    fx = k1._build(tmp_path, spec_edit=_spec_edit(pins, a1c=real_gate, **spec_kw))
     f_pins = tmp_path / "f_pins.json"
     f_pins.write_text(json.dumps(pins), encoding="utf-8")
     calls = []
@@ -89,7 +93,8 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", **spec_kw):
                                      close=lambda: w.closed.append(True))
 
     monkeypatch.setattr(fills, "load_sources", load_sources)
-    monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
+    if not real_gate:
+        monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *a, **k: w.order.append("rebuild_quantiles"))
     return w
 
@@ -207,6 +212,58 @@ def test_a_bad_pins_file_is_refused_before_load_sources_runs(tmp_path, monkeypat
 def test_a_bad_constants_id_outranks_a_bad_manifest(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch, constants_id="0" * 64, manifest="0" * 64)
     assert _reason(_refusal(lambda: _drive(w, tmp_path / "out", w.f_pins))) == "constants_id_mismatch"
+
+
+def test_the_real_f6_gate_opens_the_model_a_fill_stage(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, real_gate=True)
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "stage_b_stage_not_built"
+    assert (out / NAME).is_file()
+    body = json.loads((out / NAME).read_text(encoding="utf-8"))
+    fill = body["fill_model"]
+    assert fill["fill_model_id"] == "A" and fill["constants_id"] == aa.DOC["constants_id"]
+    assert body["constants_file_sha256"] == _sha(w.constants)
+    assert w.calls == []
+
+
+def _constants_absent(w):
+    w.constants.unlink()
+
+
+def _constants_content_changed(w):
+    doc = json.loads(w.constants.read_text(encoding="utf-8"))
+    doc["constants"]["SPREAD_SCALE"] = doc["constants"]["SPREAD_SCALE"] + 1.0  # unfitted: the rebuilt doc differs
+    w.constants.write_text(json.dumps(doc), encoding="utf-8")
+
+
+def _manifest_absent(w):
+    (w.root / "manifest.json").unlink()
+
+
+def _manifest_unsealed(w):
+    path = w.root / "manifest.json"
+    path.write_bytes(path.read_bytes() + b" ")
+
+
+@pytest.mark.parametrize("damage, spec_kw, no_pins, reason, opened", [
+    pytest.param(_constants_absent, {}, False, "constants_unreadable", 1, id="constants_file_absent"),
+    pytest.param(_constants_content_changed, {}, False, "constants_invalid", 1, id="constants_content_changed"),
+    pytest.param(None, {"constants_id": "0" * 64}, False, "constants_id_mismatch", 1,
+                 id="sealed_constants_id_differs_from_the_file"),
+    pytest.param(None, {}, True, "f_inputs_missing", 0, id="f_pins_not_passed"),
+    pytest.param(_manifest_absent, {}, False, "manifest_binding", 1, id="manifest_absent"),
+    pytest.param(_manifest_unsealed, {}, False, "manifest_binding", 1, id="manifest_unsealed"),
+])
+def test_the_real_gate_open_refuses_unsealed_model_a_inputs_and_publishes_nothing(
+        tmp_path, monkeypatch, damage, spec_kw, no_pins, reason, opened):
+    w = _world(tmp_path, monkeypatch, real_gate=True, **spec_kw)
+    if damage is not None:
+        damage(w)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(w, out, None if no_pins else w.f_pins))
+    assert err.code == "EXPERIMENT_IDENTITY_CONFLICT" and err.problem.details["reason"] == reason
+    assert (out / "stage_b_run_inputs.json").is_file() and not (out / NAME).exists()
+    assert w.calls == [] and len(w.opened) == opened and w.closed == ([True] if opened else [])
 
 
 @pytest.mark.parametrize("error, code, reason", [

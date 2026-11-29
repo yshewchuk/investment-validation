@@ -64,13 +64,16 @@ def _outer(plan, read, cid, kind, cids, admit):
 def _bind(plan, read, binding, admit):
     if binding["plan_id"] != plan["plan_id"]:
         raise _refuse("b3_plan_mismatch", "the B3 binding names another plan")
-    cid, kind = binding["b3_candidate_id"], binding["kind"]
-    ids = {c["candidate_id"] for c in plan["candidates"]} if kind == "candidate" else set()
-    cids = [cid] if cid in ids else blend_components(plan, cid) if kind == "blend" else None
-    if not cids:
-        raise _refuse("b3_series_unbound", f"unknown or empty B3 model {kind!r}")
-    results = [(str(y), *_inner(plan, read, cids, kind, y, admit)) for y in INNER_YEARS]
-    results.append((str(OUTER_YEAR), *_outer(plan, read, cid, kind, cids, admit)))
+    if binding.get("rule") == "selection_absent":  # pre-selection: nothing is read or admitted
+        cid, results = None, [(str(y), "selection_absent", None) for y in (*INNER_YEARS, OUTER_YEAR)]
+    else:
+        cid, kind = binding["b3_candidate_id"], binding["kind"]
+        ids = {c["candidate_id"] for c in plan["candidates"]} if kind == "candidate" else set()
+        cids = [cid] if cid in ids else blend_components(plan, cid) if kind == "blend" else None
+        if not cids:
+            raise _refuse("b3_series_unbound", f"unknown or empty B3 model {kind!r}")
+        results = [(str(y), *_inner(plan, read, cids, kind, y, admit)) for y in INNER_YEARS]
+        results.append((str(OUTER_YEAR), *_outer(plan, read, cid, kind, cids, admit)))
     parts = [_blend_series(e) if e.get("kind") == "blend" else _candidate_series(e)
              for _, status, e in results if status == "bound"]
     series = pd.concat(parts) if parts else pd.Series([], dtype=float, index=pd.Index([], name="event_id"))

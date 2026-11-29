@@ -9,13 +9,14 @@ import pandas as pd
 
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import fail
-from experiments import size_pnl_readers as readers
+from experiments import experiment_windows, size_pnl_readers as readers
 from experiments.size_pnl_receipts import SYNTHETIC_PREFIX
 
 _DENIED = "HOLDOUT_ACCESS_DENIED"
 OUT_OF_SCOPE = "SYNTHETIC_OUT_OF_SCOPE"
 _CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
 _FAMILIES = ("oracle", "median_noise", "mean_noise", "regression_direction", "shrinkage", "level_shift")
+_FIRST, _LAST = int(experiment_windows.REGISTERED.inner[0][:4]), int(experiment_windows.REGISTERED.inner[1][:4]) - 1  # the synthetic arm stays on the narrow registered inner window
 
 
 def _is_real(value):
@@ -41,7 +42,7 @@ def _valid(arm):
         return False
     years, families = arm.get("inner_years"), arm.get("families")
     if not (isinstance(years, list) and len(years) == 2 and all(_is_int(y) for y in years)
-            and 2023 <= years[0] <= years[1] <= 2024):
+            and _FIRST <= years[0] <= years[1] <= _LAST):
         return False
     if not (isinstance(families, list) and families and all(isinstance(f, str) and f in _FAMILIES for f in families)
             and len(set(families)) == len(families)):

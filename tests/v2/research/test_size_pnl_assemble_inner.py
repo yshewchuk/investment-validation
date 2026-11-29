@@ -5,6 +5,7 @@ import hashlib
 import pandas as pd
 import pytest
 
+from experiments import experiment_windows
 from experiments import size_pnl_assemble as assemble_mod
 from experiments import size_pnl_contrast as contrast
 from experiments import size_pnl_decisions as decisions
@@ -12,7 +13,7 @@ from experiments import size_pnl_driver
 from experiments import size_pnl_receipts as tuning
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research.test_size_pnl_assemble import (  # noqa: F401 (imported so the autouse check_plan no-op applies here)
-    EVENT_DATES, ROLES, TICKERS, _cells, _no_plan_admission, _rewrite, _rows, _section_lines, _with_endpoints, _with_mid, build,
+    CONFLICT, EVENT_DATES, ROLES, TICKERS, _cells, _no_plan_admission, _rewrite, _rows, _section_lines, _with_endpoints, _with_mid, build,
     plan_frame)
 
 NEW_EVENTS = {"E05": "2025-08-15", "E06": "2025-11-15", "E11": "2023-08-15", "E12": "2024-02-15",
@@ -55,7 +56,8 @@ def build_inner(tmp_path, inner_dates, *, outer_dates, body_override=None,
         def rows_fn(rows):
             rows = outer_rows_fn(rows) if outer_rows_fn else rows
             return _with_doubled_mid(rows) if mid else rows
-    out = build(tmp_path, dates=outer_dates, plan_tickers=TICKERS, rows_fn=rows_fn)
+    # The registered windows (no windows key): the inner window's 2023H2 period is covered by INNER_2024's 2023 event, 2024 by its 2024 events.
+    out = build(tmp_path, dates=outer_dates, plan_tickers=TICKERS, rows_fn=rows_fn, inputs_extra={"windows": None})
     rows = [{**row, "pnl_dollars": row["pnl_dollars"] * pnl_scale} for row in _rows(inner_dates)]
     if mid:
         rows = [{**row, "pnl_dollars_mid": 2 * row["pnl_dollars"]} for row in rows]
@@ -63,7 +65,7 @@ def build_inner(tmp_path, inner_dates, *, outer_dates, body_override=None,
         rows = inner_rows_fn(rows)
     inputs_inner_path = out / "receipts" / "inputs_inner.json"
     tuning.write_receipt(inputs_inner_path,
-                         {"stage": "inputs", "plan": size_pnl_driver.inner_plan_binding(plan_frame(TICKERS))})
+                         {"stage": "inputs", "plan": size_pnl_driver.inner_plan_binding(plan_frame(TICKERS), experiment_windows.REGISTERED)})
     inputs_hash = tuning.load_receipt(inputs_inner_path)["content_hash"]  # inner.json and the inner_decisions body bind this receipt
     _rewrite(out / "receipts" / "inner.json", lambda body: {**body, "inputs": inputs_hash, "scope": None})
     body = {"stage": "inner_decisions", "models": list(ROLES), "emit_from": "2023-07-01", "ladder": "x", "scope": None,
@@ -132,12 +134,15 @@ def test_harsh_t10_pools_the_inner_window_too(tmp_path, inner_events):
     assert harsh7[3:6] == ["ok", "4", "1"]
 
 
-def test_t10_still_refuses_when_a_full_year_is_missing(tmp_path, inner_events):
+def test_a_missing_full_year_refuses_report_period_missing(tmp_path, inner_events):
+    # INNER_2023 has 2023 events only: the 2024 period has no short-vol row, so the report refuses rather than printing not_testable verdicts.
     out = build_inner(tmp_path, INNER_2023, outer_dates=OUTER_2025)
-    assemble_mod.assemble(out, plan_frame(TICKERS), admitted=None)
-    text = (out / "REPORT.md").read_text(encoding="utf-8")
-    assert [row[2] for row in _t10_verdicts(text)] == ["not_testable"] * 3
-    assert "absent from the inner and outer decisions" in text
+    with pytest.raises(Refusal) as caught:
+        assemble_mod.assemble(out, plan_frame(TICKERS), admitted=None)
+    assert caught.value.code == CONFLICT
+    assert caught.value.details["reason"] == "report_period_missing"
+    assert "period(s) 2024;" in str(caught.value)
+    assert not (out / "REPORT.md").exists()
 
 
 def test_inner_tables_print_separately_without_a_t5_or_in_sample_marks(tmp_path, inner_events):
@@ -278,7 +283,7 @@ def test_without_inner_decisions_the_report_is_unchanged_in_shape(tmp_path):
     out = build(tmp_path)
     summary = assemble_mod.assemble(out, plan_frame(), admitted=None)
     text = (out / "REPORT.md").read_text(encoding="utf-8")
-    assert summary["sections"] == 19  # same fixture as the happy path: 15 HEAD sections + the three G_PROD sections (main) + the Amendment 6 production-audit section
+    assert summary["sections"] == 20  # same fixture as the happy path: the 19 registered sections + the widened-run section (the default windows)
     assert "### Inner window" not in text
 
 

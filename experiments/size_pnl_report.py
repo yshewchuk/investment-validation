@@ -20,7 +20,11 @@ import pandas as pd
 from experiments.size_pnl_contrast import classify, CLEAR_SHARE, DIRECTIONAL_SHARE
 
 ARMS = ("as_is",)
-POOLS = ("common_2023", "native_full_history")
+def pools(data_start):
+    """The two pool labels of T9: the common pool from data_start's year, and the native full-history pool."""
+    return (f"common_{data_start[:4]}", "native_full_history")
+
+
 STATUSES = ("taken", "not_taken", "undetermined")
 RUNG_ALWAYS = "exit_unquoted_worst_case"
 
@@ -237,10 +241,11 @@ def t8_rungs(shares, *, models=None):
                     note=f"Share per exit rung; {RUNG_ALWAYS} is always shown.")
 
 
-def t9_pool_sensitivity(rows):
+def t9_pool_sensitivity(rows, *, data_start):
+    common_label = pools(data_start)[0]
     table = {}
     for r in rows:
-        if r["pool"] not in POOLS:
+        if r["pool"] not in pools(data_start):
             raise ValueError(f"t9_pool_sensitivity: unknown pool {r['pool']!r}")
         if r["pool"] in table.get(r["model_id"], {}):
             raise ValueError(f"t9_pool_sensitivity: duplicate (model_id, pool) pair "
@@ -252,18 +257,18 @@ def t9_pool_sensitivity(rows):
         table.setdefault(r["model_id"], {})[r["pool"]] = v
     out = []
     for m in sorted(table):
-        common = table[m].get("common_2023")
+        common = table[m].get(common_label)
         native = table[m].get("native_full_history")
         diff = None if common is None or native is None else native - common
         out.append([m, common, native, diff])
     return _section("T9 Pool sensitivity",
-                    ["model_id", "common_2023", "native_full_history", "native_minus_common"], out,
+                    ["model_id", common_label, "native_full_history", "native_minus_common"], out,
                     note="Production-only labelled sensitivity: pnl per candidate event under each pool; "
                          "not a basis for choosing a SIZE winner.")
 
 
-def t10_verdicts(hypotheses):
-    rows = [[name, f"{sign:+d}", classify(pairs, sign)]
+def t10_verdicts(hypotheses, *, full_years):
+    rows = [[name, f"{sign:+d}", classify(pairs, sign, full_years=full_years)]
             for name, (sign, pairs) in hypotheses.items()]
     note = (f"The {CLEAR_SHARE:.0%} and {DIRECTIONAL_SHARE:.0%} quarter shares are the author's "
             "judgement calls, not derived. Categories use signs and interval exclusion only "
