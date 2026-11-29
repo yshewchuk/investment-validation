@@ -159,7 +159,7 @@ def _world(stored, *, extra_panel=(), edits=None, skip=(), post_nan=(), n_base=6
         over = {"or_implied": 0.0, "dist_ema": -3.0, "dist_high": -7.0} if i == 0 else {}
         panel.append(_panel(ticker, BASE, 4.0, mcap_log=float(i), **over))
         events.append(_earnings(ticker, BASE, "BMO"))
-        daily += [_daily(ticker, BASE - ONE_DAY, 100.0), _daily(ticker, BASE, 90.0)]
+        daily += [_daily(ticker, BASE - ONE_DAY, 100.0), _daily(ticker, BASE, np.nan if ticker in post_nan else 90.0)]
     for row in stored:
         day, ticker = row["event_date"], row["ticker"]
         if pd.isna(row["pred_abs_move"]) or not 2015 <= day.year <= 2025:
@@ -341,6 +341,36 @@ def test_crush_pair_without_post_label_is_not_no_features(tmp_path):
     assert doc["refit"]["pred_iv_crush_30"]["failed_years"] == []
 
 
+def test_training_era_nan_size_label_is_excluded_not_mismatch(tmp_path, models):
+    # A 2014 panel row with no stored forecast and NaN abs_move: features complete, so it is scorable but untrainable.
+    extra = [_panel("NAN14", BASE, np.nan)]
+    snap = _snapshot(tmp_path, _clean_rows(), extra_panel=extra)
+    assert tier4.main(_argv(tmp_path, snap)) == 3
+    first = _receipt(tmp_path)["refit"]["pred_abs_move"]["folds"][0]
+    assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
+                             "no_features": 0, "mismatches": 0}
+    assert all(not np.isnan(y).any() for _, y, _ in models["size"])
+    assert len(models["size"][0][1]) == 600
+
+
+def test_base_nan_crush_label_drops_from_crush_training_only(tmp_path, models):
+    # B005's post-print iv30 is NaN, so its crush label is NaN: 599 crush-trainable base rows, 600 size-trainable.
+    # Later crush folds shift (their hand means no longer match the stored values), so only the 2015 fold and the y arrays are asserted here.
+    snap = _snapshot(tmp_path, _clean_rows(), post_nan={"B005"})
+    tier4.main(_argv(tmp_path, snap))
+    doc = _receipt(tmp_path)
+    crush_first = doc["refit"]["pred_iv_crush_30"]["folds"][0]
+    assert _strip(crush_first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 599, "latest_train_date": "2014-06-02",
+                                   "no_features": 0, "mismatches": 0}
+    size_first = doc["refit"]["pred_abs_move"]["folds"][0]
+    assert _strip(size_first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
+                                  "no_features": 0, "mismatches": 0}
+    assert doc["refit"]["pred_abs_move"]["mismatches"] == 0
+    assert all(not np.isnan(y).any() for _, y, _ in models["crush"])
+    assert len(models["crush"][0][1]) == 599
+    assert all(not np.isnan(y).any() for _, y, _ in models["size"])
+
+
 def test_size_short_history_is_no_features_and_leaves_crush_alone(tmp_path):
     # size.prepare drops n_prior < 4, so the 2025 size row is not scorable. crush FEATURES include n_prior, but 3 is finite, so it stays scorable.
     snap = _snapshot(tmp_path, _clean_rows(), edits={"EVT2025": {"n_prior": 3}})
@@ -454,6 +484,17 @@ def test_champion_feature_drift_refused_at_inputs(tmp_path, stub_registry):
     assert doc["row_checks"] is None and doc["refit"] is None
 
 
+def test_champion_target_drift_refused_at_inputs(tmp_path, stub_registry):
+    registry = _stub_registry()
+    registry[0]["target"] = "other"
+    stub_registry.write_text(json.dumps({"models": registry}))
+    snap = _snapshot(tmp_path, _clean_rows())
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", "champion_mismatch")
+    assert doc["row_checks"] is None and doc["refit"] is None
+
+
 def test_missing_refit_table_refused_at_inputs(tmp_path):
     snap = _snapshot(tmp_path, _clean_rows(), drop=(DAILY,))
     assert tier4.main(_argv(tmp_path, snap)) == 1
@@ -493,6 +534,23 @@ def test_dropped_feature_panel_row_is_incomplete_read(tmp_path, monkeypatch):
     assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", "incomplete_read")
     assert doc["failure"]["detail"] == "feature_panel: read 610 of 611 manifest rows"
     assert doc["inputs"]["refit_rows"] == {}
+    assert doc["row_checks"] is None and doc["refit"] is None
+
+
+def test_dropped_earnings_row_is_incomplete_read(tmp_path, monkeypatch):
+    snap = _snapshot(tmp_path, _clean_rows())
+    real = refit.read_table
+
+    def drop_last_earnings(repo, snapshot, name, *args, **kwargs):
+        frame = real(repo, snapshot, name, *args, **kwargs)
+        return frame.iloc[:-1] if name == EARN else frame
+
+    monkeypatch.setattr(refit, "read_table", drop_last_earnings)
+    assert tier4.main(_argv(tmp_path, snap)) == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", "incomplete_read")
+    assert doc["failure"]["detail"] == "earnings_events: read 610 of 611 manifest rows"
+    assert doc["inputs"]["refit_rows"] == {PANEL: 611}
     assert doc["row_checks"] is None and doc["refit"] is None
 
 

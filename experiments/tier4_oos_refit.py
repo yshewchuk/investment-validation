@@ -46,6 +46,7 @@ def load_refit(repo, snap, rows, inputs):
             raise Failed("table_too_large", f"{expected} manifest rows exceed {CAPS[name]}")
         inputs["table_manifest_hashes"][name] = snap.table_versions[name].manifest_hash
         checked[name] = (contract, expected)
+    # Reads are whole-table on purpose: each fold trains on EVERY earlier panel row (most have no stored forecast), as the tier-4 build does. Row and object caps bound them.
     inputs["refit_rows"], frames = {}, {}
     for name, (contract, expected) in checked.items():
         started = time.monotonic()
@@ -90,7 +91,7 @@ def refit(t4, champions, rows, panel, events, daily, rec):
             if latest is not None and not latest < start:
                 raise Failed("training_after_fold_start", f"{p}: trains through {latest:%Y-%m-%d} for fold {start:%Y-%m-%d}")
             fold = stored[p][stored[p]["event_date"].dt.to_period("M") == month]
-            # The build predicts scorable rows only, so a stored forecast without features is a mismatch (#3219). A NaN label keeps a row scorable; for crush, no pre/post pair drops it.
+            # The build predicts scorable rows only, so a stored forecast without a scorable row is a mismatch (#3219): missing features, or for crush no pre/post pair (inner join). A NaN label alone is not.
             m = fold.merge(matches, left_on=["ticker", "event_date"], right_on=["ticker", "date"], how="left")
             hit, diff = m["date"].notna().to_numpy(), np.full(len(m), np.nan)
             if len(train) >= MIN_TRAIN_ROWS and hit.any():
