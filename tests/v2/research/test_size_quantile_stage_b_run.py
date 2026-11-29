@@ -129,6 +129,7 @@ def _gate_open(monkeypatch):
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: None)  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
 
 
@@ -353,6 +354,7 @@ def test_a_sealed_f6_amendment_opens_the_real_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: None)  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
     fx = _build(tmp_path, spec_edit=_seal)
     out = tmp_path / "out"
@@ -364,6 +366,7 @@ def test_the_f6_gate_ignores_a_non_mapping_amendment_entry(tmp_path, monkeypatch
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
     monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: None)  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
     fx = _build(tmp_path, spec_edit=_seal_then(lambda s: s["amendments"].append("stray")))
     out = tmp_path / "out"

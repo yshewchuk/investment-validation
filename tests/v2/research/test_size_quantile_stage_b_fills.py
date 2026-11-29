@@ -101,6 +101,7 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", real_gate=F
         monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *a, **k: w.order.append("rebuild_quantiles"))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: w.entered.append(fill))  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: None)  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
     return w
 
@@ -416,13 +417,16 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     monkeypatch.setattr(size_pnl_sources, "_open", lambda c: (conn, "STORE"))
     monkeypatch.setattr(size_pnl_sources, "_bound_snapshot", lambda c, sid: None)
     monkeypatch.setattr(size_pnl_sources, "_snapshot", lambda repo, sid: "CRUSH")
+    targets = [{"event_id": "E1", "event_date": "2024-02-06", "forecasts": []}]
     monkeypatch.setattr(fills.size_quantile_sources, "load_sealed_panel",
                         lambda c, store, spec, ref: {"repository": "REPO", "snapshot": sealed_snap,
-                                                     "as_of_month": "2025-01", "binding": "sealed-hash"})
+                                                     "as_of_month": "2025-01", "binding": "sealed-hash",
+                                                     "context": {"target_events": targets}})
     monkeypatch.setattr(size_pnl_readers, "admit_events", lambda repo, snap, month, **kw: "ADMITTED")
-    fetch = object()
+    fetch, facts = object(), object()
     monkeypatch.setattr(size_pnl_tables, "tables",
-                        lambda repo, snap, admitted, **kw: types.SimpleNamespace(plan_frame=tfr.PLAN, fetch=fetch))
+                        lambda repo, snap, admitted, **kw: types.SimpleNamespace(plan_frame=tfr.PLAN, fetch=fetch,
+                                                                                 facts=facts, table_hash="m0-table"))
     index_calls = []
 
     def index_for(repo, snap):
@@ -443,6 +447,8 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-sealed"
     assert out.sealed_binding == "sealed-hash"
     assert out.admitted == "ADMITTED" and out.fetch is fetch
+    assert out.facts is facts and out.target_events is targets
+    assert out.production_hash == "h" and out.production_table_hash == "m0-table"
     assert out.load_index(set()) == ("INDEX", set())
     assert len(index_calls) == 1 and index_calls[0][1] is sealed_snap
     assert isinstance(index_calls[0][0], fills._CappedScans) and index_calls[0][0]._repository == "REPO"
