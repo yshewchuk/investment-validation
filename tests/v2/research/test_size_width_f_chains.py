@@ -173,6 +173,7 @@ def test_a_one_byte_cap_refuses_the_scan(tmp_path, committed, caplog):
     with pytest.raises(OpsError) as exc:
         read(EXPIRIES)
     assert exc.value.problem.code == "RESOURCE_LIMIT_EXCEEDED"
+    assert exc.value.problem.message == "an option_chains object exceeds the decode cap"
     assert exc.value.problem.details["reason"] == "decode_cap_exceeded"
     assert exc.value.problem.details["max_object_bytes"] == 1
     assert isinstance(exc.value.__cause__, DataError) and exc.value.__cause__.code == "RESULT_LIMIT_EXCEEDED"
@@ -198,6 +199,10 @@ def test_only_the_decode_cap_refusal_is_converted(tmp_path, monkeypatch, committ
         with pytest.raises(OpsError) as exc:
             read(EXPIRIES)
         assert exc.value.problem.code == "RESOURCE_LIMIT_EXCEEDED"
+        assert exc.value.problem.message == "an option_chains object exceeds the decode cap"
+        assert exc.value.problem.details["reason"] == "decode_cap_exceeded"
+        assert exc.value.problem.details["max_object_bytes"] == 805306368
+        assert exc.value.__cause__ is err
     else:
         with pytest.raises(DataError) as exc:
             read(EXPIRIES)

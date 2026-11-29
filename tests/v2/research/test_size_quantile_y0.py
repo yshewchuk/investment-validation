@@ -426,6 +426,7 @@ def test_default_chain_cap_admits_the_real_2026_chain_object_and_refuses_past_76
         with pytest.raises(OpsError) as exc:
             _run(rec)
         assert _refusal(exc) == ("RESOURCE_LIMIT_EXCEEDED", "decode_cap_exceeded")
+        assert exc.value.problem.message == "an option_chains object exceeds the decode cap"
         assert exc.value.problem.details["max_object_bytes"] == 805306368
     assert rec.calendar_calls == [(REPO, "snap", 268435456)]
 
