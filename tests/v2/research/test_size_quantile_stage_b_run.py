@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import shutil
+from types import SimpleNamespace
 
 import pytest
 import yaml
@@ -125,6 +126,7 @@ def _snapshot(folder):
 
 def _gate_open(monkeypatch):
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
+    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
 
 
 def _tamper(name, rehash):

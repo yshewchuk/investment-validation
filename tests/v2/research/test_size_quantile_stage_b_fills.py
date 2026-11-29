@@ -1,0 +1,289 @@
+"""EXP-190 Stage B slice K3a (experiments.size_quantile_stage_b_fills): the model A fill binding through the real
+driver and the real open_run, the committed fill spec, and the load_sources wiring, on synthetic tables under tmp_path
+(never data/). Expected values are literals or formulas written here, never from the code under test. Only
+load_sources is stubbed in the driver tests; its collaborators are stubbed in the wiring test. Pricing is not built
+(K3b)."""
+import hashlib
+import json
+import sqlite3
+import types
+
+import pandas as pd
+import pytest
+
+from engine import paths
+from engine.v2.data.errors import fail as data_fail
+from engine.v2.foundation import content_hash
+from experiments import fair_value_inputs as fvi
+from experiments import fair_value_legs as fvl
+from experiments import fair_value_run as fvr
+from experiments import (
+    size_pnl_readers,
+    size_pnl_sources,
+    size_pnl_tables,
+    size_width_a_fills,
+    size_width_f_chains,
+    size_width_f_select,
+)
+from experiments import size_quantile_prereg as prereg
+from experiments import size_quantile_stage_b_fills as fills
+from experiments import size_quantile_stage_b_run as run_module
+from tests.v2.research import test_size_quantile_stage_b_run as k1
+from tests.v2.research import test_size_width_a_run as aa
+from tests.v2.research import test_size_width_f_quotes as qt
+from tests.v2.research import test_size_width_f_run as tfr
+from tests.v2.research.test_size_quantile_stage_b_run import _reason, _refusal
+
+CFG = k1.CFG
+NAME = fills.NAME
+BINDINGS = ["fill_model_id", "fvf_id", "reingest_manifest_sha256", "every_table_file_sha256", "quote_snapshot_id",
+            "units", "rate_out_of_range", "rate_empty_row", "carry_dividend_mode"]
+RECEIPT_KEYS = {*BINDINGS, "constants_id", "variant", "model_a_source_sha256"}
+PLAN_ROWS = [["E1", "AAA", "2024-02-05", "2024-02-08"], ["E2", "BBB", "2024-02-05", "2024-02-08"],
+             ["E3", "AAA", "2025-02-05", "2025-02-08"], ["E4", "BBB", "2025-02-05", "2025-02-08"]]
+
+
+def _sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _spec_edit(pins, *, constants_id=aa.DOC["constants_id"], variant="primary", model_id="A", manifest=None,
+               amend_fill=True, reingest=True):
+    def edit(spec):
+        spec["stage_b"]["fill_model"] = {
+            "carry_dividend_mode": "f7_orats_borrow_discrete_dividend", "vol_scale": 0.01, "rate_scale": 0.01,
+            "rate_rules": {"rate_out_of_range": "missing", "rate_empty_row": "rate_unknown"},
+            "reingest": {"path": "root", "tool_version": "4", "manifest_sha256": manifest or pins["manifest_sha256"],
+                         "manifest_units": qt.UNITS},
+            "receipt_bindings": BINDINGS}
+        if not reingest:
+            del spec["stage_b"]["fill_model"]["reingest"]
+        if amend_fill:
+            spec["amendments"][0]["f6_fill"] = {"model": {"id": model_id, "constants_id": constants_id,
+                                                          "fvf_id": fvr.fvf_id(), "variant": variant}}
+    return edit
+
+
+def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", **spec_kw):
+    """Pinned tables under tmp_path/root, the constants file, a synthetic A1b f6_fill spec, load_sources stubbed.
+    w.plan is what the stubbed load_sources returns, so a test can change it between driver runs."""
+    frames = tfr._frames() if frames is None else frames
+    root = tfr._tables(tmp_path, frames)
+    pins = qt._pins(root)
+    monkeypatch.setattr(paths, "ROOT", tmp_path)
+    constants = aa._constants(tmp_path, monkeypatch)
+    fx = k1._build(tmp_path, spec_edit=_spec_edit(pins, **spec_kw))
+    f_pins = tmp_path / "f_pins.json"
+    f_pins.write_text(json.dumps(pins), encoding="utf-8")
+    calls = []
+    reader = qt._reader(qt._base(frames), calls)
+    w = types.SimpleNamespace(fx=fx, root=root, pins=pins, f_pins=f_pins, constants=constants, calls=calls, closed=[],
+                              opened=[], plan=tfr.PLAN, reader=reader, sealed="sealed-1")
+
+    def load_sources(config):
+        w.opened.append(config)
+        return types.SimpleNamespace(plan=w.plan, read_quotes=w.reader, snapshot_id="snap-1",
+                                     expected_snapshot_id=expected, sealed_binding=w.sealed,
+                                     close=lambda: w.closed.append(True))
+
+    monkeypatch.setattr(fills, "load_sources", load_sources)
+    monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
+    return w
+
+
+def _drive(w, out, pins):
+    return run_module.run(CFG, w.fx["stage"], out, 50, f_pins=pins, **w.fx["paths"])
+
+
+def test_the_driver_fill_stage_publishes_the_model_a_receipt_and_reads_no_quote(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "stage_b_stage_not_built"
+    assert sorted(p.name for p in out.iterdir()) == [NAME, "stage_b_run_inputs.json"]
+    run_doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
+    doc = json.loads((out / NAME).read_text(encoding="utf-8"))
+    body = {k: v for k, v in doc.items() if k != "content_hash"}
+    assert doc["content_hash"] == content_hash(body)
+    assert body["schema_version"] == "stage_b_fill_inputs.v1" and body["spec_hash"] == w.fx["digest"]
+    assert body["run_inputs_hash"] == run_doc["content_hash"]
+    assert body["plan_hash"] == content_hash(PLAN_ROWS) and body["plan_events"] == 4
+    assert body["sealed_binding"] == "sealed-1"
+    assert set(body) == {"schema_version", "spec_hash", "run_inputs_hash", "plan_hash", "plan_events",
+                         "sealed_binding", "fill_model", "constants_file_sha256"}
+    assert body["constants_file_sha256"] == _sha(w.constants)
+    fill = body["fill_model"]
+    assert set(fill) == RECEIPT_KEYS
+    assert fill["fill_model_id"] == "A" and fill["constants_id"] == aa.DOC["constants_id"]
+    assert fill["variant"] == "primary"
+    assert fill["fvf_id"] == fvr.fvf_id() and fill["quote_snapshot_id"] == "snap-1"
+    assert fill["reingest_manifest_sha256"] == _sha(w.root / "manifest.json")
+    assert fill["every_table_file_sha256"] == {rel: _sha(w.root / rel) for rel in w.pins["files"]}
+    assert fill["model_a_source_sha256"] == {n: _sha(aa.EXPERIMENTS / n) for n in aa.A_SOURCES}
+    assert w.calls == [] and w.closed == [True]
+
+
+def test_a_replay_keeps_the_bytes_and_a_changed_plan_or_pinned_table_refuses(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "stage_b_stage_not_built"
+    first = (out / NAME).read_bytes()
+    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "stage_b_stage_not_built"
+    assert (out / NAME).read_bytes() == first
+    w.sealed = "sealed-2"
+    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "fill_inputs_changed"
+    assert (out / NAME).read_bytes() == first and w.calls == []
+    w.sealed = "sealed-1"
+    moved = tfr.PLAN.copy()  # the same ids, one exit date moved by a day
+    moved.loc[moved.index[0], "exit_date"] = pd.Timestamp(moved.iloc[0]["exit_date"]) + pd.Timedelta(days=1)
+    w.plan = moved
+    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "fill_inputs_changed"
+    assert (out / NAME).read_bytes() == first and w.calls == []
+    w.plan = tfr.PLAN
+    tfr._add_rate_file(w.root)  # one more pinned table that no event needs
+    w.f_pins.write_text(json.dumps(qt._pins(w.root)), encoding="utf-8")
+    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "fill_inputs_changed"
+    assert (out / NAME).read_bytes() == first and w.calls == []
+
+
+CASES = [
+    ("f_inputs_missing", "f_inputs_missing", "EXPERIMENT_IDENTITY_CONFLICT", False),
+    ("pins_absent", "f_pins_unreadable", "EXPERIMENT_IDENTITY_CONFLICT", False),
+    ("pins_not_json", "f_pins_unreadable", "EXPERIMENT_IDENTITY_CONFLICT", False),
+    ("pins_too_large", "input_too_large", "RESOURCE_LIMIT_EXCEEDED", False),
+    ("no_a1b_f6_fill", "fill_model_invalid", "EXPERIMENT_IDENTITY_CONFLICT", False),
+    ("model_id_f", "fill_model_id", "EXPERIMENT_IDENTITY_CONFLICT", False),
+    ("no_reingest", "fill_model_invalid", "EXPERIMENT_IDENTITY_CONFLICT", True),
+    ("pins_list", "pins_invalid", "EXPERIMENT_IDENTITY_CONFLICT", True),
+    ("constants_id", "constants_id_mismatch", "EXPERIMENT_IDENTITY_CONFLICT", True),
+    ("variant", "variant_unknown", "EXPERIMENT_IDENTITY_CONFLICT", True),
+    ("manifest", "manifest_binding", "EXPERIMENT_IDENTITY_CONFLICT", True),
+    ("snapshot", "snapshot_binding", "EXPERIMENT_IDENTITY_CONFLICT", True),
+]
+
+
+@pytest.mark.parametrize("case, reason, code, opens", CASES, ids=[c[0] for c in CASES])
+def test_each_fill_refusal_publishes_nothing_reads_no_quote_and_closes_what_it_opened(
+        tmp_path, monkeypatch, case, reason, code, opens):
+    kw = {"no_a1b_f6_fill": {"amend_fill": False}, "model_id_f": {"model_id": "F"}, "no_reingest": {"reingest": False},
+          "constants_id": {"constants_id": "0" * 64}, "variant": {"variant": "x"},
+          "manifest": {"manifest": "0" * 64}}.get(case, {})
+    w = _world(tmp_path, monkeypatch, expected="snap-2" if case == "snapshot" else "snap-1", **kw)
+    pins = {"f_inputs_missing": None, "pins_absent": tmp_path / "absent.json"}.get(case, w.f_pins)
+    if case == "pins_not_json":
+        w.f_pins.write_text("not json", encoding="utf-8")
+    if case == "pins_list":
+        w.f_pins.write_text("[]", encoding="utf-8")
+    if case == "pins_too_large":
+        monkeypatch.setattr(fills, "MAX_PINS_BYTES", 10)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(w, out, pins))
+    assert err.code == code and err.problem.details["reason"] == reason
+    assert (out / "stage_b_run_inputs.json").is_file() and not (out / NAME).exists()
+    assert w.calls == [] and len(w.opened) == (1 if opens else 0) and w.closed == ([True] if opens else [])
+
+
+def test_a_bad_pins_file_is_refused_before_load_sources_runs(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch)
+    w.f_pins.write_text("not json", encoding="utf-8")
+
+    def must_not_run(config):
+        raise AssertionError("load_sources must not run after a bad pins file")
+
+    monkeypatch.setattr(fills, "load_sources", must_not_run)
+    assert _reason(_refusal(lambda: _drive(w, tmp_path / "out", w.f_pins))) == "f_pins_unreadable"
+
+
+def test_a_bad_constants_id_outranks_a_bad_manifest(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, constants_id="0" * 64, manifest="0" * 64)
+    assert _reason(_refusal(lambda: _drive(w, tmp_path / "out", w.f_pins))) == "constants_id_mismatch"
+
+
+@pytest.mark.parametrize("error, code, reason", [
+    (fvi.FairValueRefusal("input_too_large", "over the cap", code="RESOURCE_LIMIT_EXCEEDED"),
+     "RESOURCE_LIMIT_EXCEEDED", "input_too_large"),
+    (fvl.FairValueRefusal("f_quote_mismatch"), "EXPERIMENT_IDENTITY_CONFLICT", "f_quote_mismatch"),
+    (data_fail("RESOURCE_UNAVAILABLE", "catalog busy"), "RESOURCE_UNAVAILABLE", None),
+    (sqlite3.OperationalError("database is locked"), "RESOURCE_UNAVAILABLE", "catalog_unavailable"),
+], ids=["fair_value_inputs", "fair_value_legs", "data_error", "sqlite"])
+def test_a_load_sources_failure_surfaces_as_an_ops_error_with_its_code(tmp_path, monkeypatch, error, code, reason):
+    w = _world(tmp_path, monkeypatch)
+
+    def raise_it(config):
+        w.opened.append(config)
+        raise error
+
+    monkeypatch.setattr(fills, "load_sources", raise_it)
+    err = _refusal(lambda: _drive(w, tmp_path / "out", w.f_pins))
+    assert err.code == code and (reason is None or err.problem.details["reason"] == reason)
+
+
+def test_main_passes_f_pins_through_and_returns_1_for_a_load_sources_refusal(tmp_path, monkeypatch, capsys):
+    w = _world(tmp_path, monkeypatch)
+    monkeypatch.setattr(run_module, "require_preregistration", lambda **kw: {"spec_hash": w.fx["digest"]})
+    monkeypatch.setattr(run_module, "load_spec", lambda *a, **k: prereg.load_spec(w.fx["paths"]["spec_path"]))
+
+    def refuse(config):
+        raise fvi.FairValueRefusal("input_too_large", "over the cap", code="RESOURCE_LIMIT_EXCEEDED")
+
+    monkeypatch.setattr(fills, "load_sources", refuse)
+    out = tmp_path / "out"
+    argv = ["--sources-config", CFG, "--stage-a-dir", str(w.fx["stage"]), "--out-dir", str(out), "--tickers", "50",
+            "--f-pins", str(w.f_pins), "--no-ledger"]
+    assert run_module.main(argv) == 1
+    captured = capsys.readouterr()
+    assert captured.out == "" and "RESOURCE_LIMIT_EXCEEDED" in captured.err
+    assert (out / "stage_b_run_inputs.json").is_file() and not (out / NAME).exists()
+
+
+def test_the_committed_fill_spec_binds_model_a_and_passes_the_merged_seam():
+    spec, _ = prereg.load_spec()
+    fill, variant = fills.fill_spec(spec)
+    assert variant == "primary"
+    assert fill["id"] == "A"
+    assert fill["constants_id"] == "22e1bc6823ee05ffd3b08130c39f9b48a9c22364e0e256d7482bb4ecb19d67fb"
+    assert fill["fvf_id"] == "735f3e6cb2fa65c303599152cfa6fead2d7950e9bcb367117d50ed25faffc0b7"
+    assert fill["carry_dividend_mode"] == "f7_orats_borrow_discrete_dividend"
+    assert fill["rate_rules"] == {"rate_out_of_range": "missing", "rate_empty_row": "rate_unknown"}
+    assert (fill["vol_scale"], fill["rate_scale"]) == (1.0, 0.01)
+    assert fill["reingest"]["path"] == "data/experiment/orats_smoothed_vol_v4"
+    assert fill["reingest"]["manifest_sha256"] == "17ecc75e84d2e261900eccc3ad79a1cbd065af2d58eabdfebfd49dd75001f75d"
+    assert set(spec["stage_b"]["fill_model"]["receipt_bindings"]) == set(BINDINGS)
+    size_width_f_select._validate(fill)
+    size_width_a_fills.load(fill["constants_id"], "primary")
+
+
+def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_failure(monkeypatch):
+    closed = []
+    conn = types.SimpleNamespace(close=lambda: closed.append("conn"))
+    cfg = {"spec": "s", "plan_ref": "r", "snapshot_id": "snap-cfg", "crush_snapshot_id": "crush",
+           "production_hash": "h"}
+    sealed_snap = types.SimpleNamespace(snapshot_id="snap-sealed")
+    monkeypatch.setattr(size_pnl_sources, "_config", lambda path: cfg)
+    monkeypatch.setattr(size_pnl_sources, "_read_json", lambda path, reason: {})
+    monkeypatch.setattr(fills, "experiment_spec_from_document", lambda doc: "SPEC")
+    monkeypatch.setattr(fills, "from_document", lambda cls, doc: "REF")
+    monkeypatch.setattr(size_pnl_sources, "_open", lambda c: (conn, "STORE"))
+    monkeypatch.setattr(size_pnl_sources, "_bound_snapshot", lambda c, sid: None)
+    monkeypatch.setattr(size_pnl_sources, "_snapshot", lambda repo, sid: "CRUSH")
+    monkeypatch.setattr(fills.size_quantile_sources, "load_sealed_panel",
+                        lambda c, store, spec, ref: {"repository": "REPO", "snapshot": sealed_snap,
+                                                     "as_of_month": "2025-01", "binding": "sealed-hash"})
+    monkeypatch.setattr(size_pnl_readers, "admit_events", lambda repo, snap, month, **kw: "ADMITTED")
+    monkeypatch.setattr(size_pnl_tables, "tables",
+                        lambda repo, snap, admitted, **kw: types.SimpleNamespace(plan_frame=tfr.PLAN))
+    monkeypatch.setattr(size_width_f_chains, "option_chain_reader", lambda repo, snap, **kw: "READ")
+    out = fills.load_sources("cfg")
+    assert out.plan is tfr.PLAN and out.read_quotes == "READ"
+    assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-sealed"
+    assert out.sealed_binding == "sealed-hash"
+    out.close()
+    assert closed == ["conn"]
+
+    def boom(*a, **k):
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(size_pnl_tables, "tables", boom)
+    closed.clear()
+    with pytest.raises(RuntimeError):
+        fills.load_sources("cfg")
+    assert closed == ["conn"]
