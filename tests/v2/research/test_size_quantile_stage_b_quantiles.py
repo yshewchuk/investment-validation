@@ -16,6 +16,8 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from engine.v2.data.errors import DataError
+from engine.v2.data.errors import fail as data_fail
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError, fail
 from experiments import size_quantile_stage_b_quantiles as quantiles_module
@@ -124,6 +126,10 @@ def _with_row(source, event_id, values):
     return {**ROWS, source: [(e, values if e == event_id else v) for e, v in ROWS[source]]}
 
 
+def _names(out):
+    return sorted(p.name for p in out.iterdir())
+
+
 # --------------------------------------------------------------------------
 # happy path, replay and the artifact
 # --------------------------------------------------------------------------
@@ -154,17 +160,47 @@ def test_happy_path_publishes_quantiles_after_run_inputs_then_refuses_not_built(
     assert ("open", CFG) in w.calls
 
 
+def test_rebuild_returns_the_document_and_the_q_raw_pool_it_published(tmp_path, monkeypatch):
+    w = _setup(tmp_path, monkeypatch)
+    out = tmp_path / "out"
+    seen = {}
+    real_rebuild = run_module.rebuild_quantiles
+
+    def capturing_rebuild(*args, **kwargs):
+        seen["result"] = real_rebuild(*args, **kwargs)
+        return seen["result"]
+
+    monkeypatch.setattr(run_module, "rebuild_quantiles", capturing_rebuild)
+    assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    result = seen["result"]
+    pools = result["pools"]
+    assert list(pools) == [("Q_raw", pd.Timestamp("2023-07-01"))]
+    lo, hi = pools[("Q_raw", pd.Timestamp("2023-07-01"))]
+    assert lo.tolist() == [-0.25] * 40
+    assert hi.tolist() == [1.0] * 40
+    assert result["document"] == json.loads((out / "stage_b_quantiles.json").read_text(encoding="utf-8"))
+
+
 def test_a_replay_keeps_the_bytes_and_a_changed_event_date_refuses(tmp_path, monkeypatch):
     w = _setup(tmp_path, monkeypatch)
     out = tmp_path / "out"
+    two = ["stage_b_quantiles.json", "stage_b_run_inputs.json"]
     assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
     first = (out / "stage_b_quantiles.json").read_bytes()
+    inputs_first = (out / "stage_b_run_inputs.json").read_bytes()
+    before = (out / "stage_b_quantiles.json").stat()
     assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    after = (out / "stage_b_quantiles.json").stat()
     assert (out / "stage_b_quantiles.json").read_bytes() == first
+    assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
+    assert _names(out) == two
+    assert (out / "stage_b_run_inputs.json").read_bytes() == inputs_first
     old = next(e for e in w.sealed["events"] if e["event_id"] == "old")
     old["event_date"] = "2022-05-03"
     assert _reason(_refusal(lambda: _run(w, out))) == "quantiles_changed"
     assert (out / "stage_b_quantiles.json").read_bytes() == first
+    assert _names(out) == two
+    assert (out / "stage_b_run_inputs.json").read_bytes() == inputs_first
 
 
 # --------------------------------------------------------------------------
@@ -186,7 +222,7 @@ def test_a_receipt_that_does_not_bind_is_quantile_receipt_unbound(tmp_path, monk
     out = tmp_path / "out"
     assert _reason(_refusal(lambda: _run(w, out))) == "quantile_receipt_unbound"
     assert w.calls == []
-    assert not (out / "stage_b_quantiles.json").exists()
+    assert _names(out) == ["stage_b_run_inputs.json"]
 
 
 # --------------------------------------------------------------------------
@@ -200,7 +236,7 @@ def test_a_different_sealed_binding_is_refused_before_any_label_read(tmp_path, m
     err = _refusal(lambda: _run(w, out))
     assert _reason(err) == "quantile_inputs_unbound" and "sealed_binding" in str(err)
     assert w.calls == [("open", CFG)]
-    assert not (out / "stage_b_quantiles.json").exists()
+    assert _names(out) == ["stage_b_run_inputs.json"]
 
 
 def test_a_different_evaluation_cutoff_is_refused_before_any_label_read(tmp_path, monkeypatch):
@@ -209,6 +245,7 @@ def test_a_different_evaluation_cutoff_is_refused_before_any_label_read(tmp_path
     err = _refusal(lambda: _run(w, out))
     assert _reason(err) == "quantile_inputs_unbound" and "evaluation_labels_before" in str(err)
     assert w.calls == [("open", CFG)]
+    assert _names(out) == ["stage_b_run_inputs.json"]
 
 
 @pytest.mark.parametrize("labels_edit, names", [
@@ -222,7 +259,22 @@ def test_a_changed_label_is_refused_after_the_read_with_no_artifact(tmp_path, mo
     err = _refusal(lambda: _run(w, out))
     assert _reason(err) == "quantile_inputs_unbound" and names in str(err)
     assert any(c[0] == "labels" for c in w.calls)
-    assert not (out / "stage_b_quantiles.json").exists()
+    assert _names(out) == ["stage_b_run_inputs.json"]
+
+
+def test_a_data_error_from_the_label_read_propagates_unchanged(tmp_path, monkeypatch):
+    w = _setup(tmp_path, monkeypatch)
+    boom = data_fail("HOLDOUT_ACCESS_DENIED", "synthetic label read refusal")
+
+    def denied(sealed, event_ids, labels_before):
+        raise boom
+
+    monkeypatch.setattr(quantiles_module, "training_labels", denied)
+    out = tmp_path / "out"
+    with pytest.raises(DataError) as exc:
+        _run(w, out)
+    assert exc.value is boom
+    assert _names(out) == ["stage_b_run_inputs.json"]
 
 
 # --------------------------------------------------------------------------
@@ -240,7 +292,7 @@ def test_a_stored_row_that_differs_is_rebuild_mismatch_with_no_artifact(tmp_path
     out = tmp_path / "out"
     err = _refusal(lambda: _run(w, out))
     assert _reason(err) == "quantile_rebuild_mismatch" and f"first {first}" in str(err)
-    assert not (out / "stage_b_quantiles.json").exists()
+    assert _names(out) == ["stage_b_run_inputs.json"]
 
 
 @pytest.mark.parametrize("rows", [
@@ -252,6 +304,7 @@ def test_malformed_stored_rows_refuse_before_the_sealed_panel_is_opened(tmp_path
     out = tmp_path / "out"
     assert _reason(_refusal(lambda: _run(w, out))) == "quantile_rebuild_mismatch"
     assert w.calls == []
+    assert _names(out) == ["stage_b_run_inputs.json"]
 
 
 # --------------------------------------------------------------------------
@@ -273,7 +326,7 @@ def test_an_oversize_fit_receipt_is_a_resource_limit_with_no_artifact(tmp_path, 
     err = _refusal(lambda: _run(w, out))
     assert err.code == "RESOURCE_LIMIT_EXCEEDED" and _reason(err) == "input_too_large"
     assert w.calls == []
-    assert not (out / "stage_b_quantiles.json").exists()
+    assert _names(out) == ["stage_b_run_inputs.json"]
 
 
 def test_memory_error_in_the_label_read_is_a_resource_limit_with_no_artifact(tmp_path, monkeypatch):
@@ -285,7 +338,7 @@ def test_memory_error_in_the_label_read_is_a_resource_limit_with_no_artifact(tmp
     monkeypatch.setattr(quantiles_module, "training_labels", out_of_memory)
     out = tmp_path / "out"
     assert _refusal(lambda: _run(w, out)).code == "RESOURCE_LIMIT_EXCEEDED"
-    assert not (out / "stage_b_quantiles.json").exists()
+    assert _names(out) == ["stage_b_run_inputs.json"]
 
 
 # --------------------------------------------------------------------------
