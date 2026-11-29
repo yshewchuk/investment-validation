@@ -1,6 +1,6 @@
-"""EXP-191 S2 inner stage: an arm's stage at k = 1 under model A (M0, M3, E-log, N-log). Manual-only: no production entrypoint calls it.
+"""EXP-191 inner stage: an arm's stage under model A (M0, M3, E-log, N-log) at all 10 widths and arm E (S3). Manual-only: no production entrypoint calls it.
 Refusals in order: prereg, bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's inner), then population_mismatch in the loop.
-Nothing is written before the reference check. The summary is written last (the commit). No resume or skip logic (a later slice)."""
+Nothing is written before the reference check. Per output month: scored rows (every width arm, E's k per event), labels, then the E choices. After the loop: A, B, D tuned and E summarised (tuning receipts), then the summary, written last (the commit). No resume or skip logic (a later slice)."""
 import os
 import sys
 import time
@@ -15,14 +15,11 @@ from engine.pnl_sim import DRAWS
 from engine.v2.foundation import content_hash
 from engine.v2.models import frozen_state_io
 from engine.v2.ops.errors import fail
-from experiments import size_mw_arms as arms, size_mw_prepare as prepare, size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_straddle as straddle, size_width_driver as driver, size_width_f_report_inputs as report_inputs, size_width_f_select as select, size_width_f_store as store, size_width_sweep as sweep_mod
+from experiments import size_mw_arms as arms, size_mw_prepare as prepare, size_mw_prereg, size_mw_tuning as mw_tuning, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_straddle as straddle, size_width_choices as choices, size_width_driver as driver, size_width_f_report_inputs as report_inputs, size_width_f_select as select, size_width_f_store as store
 from experiments.size_pnl_pool import build_pool
 from experiments.size_pnl_shortvol import Refusal
 
 HERE, _CONFLICT = Path(__file__).resolve().parent, "EXPERIMENT_IDENTITY_CONFLICT"
-
-class _AtP(sweep_mod.Sweep):
-    def _frames(self, chunk, events, sims, name): return [(1.0, self.pricing.score_events(chunk, sweep_mod.scaled(events, 1.0), sims, name, alpha=sweep_mod.ALPHA))]
 
 def check_model(model):
     """The four arms are available; None and every other name refuse before any input is read."""
@@ -78,11 +75,14 @@ def check_simulated(ref, period, simulated_hash, arm):
     """An arm simulates in each month the events the M0 reference simulates there, else population_mismatch (``ref`` is None for M0)."""
     if ref is not None and ref["months"].get(str(period), {}).get("simulated_ids") != simulated_hash: raise _refuse("population_mismatch", f"{arm} simulates other events than M0 in {period}")
 
-def _write_scored(mdir, period, events, fresh, declined, arm):
-    """One output month's scored rows (k = 1, with the events' forecasts) under ``mdir/scored``; returns their sha256."""
+def _write_scored(mdir, period, sweep, events, fresh, declined, arm):
+    """One output month's scored rows under ``mdir/scored``: one per event x structure x width arm, the sweep's arm kept as ``width_arm``. ``k`` is the width scored: a grid arm's float, or for E the k chosen for that event in this month's E frame. A reader of the P rule filters width_arm == '1.0'. Returns the sha256."""
+    chosen = {(s, str(e)): float(k) for (s, a), frames in sweep.scored.items() if a == "E" for e, k in zip(frames[-1]["event_id"], frames[-1]["k"])}
     taken = fresh.assign(status="taken", reason=None, lots=pd.Series([straddle.lots(c) for c in fresh["entry_cost"]], index=fresh.index, dtype=float))
+    rows = pd.concat([taken, declined], ignore_index=True).rename(columns={"arm": "width_arm"})
+    rows["k"] = pd.Series([chosen[(s, str(e))] if w == "E" else float(w) for s, e, w in zip(rows["structure"], rows["event_id"], rows["width_arm"])], index=rows.index, dtype=float)
     forecasts = events[["event_id", "pred_move", "pred_crush", "implied_move", "mcap_usd"]].rename(columns={"pred_move": f"f_{arm}"})
-    scored = pd.concat([taken, declined], ignore_index=True).assign(k=1.0).drop(columns="arm").merge(forecasts, on="event_id", how="left").sort_values(["structure", "event_id"], kind="mergesort", ignore_index=True)
+    scored = rows.merge(forecasts, on="event_id", how="left").sort_values(["structure", "event_id", "width_arm"], kind="mergesort", ignore_index=True)
     (mdir / "scored").mkdir(parents=True, exist_ok=True)
     return report_inputs._publish(mdir / "scored", str(period), scored)
 
@@ -119,12 +119,12 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     ref = None if model == "M0" else summary_of(out, "M0", "inner", inputs_hash, "reference_missing")
     (mdir := out / "models" / model).mkdir(parents=True, exist_ok=True)
     base._receipt(mdir / "receipts" / "inputs_inner.json", {**loaded["inputs"], **bound, **f.recorded, "inputs_hash": inputs_hash, "model": model, **arm_info}, "inputs_receipt_changed")
-    sweep = _AtP(ks=(1.0,), pricing=f.pricing, ladder=True)
+    sweep = mw_tuning.new_sweep(f.pricing)
     sweep.store = store.open_store(mdir, "inner", sweep.pricing)
     months = list(driver._months(src, loaded["plan"], table, loaded["facts_all"], loaded["exits"], base.INNER_EMIT_FROM))
     print(f"[size_mw] inner materialised months={len(months)} rss={base._rss_mb():.0f}MB", file=sys.stderr)
     sweep.store.print_entry_coverage(c for c, _e, _o in months)  # before any exit quote or outcome is priced
-    total, record = driver._total(loaded["plan"]), {}
+    total, record, persisted = driver._total(loaded["plan"]), {}, []
     for done, (chunk, events, output) in enumerate(months, start=1):
         period = driver._period(events)
         cutoff, rows, printed = pool_inputs(table, loaded["labels"], src.plan_frame, period)
@@ -135,13 +135,16 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
         fresh = sweep.add_month(chunk, events, pool, output=output, sessions=loaded["sessions"], sims=sims)
         declined = sweep.declined_rows()  # read right after add_month
         sweep.store.flush(chunk)
+        if output: persisted.append(choices.write_month(mdir, period, sweep.fresh_choices))
         donors = sorted(set(rows.index.astype(str)) & set(printed.index.astype(str)))
         record[str(period)] = {"label_cutoff": cutoff.date().isoformat(), "pool_rows": len(donors), "pool_ids": content_hash(donors), "simulated_ids": content_hash(simulated), "output": output}
-        if output: record[str(period)].update(scored_sha256=_write_scored(mdir, period, events, fresh, declined, model), labels_sha256=_write_labels(mdir, period, events, loaded["labels"]))
+        if output: record[str(period)].update(e_choices_sha256=persisted[-1]["sha256"], scored_sha256=_write_scored(mdir, period, sweep, events, fresh, declined, model), labels_sha256=_write_labels(mdir, period, events, loaded["labels"]))
         print(f"[size_mw] inner {period} C={cutoff.date().isoformat()} pool_rows={len(donors)} simulated={len(simulated)} of {len(events)} output={output}", file=sys.stderr)
         driver._progress("size_mw inner", done, total, started)
     sweep.store.close(inputs_hash, None)  # report inputs are bound before the summary
-    body = {"stage": "inner", "model": model, "inputs_hash": inputs_hash, **bound, **arm_info, "months": record, "sources": prepare.source_hashes(), "report_inputs": receipts.load_receipt(mdir / "receipts" / "report_inputs_inner.json")["content_hash"]}
+    choice_receipt = choices.write_receipt(mdir, "inner", inputs_hash, None, persisted)
+    tuned = mw_tuning.tune_inner(sweep, mdir, model, inputs_hash)  # the tuning receipts; a failure here leaves no summary
+    body = {"stage": "inner", "model": model, "inputs_hash": inputs_hash, **bound, **arm_info, "months": record, "sources": prepare.source_hashes(), "report_inputs": receipts.load_receipt(mdir / "receipts" / "report_inputs_inner.json")["content_hash"], **tuned, "e_choices": choice_receipt["content_hash"]}
     receipts.write_receipt(mdir / "receipts" / "inner_summary.json", body)  # the stage commit, written last
     print(f"[size_mw] stage=inner end elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
     return {"stage": "inner", "model": model, "months": len(record), "output_months": sum(bool(m["output"]) for m in record.values())}

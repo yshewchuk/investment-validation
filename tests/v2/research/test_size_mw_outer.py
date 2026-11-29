@@ -13,7 +13,7 @@ from experiments import size_mw_inner as inner, size_mw_outer as outer, size_pnl
 from experiments import size_width_f_select as sel
 from tests.v2.research import test_size_width_f_quotes as qt
 from tests.v2.research import test_size_width_f_run as f_run
-from tests.v2.research.test_size_mw_inner import _inner, _prepare, _refused, _sha, _world
+from tests.v2.research.test_size_mw_inner import _inner, _narrow, _prepare, _refused, _sha, _world
 from tests.v2.research.test_size_mw_prepare import RUN_MODULE, _argv, _expected_file, factory, isolated, passed_guard  # noqa: F401
 from tests.v2.research.test_size_width_a_run import _a_oracle
 from tests.v2.research.test_size_width_f_run import _outer_chunk, _quote, _traded, m0, stubbed  # noqa: F401
@@ -21,6 +21,11 @@ from tests.v2.research.test_size_width_f_run import _outer_chunk, _quote, _trade
 FRONT = ["model_id", "book", "arm_or_rule", "structure", "event_id", "event_date", "status", "reason"]
 # M0's roster model id: the content hash of its production candidate spec, computed here as an independent oracle
 M0_ID = content_hash({"source": "production", "candidate_id": "size_v1_4", "target_transform": "none"})
+
+
+@pytest.fixture(autouse=True)
+def _narrow_grid(monkeypatch):
+    _narrow(monkeypatch)
 
 
 @pytest.fixture(autouse=True)
@@ -38,6 +43,7 @@ def _outer(src, out, frames, pins, receipt, *, model="M0", calls=None, f=True):
 
 def _inner_done(tmp_path, monkeypatch, m0):
     """The prepared population and the committed inner stage of every arm (M0 first): the outer stage's input."""
+    _narrow(monkeypatch)
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
     for arm in ("M0", "M3", "E-log", "N-log"): _inner(src, out, frames, pins, receipt, model=arm)
@@ -77,7 +83,7 @@ def test_the_happy_run_freezes_scores_and_labels_the_2025_month_and_binds_its_su
     assert list(frozen.columns[:len(FRONT)]) == FRONT and set(frozen["model_id"]) == {M0_ID} and set(frozen["book"]) == {"short_vol"}
     chunk, pos = _outer_chunk()
     scored = pd.read_parquet(mdir / "scored" / "2025-02.parquet")
-    taken = scored[scored["status"] == "taken"]
+    taken = scored[(scored["status"] == "taken") & (scored["width_arm"] == "1.0")]  # the P rule: k = 1 for every structure
     assert len(taken) >= 1 and set(taken["event_id"]) <= {"E3", "E4"}
     for rec in taken.to_dict("records"):
         traded = _traded(chunk, pos, str(rec["event_id"]), rec["structure"])
@@ -100,10 +106,10 @@ def test_the_happy_run_freezes_scores_and_labels_the_2025_month_and_binds_its_su
     inputs_outer = receipts.load_receipt(mdir / "receipts" / "inputs_outer.json")
     assert inputs_outer["model"] == "M0" and inputs_outer["inner_summary"] == inner_summary["content_hash"] and inputs_outer["inputs_hash"] == body["inputs_hash"]
     frozen_taken = pd.read_parquet(mdir / "months" / "2025-02.parquet")
-    frozen_taken = frozen_taken[frozen_taken["status"] == "taken"]
-    scored_taken = scored[scored["status"] == "taken"]
+    frozen_taken = frozen_taken[(frozen_taken["status"] == "taken") & (frozen_taken["arm_or_rule"] == "1.0")]
+    scored_taken = scored[(scored["status"] == "taken") & (scored["width_arm"] == "1.0")]
     assert set(zip(frozen_taken["event_id"].astype(str), frozen_taken["structure"])) == set(zip(scored_taken["event_id"].astype(str), scored_taken["structure"]))
-    assert (frozen_taken["arm_or_rule"] == "1.0").all()
+    assert set(pd.read_parquet(mdir / "months" / "2025-02.parquet")["arm_or_rule"]) <= {"1.0", "1.5", "E"}  # the frozen month holds every width arm of the narrow grid
     before = (mdir / "receipts" / "outer_summary.json").read_bytes()
     _outer(src, out, frames, pins, receipt)  # an equal rerun succeeds and replays the same bytes
     assert (mdir / "receipts" / "outer_summary.json").read_bytes() == before
