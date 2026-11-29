@@ -9,6 +9,7 @@ import types
 import pytest
 
 from engine import paths
+from experiments import experiment_windows
 from experiments import fair_value_inputs as fvi
 from experiments import fair_value_legs as fvl
 from experiments import fair_value_run as fvr
@@ -32,6 +33,15 @@ BINDING_KEYS = {"fill_model_id", "fvf_id", "reingest_manifest_sha256", "every_ta
 @pytest.fixture(autouse=True)
 def bounded(monkeypatch):
     monkeypatch.setenv("BOUNDED_RUN_NESTED", "1")
+
+
+@pytest.fixture(autouse=True)
+def registered_windows(monkeypatch):
+    """run() reads the spec's windows block. The receipts of this file's driver and run.py tests carry spec hash "SPEC" (OK, _f_receipt,
+    NON_F), so that hash gets the registered windows. A real spec path (require_preregistration's own load) still goes through the real loader."""
+    real = size_width_prereg.load_spec
+    monkeypatch.setattr(size_width_prereg, "load_spec", lambda spec_path=None: (
+        ({"windows": experiment_windows.REGISTERED.block()}, "SPEC") if spec_path is None else real(spec_path)))
 
 
 def _fill(**changes):
