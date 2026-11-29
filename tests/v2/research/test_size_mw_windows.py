@@ -62,6 +62,7 @@ def test_a_guard_receipt_without_windows_is_refused_windows_invalid_by_main(tmp_
     code = RUN_MODULE.main(_argv(tmp_path, tmp_path / "missing.json", sources_spec="no_such_module_exp191_windows:make"))
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2 and refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "windows_invalid"
+    assert "windows invalid: rule 1: the spec has no windows object" in refusal["message"]
 
 
 def test_a_guard_receipt_with_date_objects_in_windows_is_refused_windows_invalid_by_main(tmp_path, monkeypatch, capsys):
@@ -77,6 +78,7 @@ def test_a_guard_receipt_with_date_objects_in_windows_is_refused_windows_invalid
     code = RUN_MODULE.main(_argv(tmp_path, tmp_path / "missing.json", sources_spec="no_such_module_exp191_windows:make"))
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2 and refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "windows_invalid"
+    assert "windows invalid: rule 2: dates must be YYYY-MM-DD strings on the first of a month" in refusal["message"]
 
 
 # ---- D: arms.bind and stage_table carry the shifted windows -------------------------------
@@ -93,6 +95,7 @@ def test_bind_refuses_an_arm_with_no_outer_year_forecast_and_passes_the_windows_
         return real(src, stage, ids, *admission)
     monkeypatch.setattr(base, "_prepare", spy)
     exc = _refused("model_inputs_missing", lambda: arms.bind(sources(), windows))
+    assert exc.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert "M3 has no 2025 forecast" in str(exc)
     assert len(seen) == 2 and all(w is windows for w in seen)  # the outer and the inner _prepare both got the shifted object
 
@@ -126,6 +129,24 @@ def test_the_shifted_prepare_binds_its_block_covers_its_years_and_logs_the_windo
     body = receipts.load_receipt(out / "receipts" / "population.json")
     assert body["inputs"]["windows"] == SHIFTED
     assert list(summary["coverage"]) == ["2022", "2023", "2024", "2025"] and list(body["coverage"]) == ["2022", "2023", "2024", "2025"]
+
+
+# ---- prepare under a period spanning several years: the coverage still names every year --------
+
+SPANNING = {**SHIFTED, "periods": [{"name": "2022H2", "start": "2022-07-01", "end": "2023-01-01"},
+                                   {"name": "2023-2024", "start": "2023-01-01", "end": "2025-01-01"},
+                                   {"name": "2025", "start": "2025-01-01", "end": "2026-01-01"}]}
+SPANNING_RECEIPT = {**RECEIPT, "periods": ["2022H2", "2023-2024", "2025"], "windows": SPANNING}
+
+
+def test_a_period_spanning_several_years_covers_every_year_of_the_window(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table())
+    out = tmp_path / "out"
+    summary = prepare.run(sources(), out, prereg=lambda: SPANNING_RECEIPT)
+    body = receipts.load_receipt(out / "receipts" / "population.json")
+    assert body["inputs"]["windows"] == SPANNING
+    assert list(summary["coverage"]) == ["2022", "2023", "2024", "2025"] and list(body["coverage"]) == ["2022", "2023", "2024", "2025"]
+    assert summary["coverage"]["2024"]["admitted"] == 1 and body["coverage"]["2024"]["admitted"] == 1  # hand-counted: E2 (2024-08-07) is the fixture's only 2024 admission
 
 
 # ---- E: a late failure under the shifted window leaves no inner summary -------------------
@@ -256,5 +277,7 @@ def test_windows_changed_after_prepare_refuse_population_changed(tmp_path, monke
     receipt = {**receipt, "periods": NAMES, "windows": SHIFTED}
     _prepare(src, out, receipt)
     changed = {**receipt, "windows": {**SHIFTED, "data_start": "2021-01-01"}}  # differs only in data_start, still valid
-    _refused("population_changed", lambda: _inner(src, out, frames, pins, changed))
+    exc = _refused("population_changed", lambda: _inner(src, out, frames, pins, changed))
+    assert exc.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert "the M0 inputs differ from the prepared population's" in str(exc)
     assert not (out / "models" / "M0").exists()

@@ -63,7 +63,7 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration, fits_dir
     ensure_directory(out / "receipts")
     digest = report_inputs._publish(out, "population", population)
     admitted = pd.to_datetime(src.admitted["events"]["event_date"]).dt.year
-    years, year_of = sorted({int(start[:4]) for _n, start, _e in windows.periods}), {str(e): pd.Timestamp(d).year for e, d in zip(src.plan_frame["event_id"], src.plan_frame["event_date"])}
+    years, year_of = list(range(int(windows.emit_from[:4]), windows.outer_year + 1)), {str(e): pd.Timestamp(d).year for e, d in zip(src.plan_frame["event_id"], src.plan_frame["event_date"])}
     coverage = {}
     for y in years:
         own_y = {a: {e for e in own[a] if year_of[e] == y} for a in own}
