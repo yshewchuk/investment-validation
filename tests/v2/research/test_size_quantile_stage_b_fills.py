@@ -15,11 +15,14 @@ import pytest
 from engine import paths
 from engine.v2.data.errors import DataError
 from engine.v2.data.errors import fail as data_fail
+from engine.v2.data.repository import Repository
 from engine.v2.foundation import DocumentError, content_hash
+from engine.v2.ops.errors import OpsError
 from experiments import fair_value_inputs as fvi
 from experiments import fair_value_legs as fvl
 from experiments import fair_value_run as fvr
 from experiments import (
+    size_pnl_ladder,
     size_pnl_readers,
     size_pnl_sources,
     size_pnl_tables,
@@ -32,6 +35,7 @@ from experiments import size_quantile_stage_b_fills as fills
 from experiments import size_quantile_stage_b_run as run_module
 from tests.v2.research import test_size_quantile_stage_b_run as k1
 from tests.v2.research import test_size_width_a_run as aa
+from tests.v2.research import test_size_width_f_chains as fch
 from tests.v2.research import test_size_width_f_quotes as qt
 from tests.v2.research import test_size_width_f_run as tfr
 from tests.v2.research.test_size_quantile_stage_b_run import _reason, _refusal
@@ -84,7 +88,7 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", real_gate=F
     calls = []
     reader = qt._reader(qt._base(frames), calls)
     w = types.SimpleNamespace(fx=fx, root=root, pins=pins, f_pins=f_pins, constants=constants, calls=calls, closed=[],
-                              opened=[], plan=tfr.PLAN, reader=reader, sealed="sealed-1", order=[])
+                              opened=[], plan=tfr.PLAN, reader=reader, sealed="sealed-1", order=[], entered=[])
 
     def load_sources(config):
         w.opened.append(config)
@@ -96,6 +100,7 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", real_gate=F
     if not real_gate:
         monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *a, **k: w.order.append("rebuild_quantiles"))
+    monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: w.entered.append(fill))  # K3b has its own tests
     return w
 
 
@@ -414,8 +419,16 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
                         lambda c, store, spec, ref: {"repository": "REPO", "snapshot": sealed_snap,
                                                      "as_of_month": "2025-01", "binding": "sealed-hash"})
     monkeypatch.setattr(size_pnl_readers, "admit_events", lambda repo, snap, month, **kw: "ADMITTED")
+    fetch = object()
     monkeypatch.setattr(size_pnl_tables, "tables",
-                        lambda repo, snap, admitted, **kw: types.SimpleNamespace(plan_frame=tfr.PLAN))
+                        lambda repo, snap, admitted, **kw: types.SimpleNamespace(plan_frame=tfr.PLAN, fetch=fetch))
+    index_calls = []
+
+    def index_for(repo, snap):
+        index_calls.append((repo, snap))
+        return lambda keys: ("INDEX", keys)
+
+    monkeypatch.setattr(size_pnl_ladder, "default_load_index", index_for)
     chain_reads = {}
 
     def chain_reader(repo, snap, **kw):
@@ -428,6 +441,10 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     assert out.plan is tfr.PLAN and out.read_quotes == "READ"
     assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-sealed"
     assert out.sealed_binding == "sealed-hash"
+    assert out.admitted == "ADMITTED" and out.fetch is fetch
+    assert out.load_index(set()) == ("INDEX", set())
+    assert len(index_calls) == 1 and index_calls[0][1] is sealed_snap
+    assert isinstance(index_calls[0][0], fills._CappedScans) and index_calls[0][0]._repository == "REPO"
     out.close()
     assert closed == ["conn"]
 
@@ -439,3 +456,33 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     with pytest.raises(RuntimeError):
         fills.load_sources("cfg")
     assert closed == ["conn"]
+
+
+def test_the_ladder_chain_loader_bounds_every_option_chains_scan_on_a_real_repository(tmp_path, monkeypatch):
+    """The F fixture's committed option_chains partitions, read through a real Repository (no scan is stubbed)."""
+    sid = fch._commit(tmp_path, {y: [fch._quoted_row(r) for r in rows] for y, rows in fch.PARTITIONS.items()})
+    conn, store = size_pnl_sources._open(size_pnl_sources._config(fch._config(tmp_path, sid)))
+    try:
+        size_pnl_sources._bound_snapshot(conn, sid)
+        repo = Repository(conn, store, pin_snapshots=True)
+        snap = size_pnl_sources._snapshot(repo, sid)
+        keys = {("BBB", pd.Timestamp("2023-03-01")), ("AAA", pd.Timestamp("2024-01-05"))}
+        index = fills._chain_loader(repo, snap)(keys)
+        assert len(index) == 2
+        literal = {
+            ("BBB", "2023-03-01"): [("2023-03-17", "C", 100.0), ("2023-03-17", "P", 105.0),
+                                    ("2023-04-21", "C", 100.0)],
+            ("AAA", "2024-01-05"): [("2024-01-19", "C", 100.0), ("2024-01-19", "P", 105.0),
+                                    ("2024-02-16", "C", 100.0)],
+        }
+        for (ticker, obs), want in literal.items():
+            frame = index.get(ticker, pd.Timestamp(obs))
+            got = list(zip(pd.to_datetime(frame["expiry"]).dt.strftime("%Y-%m-%d"), frame["right"], frame["strike"]))
+            assert sorted(got) == sorted(want)
+        monkeypatch.setattr(size_width_f_chains, "MAX_OBJECT_BYTES", 1)
+        with pytest.raises(OpsError) as exc:
+            fills._chain_loader(repo, snap)(keys)
+        assert exc.value.problem.code == "RESOURCE_LIMIT_EXCEEDED"
+        assert exc.value.problem.details["reason"] == "decode_cap_exceeded"
+    finally:
+        conn.close()

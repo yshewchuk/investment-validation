@@ -99,6 +99,7 @@ def _setup(tmp, monkeypatch, *, pinned=None, written=None, skip_fit=False, input
     monkeypatch.setattr(quantiles_module, "open_sealed", fake_open)
     monkeypatch.setattr(quantiles_module, "training_labels", fake_labels)
     monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
     return SimpleNamespace(fx=fx, calls=calls, sealed=sealed)
 
 
