@@ -174,13 +174,38 @@ def test_a_second_entry_that_fails_part_way_leaves_no_coverage_so_the_exit_refus
     w = _world_for(tmp_path, monkeypatch, _frames(), _plan(("E1", "AAA", ENTRY, EXIT)), {"E1": 6.0}, fail_at=2)
 
     def reenter(fill):
-        with pytest.raises(OpsError):
+        with pytest.raises(OpsError) as caught:
             stage_b_entry.enter_twin_p(fill)
+        assert caught.value.problem.details["reason"] == "chain_unreadable"
         assert fill.entry_state is None
     _take(w, monkeypatch, ("E1",), before=reenter)
     out = tmp_path / "out"
     assert _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins))) == "entry_coverage_unprinted"
     assert w.exit_frames == [] and w.closed == [True]
+
+
+def test_a_reloaded_chunk_that_lacks_a_taken_id_is_refused(tmp_path, monkeypatch):
+    # The exit pass's chain index holds no entry chain for E1's quarter, so the real ladder drops E1 from the reloaded
+    # chunk (no_entry_chain) and the exit refuses after that quarter's one load, before any of its events is priced.
+    exit_loads = []
+
+    def empty_index(fill):
+        def load_index(keys):
+            exit_loads.append(set(keys))
+            return qt._Index({})
+        fill.sources.load_index = load_index
+
+    w = _world_for(tmp_path, monkeypatch, _frames(), _plan(("E1", "AAA", ENTRY, EXIT)), {"E1": 6.0})
+    _take(w, monkeypatch, ("E1",), before=empty_index)
+    out = tmp_path / "out"
+    err = _refusal(lambda: sbf._drive(w, out, w.f_pins))
+    assert err.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert _reason(err) == "taken_not_entered"
+    assert len(exit_loads) == 1
+    assert not any((pd.to_datetime(c["obs_date"]) == EXIT_DATE_2024).any() for c in w.calls)
+    assert w.exit_frames == []
+    assert sorted(p.name for p in out.iterdir()) == [sbf.NAME, "stage_b_run_inputs.json"]
+    assert w.closed == [True]
 
 
 # ---------------------------------------------------------------------------

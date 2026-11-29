@@ -1,10 +1,11 @@
 """EXP-190 Stage B slice K3b (exit half): TWIN-P exits under model A, through the driver's fill stage.
 
-Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Refusal order, all before any chain load
-or exit quote read: entry_coverage_unprinted (the fill holds no entry_state), then taken_not_entered (a duplicate id, or
-an id with no "entered" entry row, unknown ids included). Taken events are priced quarter by quarter from the WHOLE
-quarter of plan events, so each chunk is the entry chunk. Stores no artifact. R6: only decided trades are passed in;
-the driver passes none until the decision stage (K4) exists.
+Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Refusal order: entry_coverage_unprinted
+(the fill holds no entry_state), then taken_not_entered for a duplicate or not-entered id (an id with no "entered" entry
+row, unknown ids included), both before any chain load. taken_not_entered is also raised when a reloaded quarter chunk
+lacks a taken id, after that quarter's chain load and before any of its events is priced. Taken events are priced
+quarter by quarter from the WHOLE quarter of plan events, so each chunk is the entry chunk. Stores no artifact. R6: only
+decided trades are passed in; the driver passes none until the decision stage (K4) exists.
 """
 from collections import Counter
 
