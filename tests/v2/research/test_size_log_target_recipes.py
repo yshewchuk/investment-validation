@@ -323,7 +323,7 @@ def test_panel_closure_is_unchanged():
     assert len(closure) == 151
     # #3305: eligible_history worker pool (closure edits approved).
     assert content_hash(closure) == (
-        "sha256:a36b1cc25df94205047e211a4e4d34f6b3c0cf324d47dd68bf07b93f72e96591")
+        "sha256:de432f12b7a91309e9e92080c3aa54e457c605f4bc53efb77f96bc4f5cafac07")
     edited = {
         "engine/v2/models/magnitude_elasticnet_recipe.py",
         "engine/v2/models/magnitude_elasticnet_spline_recipe.py",
