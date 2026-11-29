@@ -114,8 +114,7 @@ def run_inner(sweep, out, inputs_hash, windows=experiment_windows.REGISTERED):
         receipts.write_receipt(Path(out) / "receipts" / f"tuning_{arm}.json",
                                {"experiment": "EXP-189", "arm": arm, "inputs_hash": inputs_hash, "window": tuning_label(windows), "body": body})
     labels = {"production": {n: 1.0 for n in NAMES}, **{arm: factors(arm, tuned[arm]) for arm in ("A", "B", "D", "E")}}
-    spans = period_spans(windows)
-    results = {label: {w: evaluate(sweep, by, spans[w]) for w in inner_names(windows)} for label, by in labels.items()}
+    results = {label: {w: evaluate(sweep, by, period_spans(windows)[w]) for w in inner_names(windows)} for label, by in labels.items()}
     return {"tuned": tuned, "results": results}
 
 

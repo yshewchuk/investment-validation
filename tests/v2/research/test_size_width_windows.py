@@ -3,6 +3,7 @@ outer year 2021), entirely outside the registered 2023-2025 window. Fixtures are
 literal, a hand count, or a list written out here, never a call into the code under test."""
 import copy
 import json
+import logging
 import types
 
 import pandas as pd
@@ -242,19 +243,21 @@ def test_require_pins_lists_the_quote_and_rate_paths_of_a_two_row_plan_sorted():
     assert wf.require_pins(PIN_PLAN, {p: "sha" for p in PIN_PATHS}) == PIN_PATHS
 
 
-def test_require_pins_without_any_2019_pin_refuses_table_absent_with_one_stderr_line(capsys):
+def test_require_pins_without_any_2019_pin_refuses_table_absent_with_one_warning_record(caplog):
+    caplog.set_level(logging.WARNING, logger="size_width_f_quotes")
     pinned = {p: "sha" for p in PIN_PATHS if "year=2019" not in p}
     with pytest.raises(fvi.FairValueRefusal) as caught:
         wf.require_pins(PIN_PLAN, pinned)
     assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details["reason"] == "table_absent" and caught.value.details["years"] == [2019]
     assert caught.value.details["paths"] == ["quotes/year=2019/month=12.parquet", "rates/year=2019/month=12.parquet"]
-    err = capsys.readouterr().err
-    assert err.splitlines() == ["[f_pins] refused: reason=table_absent years=[2019] missing=2"]
+    records = [r for r in caplog.records if r.name == "size_width_f_quotes" and r.levelno == logging.WARNING]
+    assert [r.getMessage() for r in records] == ["[f_pins] refused: reason=table_absent years=[2019] missing=2"]
 
 
 def test_an_f_inner_run_missing_its_2024_pins_refuses_in_require_pins_before_any_read_or_write(
-        tmp_path, monkeypatch, registered_spec, m0, stubbed, capsys):
+        tmp_path, monkeypatch, registered_spec, m0, stubbed, caplog):
+    caplog.set_level(logging.WARNING, logger="size_width_f_quotes")
     frames, root, pins, src = fr._setup(tmp_path, monkeypatch)
     dropped = {**pins, "files": {p: s for p, s in pins["files"].items() if "year=2024" not in p}}
     calls, out = [], tmp_path / "out"
@@ -266,7 +269,7 @@ def test_an_f_inner_run_missing_its_2024_pins_refuses_in_require_pins_before_any
     assert caught.value.details["paths"] == ["quotes/year=2024/month=02.parquet", "rates/year=2024/month=01.parquet",
                                              "rates/year=2024/month=02.parquet"]
     assert calls == [] and not out.exists()
-    assert "[f_pins] refused: reason=table_absent years=[2024] missing=3" in capsys.readouterr().err
+    assert "[f_pins] refused: reason=table_absent years=[2024] missing=3" in [r.getMessage() for r in caplog.records if r.name == "size_width_f_quotes"]
 
 
 # ---- 7. F store counts on the shifted block ------------------------------------------
@@ -309,12 +312,17 @@ class _Quotes:
         del self._queue[:2]
 
 
-def test_the_entry_coverage_log_counts_the_quote_files_built_so_far_with_an_eta(tmp_path, capsys):
+def test_the_entry_coverage_log_counts_the_quote_files_built_so_far_with_an_eta(tmp_path, capsys, monkeypatch):
+    # print_entry_coverage reads time.monotonic exactly twice before the first chunk's line: started (0.0), then that chunk's elapsed (10.0).
+    # The second chunk's line reads it once more (20.0). Chunk 1: 2 of 4 files built, eta = 10 x (4 - 2) / 2 = 10s. Chunk 2: 4 of 4, eta = 0s.
+    clock = iter([0.0, 10.0, 20.0])
+    monkeypatch.setattr(st, "time", types.SimpleNamespace(monotonic=lambda: next(clock)))
     store = st.Store(tmp_path, "inner", _Quotes())
     store.print_entry_coverage([object(), object()], NEEDED)
     lines = [line for line in capsys.readouterr().err.splitlines() if "entry chunk=" in line]
     assert len(lines) == 2
     assert "quote_files=2/4" in lines[0] and "quote_files=4/4" in lines[1]
+    assert lines[0].endswith("quote_files=2/4 eta=10s")
     assert lines[1].endswith("quote_files=4/4 eta=0s")
     assert all("eta=" in line for line in lines)
 
@@ -535,7 +543,10 @@ def test_flex_admit_takes_the_shifted_windows_from_the_real_shifted_inner_summar
     with pytest.raises(Refusal) as caught:
         flex.admit(summary, bands, frozen)  # registered windows look for 2023H2 and 2024 accounts, which are absent
     assert caught.value.details["reason"] == "tuning_receipt_changed"
-    flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2020", "2025")), windows=SHIFTED_W)
+    flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2020", "2021")), windows=SHIFTED_W)  # SHIFTED_W's outer year is 2021
     with pytest.raises(Refusal) as caught:
-        flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2025")), windows=SHIFTED_W)  # no 2020 account key
+        flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2021")), windows=SHIFTED_W)  # no 2020 account key
+    assert caught.value.details["reason"] == "tuning_receipt_changed"
+    with pytest.raises(Refusal) as caught:
+        flex.admit(summary, bands, frozen, outer_body=_outer_body(summary, ("2019H2", "2020", "2025")), windows=SHIFTED_W)  # registered outer key, no 2021
     assert caught.value.details["reason"] == "tuning_receipt_changed"

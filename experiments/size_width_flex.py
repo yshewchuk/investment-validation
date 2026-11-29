@@ -42,10 +42,10 @@ def _inner_ok(got, factors, names):
                     and _accounts_ok(phis[str(p)]["accounts"], names) for p in PHIS))
 
 
-def _set_ok(got, inner_label):
+def _set_ok(got, inner_label, outer_name):
     return (got["factors"] == inner_label["factors"] and got["choice"] == inner_label["choice"]
             and all(isinstance(got["phis"][str(p)]["t9"], list) and {"fallback", "base"} <= set(got["phis"][str(p)]["alpha"])
-                    and _accounts_ok(got["phis"][str(p)]["accounts"], (*inner_label["phis"][str(p)]["accounts"], "2025")) for p in PHIS))
+                    and _accounts_ok(got["phis"][str(p)]["accounts"], (*inner_label["phis"][str(p)]["accounts"], outer_name)) for p in PHIS))
 
 
 def admit(inner_summary, bands, frozen, outer_body=None, windows=REGISTERED):
@@ -62,7 +62,7 @@ def admit(inner_summary, bands, frozen, outer_body=None, windows=REGISTERED):
             ok = ok and (_t8_ok(outer_body["t8"]) and {"recommendation", "factors_label"} <= set(fx)
                          and isinstance(fx["adoption"], dict) and "adopt" in fx["adoption"]
                          and isinstance(fx["sets"], dict) and "production" in fx["sets"] and set(fx["sets"]) <= set(flex_in)
-                         and all(_set_ok(fx["sets"][l], flex_in[l]) for l in fx["sets"]))
+                         and all(_set_ok(fx["sets"][l], flex_in[l], windows.periods[-1][0]) for l in fx["sets"]))
     except (KeyError, TypeError, AttributeError, ValueError):
         ok = False
     if not ok:

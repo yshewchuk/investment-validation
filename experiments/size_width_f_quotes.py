@@ -1,7 +1,6 @@
 """F quote adapter: every listed row of each requested expiry (entry and exit dates) from the pinned snapshot."""
 
 import logging
-import sys
 import time
 from collections import Counter
 
@@ -69,7 +68,7 @@ def require_pins(plan, pinned):  # The table paths the stage plan needs for its 
     needed = table_paths([*plan["entry_date"], *plan["exit_date"]])
     if missing := [r for r in needed if r not in pinned]:
         years = sorted({int(r.split("year=")[1][:4]) for r in missing})
-        print(f"[f_pins] refused: reason=table_absent years={years} missing={len(missing)}", file=sys.stderr)
+        _LOG.warning("[f_pins] refused: reason=table_absent years=%s missing=%d", years, len(missing))
         raise fvi.FairValueRefusal("table_absent", "no F pin for tables the stage plan needs", years=years, paths=missing)
     return needed
 
