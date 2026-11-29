@@ -23,13 +23,14 @@ def _model_id(roster, arm):
     return mid
 
 def bind(src, year):
-    """Each arm's model, run name, bindings (inner and outer) and outer table. Every arm resolves before any inputs are checked; an arm whose inputs are not ready, or (not M0) has no ``year`` forecast, refuses model_inputs_missing."""
+    """Each arm's model, run name, bindings (inner and outer) and outer table. Every arm resolves before any inputs are checked; an arm whose outer or inner inputs are not ready, or (not M0) has no ``year`` forecast, refuses model_inputs_missing."""
     roster, bound, _ = base._prepare(src, "outer", None)
     _, inner_bound, _ = base._prepare(src, "inner", None)
     ids = {arm: _model_id(roster, arm) for arm in ARMS}
     for arm in ARMS:
-        entry = bound["tables"].get(ids[arm])
-        if entry is None or entry["status"] != "ready": raise fail(_CONFLICT, f"{arm} model inputs are not ready: {'missing' if entry is None else entry.get('reason', entry['status'])}", details={"reason": "model_inputs_missing"})
+        entry, inner_entry = bound["tables"].get(ids[arm]), inner_bound["tables"].get(ids[arm])
+        bad = next((e or {} for e in (entry, inner_entry) if e is None or e["status"] != "ready"), None)
+        if bad is not None: raise fail(_CONFLICT, f"{arm} model inputs are not ready: {bad.get('reason', bad.get('status', 'missing'))}", details={"reason": "model_inputs_missing"})
         dates = pd.to_datetime(entry["table"]["event_date"])
         if arm != "M0" and not ((dates >= pd.Timestamp(f"{year}-01-01")) & (dates < pd.Timestamp(f"{year + 1}-01-01"))).any(): raise fail(_CONFLICT, f"{arm} has no {year} forecast", details={"reason": "model_inputs_missing"})
     group = {arm: [a for a in ARMS if ids[a] == ids[arm]] for arm in ARMS}

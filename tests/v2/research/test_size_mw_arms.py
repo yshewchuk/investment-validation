@@ -141,6 +141,21 @@ def test_an_arm_without_a_2025_forecast_refuses_model_inputs_missing(tmp_path, m
     assert not out.exists()
 
 
+def test_an_arm_whose_inner_inputs_are_not_ready_refuses_model_inputs_missing(tmp_path, monkeypatch, m0):
+    frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
+    real = base._prepare
+
+    def inner_partial(src_, stage, ids=None):  # M3's inner entry is partial; its outer entry stays ready
+        roster, bound, production = real(src_, stage, ids)
+        if stage == "inner": bound = {**bound, "tables": {**bound["tables"], "id-M3": {"status": "excluded", "reason": "partial"}}}
+        return roster, bound, production
+    monkeypatch.setattr(base, "_prepare", inner_partial)
+    exc = _refused("model_inputs_missing", lambda: prepare.run(src, out, prereg=lambda: receipt))
+    assert exc.code == CONFLICT
+    assert "M3" in str(exc) and "partial" in str(exc)
+    assert not out.exists()
+
+
 # ---- the M3 inner stage ------------------------------------------------------------------
 
 def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts(tmp_path, monkeypatch, m0, stubbed):
