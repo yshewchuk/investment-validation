@@ -1,5 +1,5 @@
 """EXP-188 widening W1: the study windows the SIZE P&L driver reads from the spec's ``windows`` block. Pure.
-The registered values are for callers not yet widened (slices W3a, W8) and the synthetic arm (left narrow); ``size_pnl_driver.run`` never falls back to them."""
+The registered values are for callers not yet widened and the synthetic arm (left narrow); ``size_pnl_driver.run`` and EXP-191's ``size_mw_arms.windows_of`` never fall back to them."""
 from dataclasses import dataclass
 from datetime import date
 
