@@ -10,13 +10,12 @@ import numpy as np
 import pandas as pd
 
 from engine.pnl_sim import DRAWS
-from experiments import label_availability
+from experiments import experiment_windows, label_availability
 from experiments import size_pnl_receipts as receipts
 from experiments import size_pnl_shortvol as sv
 from experiments import size_width_errmodel as errmodel
 from experiments.size_pnl_pool import build_pool
 from experiments.size_pnl_shortvol import NAMES, Refusal
-from experiments.experiment_windows import REGISTERED
 from experiments.size_width_sweep import Sweep, in_window, inner_span, tuning_label
 from experiments import size_width_tuning as tuning
 from experiments.size_width_tuning import MIN_TRADES, choose, unit_score
@@ -61,7 +60,7 @@ def _at(pred, ids):
     return pred.reindex(pd.Index(ids).astype(str)).to_numpy(dtype=float)
 
 
-def _run(months, table, labels, pred, sessions, *, draws, names, pricing=sv, on_sweep=None, windows=REGISTERED):
+def _run(months, table, labels, pred, sessions, *, draws, names, pricing=sv, on_sweep=None, windows=experiment_windows.REGISTERED):
     """One full sweep on the forecast Series ``pred``: per calendar month, a pool of a model whose forecasts are ``pred``
     (crush stays M0's), built causally: rows with event_date before the month start, and labels whose ``available`` date
     is before the month start (the labels frame needs an ``available`` column, else a refusal). Then the unit score of
@@ -81,13 +80,13 @@ def _run(months, table, labels, pred, sessions, *, draws, names, pricing=sv, on_
     return {name: {k: unit_score(sweep.rows([(name, k)], span), span) for k in sweep.ks} for name in names}
 
 
-def run_draw(months, table, labels, model, d, sessions, *, draws=DRAWS, names=NAMES, pricing=sv, on_sweep=None, windows=REGISTERED):
+def run_draw(months, table, labels, model, d, sessions, *, draws=DRAWS, names=NAMES, pricing=sv, on_sweep=None, windows=experiment_windows.REGISTERED):
     """Draw ``d`` of the seeded fake model: the sweep scores of that model's forecasts."""
     names = tuple(names)
     return _run(months, table, labels, fake_pred(model, table.index, labels, d), sessions, draws=draws, names=names, pricing=pricing, on_sweep=on_sweep, windows=windows)
 
 
-def run_anchor(months, table, labels, sessions, *, draws=DRAWS, names=NAMES, pricing=sv, on_sweep=None, windows=REGISTERED):
+def run_anchor(months, table, labels, sessions, *, draws=DRAWS, names=NAMES, pricing=sv, on_sweep=None, windows=experiment_windows.REGISTERED):
     """Perfect-forecast anchor: the forecast is the actual move (same gate, marks and exit). Descriptive only."""
     names = tuple(names)
     actual = labels["abs_move"].reindex(table.index).to_numpy(dtype=float)
@@ -117,7 +116,7 @@ def tune_c(per_draw):
             for name, scores in pool_draws(per_draw).items()}
 
 
-def calibration(model, table, labels, n=N_DRAWS, windows=REGISTERED):
+def calibration(model, table, labels, n=N_DRAWS, windows=experiment_windows.REGISTERED):
     """M0's inner forecasts against their labels, checked with the seeded fake draws on the same rows."""
     inner = in_window(table, inner_span(windows))
     ids = inner.index
@@ -125,7 +124,7 @@ def calibration(model, table, labels, n=N_DRAWS, windows=REGISTERED):
     return errmodel.calibrate(model, inner["pred_move"].to_numpy(dtype=float), label, z_matrix(ids, n))
 
 
-def _write_tuning_c(out, body, inputs_hash, model, cal, n, sim_draws, window=tuning_label(REGISTERED)):
+def _write_tuning_c(out, body, inputs_hash, model, cal, n, sim_draws, window=tuning_label(experiment_windows.REGISTERED)):
     """Only run_fake calls this, with the calibration it computed for the same model."""
     if cal.get("ok") is not True:
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "tuning C refused: the fake forecast is not calibrated to M0",
@@ -140,7 +139,7 @@ def _write_tuning_c(out, body, inputs_hash, model, cal, n, sim_draws, window=tun
         "fake": {"N": n, "seed_tag": SEED_TAG, "model": model, "calibration": cal, "sim_draws": sim_draws}})
 
 
-def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DRAWS, draws=DRAWS, pricing=sv, on_sweep=None, windows=REGISTERED):
+def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DRAWS, draws=DRAWS, pricing=sv, on_sweep=None, windows=experiment_windows.REGISTERED):
     """Calibrate the fake, else run draws 0..n-1 and write the tuning_C receipt. Returns {"status": "ok", "body", "calibration", "pooled"}
     or {"status": "fake_not_calibrated", "calibration"} (no draws, no receipt)."""
     n = tuning.admit_draws(n)

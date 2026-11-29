@@ -13,10 +13,9 @@ import pandas as pd
 
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError, fail
-from experiments import experiment_windows
+from experiments import experiment_windows, size_pnl_inputs as pnl_inputs
 from experiments import size_pnl_decisions as decisions
 from experiments import size_pnl_driver as base
-from experiments import size_pnl_inputs as pnl_inputs
 from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as receipts
 from experiments import size_width_band as band
@@ -282,8 +281,7 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_width_prereg.require
     _log(f"stage={stage} start rss={base._rss_mb():.0f}MB")
     receipt = prereg()
     spec, digest = size_width_prereg.load_spec()
-    if digest != receipt["spec_hash"]:
-        raise Refusal(_CONFLICT, "the spec differs from the preregistered one", {"reason": "spec_not_preregistered"})
+    if digest != receipt["spec_hash"]: raise Refusal(_CONFLICT, "the spec differs from the preregistered one", {"reason": "spec_not_preregistered"})
     windows, binding = experiment_windows.parse_windows(spec), pnl_inputs.selection_binding(spec)
     if stage == "outer" and windows.block() != experiment_windows.REGISTERED.block():
         _log("refused: reason=outer_windows_unsupported")
@@ -300,8 +298,7 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_width_prereg.require
     f = size_width_f_select.open_run(receipt.get("fill_model"), f_inputs, src.plan_frame, src.snapshot_id)  # refuses before any load or write
     _log(f"fill_model={f.binding['fill_model_id']} variant={f.binding.get('variant')} constants_id={f.binding.get('constants_id')} fvf_id={f.binding['fvf_id']}" if f is not None else "fill_model=current")
     loaded = _load(src, stage, ids, receipt, f, windows, binding)
-    if f is not None:  # refuses before any quote is read, any preflight, and any write
-        loaded["needed"] = size_width_f_quotes.require_pins(loaded["plan"], f.binding["every_table_file_sha256"])
+    if f is not None: loaded["needed"] = size_width_f_quotes.require_pins(loaded["plan"], f.binding["every_table_file_sha256"])  # refuses before any quote is read, any preflight, and any write
     if stage == "outer":
         _preflight(out, loaded)  # before the receipt: a failed preflight leaves no inputs_outer.json
     out.mkdir(parents=True, exist_ok=True)

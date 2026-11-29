@@ -11,9 +11,8 @@ import time
 
 import pandas as pd
 
-from experiments import size_width_f_counts as fcounts, size_width_f_report_inputs as ri, size_width_f_rows
+from experiments import experiment_windows, size_width_f_counts as fcounts, size_width_f_report_inputs as ri, size_width_f_rows
 from experiments.size_pnl_straddle import EXIT_UNQUOTED
-from experiments.experiment_windows import REGISTERED
 from experiments.size_width_sweep import inner_names, period_spans
 from experiments.size_pnl_ladder import _rss_mib
 from experiments.size_width_fills import Trade
@@ -26,13 +25,13 @@ _NONTRADE = ["arm", "structure", "k", "year", "metric", "reason", "count"]
 _NONTRADE_OUT = ["arm", "draws", "structure", "k", "year", "metric", "reason", "count"]
 
 
-def open_store(out, stage, pricing, windows=REGISTERED):
+def open_store(out, stage, pricing, windows=experiment_windows.REGISTERED):
     """A Store for an F run stage; None for current pricing, which records nothing and calls nothing new."""
     return Store(out, stage, pricing.fills.quotes, getattr(pricing.fills, "model", None), windows) if size_width_f_rows.is_f(pricing) else None
 
 
 class Store:
-    def __init__(self, out, stage, quotes, model=None, windows=REGISTERED):
+    def __init__(self, out, stage, quotes, model=None, windows=experiment_windows.REGISTERED):
         self.out, self.stage, self.quotes, self.keys, self.taken_buf, self.parts, self.flags, self.n = out, stage, quotes, [], [], {}, [], 0
         self.arm_counts = {}  # arm -> one count frame per sweep counted (A1.4)
         self.bind, self.windows = ({} if model is None else model.columns()), windows

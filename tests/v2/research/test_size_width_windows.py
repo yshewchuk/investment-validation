@@ -166,6 +166,12 @@ def test_run_inner_on_the_shifted_block_labels_each_tuning_receipt_and_result(tm
         assert receipts.load_receipt(tmp_path / "receipts" / f"tuning_{arm}.json")["window"] == "2019H2-2020"
     assert set(res["results"]) == {"production", "A", "B", "D", "E"}
     assert all(set(periods) == {"2019H2", "2020"} for periods in res["results"].values())
+    for arm in "ABD":
+        assert tuning.frozen(tmp_path, arm, "h1", SHIFTED_W) == {n: 1.0 for n in NAMES}
+    assert tuning.frozen(tmp_path, "E", "h1", SHIFTED_W) == {n: "E" for n in NAMES}
+    with pytest.raises(Refusal) as caught:
+        tuning.frozen(tmp_path, "A", "h1")
+    assert caught.value.details["reason"] == "tuning_receipt_changed"
 
 
 def test_calibration_fits_only_the_rows_dated_in_the_shifted_inner_window(monkeypatch):

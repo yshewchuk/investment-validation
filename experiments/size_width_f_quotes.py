@@ -67,8 +67,7 @@ def table_paths(dates):  # The sorted relative table paths the observation dates
 
 def require_pins(plan, pinned):  # The table paths the stage plan needs for its entry and exit dates; a path with no F pin refuses table_absent (after one stderr line) before any quote is read.
     needed = table_paths([*plan["entry_date"], *plan["exit_date"]])
-    missing = [r for r in needed if r not in pinned]
-    if missing:
+    if missing := [r for r in needed if r not in pinned]:
         years = sorted({int(r.split("year=")[1][:4]) for r in missing})
         print(f"[f_pins] refused: reason=table_absent years={years} missing={len(missing)}", file=sys.stderr)
         raise fvi.FairValueRefusal("table_absent", "no F pin for tables the stage plan needs", years=years, paths=missing)
