@@ -30,7 +30,7 @@ from tests.v2.research import test_size_pnl_driver as pnl
 from tests.v2.research import test_size_width_f_quotes as qt
 from tests.v2.research import test_size_width_f_run as fr
 from tests.v2.research import test_size_width_run as runmod
-from tests.v2.research.test_size_width_driver import pricing  # noqa: F401 (fixture: every event declined, no account walked)
+from tests.v2.research.test_size_width_driver import pricing, taking  # noqa: F401 (fixtures: every event declined; or every event taken at width 5.0)
 from tests.v2.research.test_size_width_f_run import m0, stubbed  # noqa: F401 (fixtures: the F world's M0 table and stubs)
 from tests.v2.research.test_size_width_f_store import Stub
 
@@ -373,3 +373,113 @@ def test_run_py_refuses_a_spec_that_differs_from_the_preregistered_one_before_th
     refused = json.loads(capsys.readouterr().out)
     assert refused["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refused["reason"] == "spec_not_preregistered"
     assert calls == []
+
+
+# ---- 8. literal value oracles on the shifted window: tuning on hand-injected rows, and the real inner run with trades -----
+
+NAME = "CND-PS"
+K2 = 1.5  # a literal GRID value: not 1.0, and not an edge (GRID min 0.5, max 3.0)
+
+
+def _trade(eid, event_date, k, exit_mid):
+    """A taken row: entry 10.0 per share on the event date, exit two days later at ``exit_mid``; 100,000 secured per contract.
+    Every trade funds ONE contract (see the arithmetic in the test), so its dollar pnl is (exit_mid - 10.0) x 100."""
+    entry = pd.Timestamp(event_date)
+    pnl = (exit_mid - 10.0) * 100.0
+    return {"event_id": eid, "event_date": entry, "structure": NAME, "k": k, "exp_pnl_sim": 0.01, "entry_date": entry,
+            "exit_date": entry + pd.Timedelta(days=2), "entry_cost": 10.0, "exit_value": exit_mid, "exit_value_mid": exit_mid,
+            "pnl_dollars": pnl, "pnl_dollars_mid": pnl, "secured_per_contract": 100000.0}
+
+
+def test_tuning_on_hand_injected_rows_of_the_shifted_block_picks_k2_by_hand(tmp_path, monkeypatch):
+    # HAND ORACLE. One contract per trade: headroom = 0.66 x 200,000 = 132,000; want = 0.25 x 132,000 / 100,000 = 0.33 < 1, so want = 1.
+    #   k = 1.0, tuning window [2019-07-01, 2021-01-01): a1 +100 = (11 - 10) x 100; a2 +300 = (13 - 10) x 100; total 400 / 200,000 = 0.002.
+    #     decoys d1 (2019-03-11, before emit_from) and d2 (2024-05-13, after inner_end) are not in the window.
+    #   k = 1.5: b1 +500 = (15 - 10) x 100; b2 +500; total 1,000 / 200,000 = 0.005. Decoy d3 (2024-06-10, exit 0) is not in the window.
+    #   quarters 2019Q3..2020Q4 of K2's account: 2019Q4 500/200,000 = 0.0025; 2020Q2 500/200,500 = 0.0024938; the other four 0.
+    #     mean = 0.0049938 / 6 = 0.0008323; sample sd = sqrt(8.31259e-6 / 5) = 0.0012894; se = 0.0012894 / sqrt(6) = 0.0005264.
+    #   pick: best 0.005; 0.005 - 0.000526 = 0.004474 > 0.002, so k = 1.0 is outside one standard error and only 1.5 is near the best.
+    monkeypatch.setattr(tuning, "MIN_TRADES", 1)
+    sweep = Sweep()
+    sweep.taken[(NAME, 1.0)] = [pd.DataFrame([
+        _trade("a1", "2019-09-10", 1.0, 11.0),    # in window, +100
+        _trade("a2", "2020-05-11", 1.0, 13.0),    # in window, +300
+        _trade("d1", "2019-03-11", 1.0, 500.0),   # decoy: before emit_from
+        _trade("d2", "2024-05-13", 1.0, 500.0),   # decoy: registered window only
+    ], columns=sweep_mod.TAKEN_COLS)]
+    sweep.taken[(NAME, K2)] = [pd.DataFrame([
+        _trade("b1", "2019-10-10", K2, 15.0),     # in window, +500
+        _trade("b2", "2020-06-10", K2, 15.0),     # in window, +500
+        _trade("d3", "2024-06-10", K2, 0.0),      # decoy: registered window only, would be -1,000
+    ], columns=sweep_mod.TAKEN_COLS)]
+    res = tuning.run_inner(sweep, tmp_path, "h1", SHIFTED_W)
+    scores = res["tuned"]["B"][NAME]["scores"]
+    assert res["tuned"]["B"][NAME]["k"] == K2
+    assert scores[str(K2)]["ret"] == pytest.approx(0.005) and scores[str(K2)]["trades"] == 2
+    assert scores["1.0"]["ret"] == pytest.approx(0.002) and scores["1.0"]["trades"] == 2
+    assert scores[str(K2)]["se"] == pytest.approx(0.000526, abs=1e-6)
+    prod, arm_b = res["results"]["production"], res["results"]["B"]
+    assert prod["2019H2"]["account"]["total_return"] == pytest.approx(0.0005) and prod["2019H2"]["account"]["trades"] == 1  # +100 / 200,000
+    assert prod["2020"]["account"]["total_return"] == pytest.approx(0.0015) and prod["2020"]["account"]["trades"] == 1      # +300 / 200,000
+    assert arm_b["2019H2"]["account"]["total_return"] == pytest.approx(0.0025)  # K2's 2019-10-10 trade: +500 / 200,000
+    assert arm_b["2020"]["account"]["total_return"] == pytest.approx(0.0025)    # K2's 2020-06-10 trade: +500 / 200,000
+    assert tuning.frozen(tmp_path, "B", "h1", SHIFTED_W)[NAME] == K2
+
+
+def _world3():
+    """E1 (2019-06-10, burn-in), E3 (2019-09-10, 2019H2) and E2 (2020-08-07, 2020): every table of the shifted block, extended locally."""
+    ids = list(W3_EVENTS)
+    dates = pd.to_datetime(list(W3_EVENTS.values()))
+    admitted = readers.Admitted({"events": pd.DataFrame({"event_id": ids, "event_date": dates}), "excluded": {}})
+    plan = pd.DataFrame({"event_id": ids, "ticker": "T", "event_date": dates, "session": "AMC",
+                         "entry_date": dates - pd.Timedelta(days=1), "exit_date": dates + pd.Timedelta(days=1)})
+    base = pd.DataFrame([{"event_id": e, "pred_abs_move": 5.0, "pred_iv_crush_30": -12.0, "horizon_sessions": 1, "abs_move": 4.0,
+                          "crush_pct_iv30": -10.0, "available_as_of_date": (pd.Timestamp(d) + pd.Timedelta(days=1)).date().isoformat()}
+                         for e, d in W3_EVENTS.items()])
+    facts = pd.DataFrame({"pre_iv30": 40.0, "mcap_usd": 2e10, "implied_move": 5.0}, index=pd.Index(ids, name="event_id"))
+    table = pd.DataFrame({"event_date": dates, "pred_move": 5.0, "pred_crush": -12.0}, index=pd.Index(ids, name="event_id"))
+    return admitted, plan, base, facts, table
+
+
+W3_EVENTS = {"E1": "2019-06-10", "E3": "2019-09-10", "E2": "2020-08-07"}  # E1 is burn-in (before emit_from 2019-07-01)
+
+
+def test_the_shifted_inner_run_with_taken_trades_counts_each_period_by_hand(tmp_path, monkeypatch, shifted_spec, taking):
+    # HAND ORACLE, from the taking fixture: width 5.0 at k 1.0 is taken on every output event (entry 2.0, exit 3.0, secured 1,000 per contract);
+    # E1 is burn-in and never taken. Per period one CND-PS trade (E3 in 2019H2, E2 in 2020), no other structure trades.
+    # Sizing, each period from 200,000: headroom 0.66 x 200,000 = 132,000; want = 0.25 x 132,000 / 1,000 = 33 (allowed 132,000 / 1,000 = 132, so 33 binds).
+    #   debit 33 x 2.0 x 100 = 6,600 out; proceeds 33 x 3.0 x 100 = 9,900 back; pnl 33 x 100 = 3,300; total_return 3,300 / 200,000 = 0.0165.
+    # Stats: ladder returns are pnl_per_share / entry_cost = 1.0 / 2.0 = 0.5 at every alpha, so mid = alpha0 = 0.5 and every mean is
+    #   positive, so the breakeven x is 0.0.
+    admitted, plan, base, facts, table = _world3()
+
+    def tables(bound, roster, admitted_, production, **kw):
+        key = next(m["model_id"] for m in roster["models"] if "M0" in m["roles"])
+        return {key: {"status": "ready", "table": table, "binding": {"model": "M0"}}}
+    monkeypatch.setattr(readers, "model_tables", tables)
+    src = pnl.sources(admitted=admitted, fetch=lambda columns, ids: base[base["event_id"].isin(list(ids))], plan_frame=plan,
+                      facts=lambda ids: facts.reindex(list(ids)))
+    pnl.use_chunks(monkeypatch, [("2019Q2", pnl.chunk("E1")), ("2019Q3", pnl.chunk("E3")), ("2020Q3", pnl.chunk("E2"))])
+    out = tmp_path / "out"
+    summary = driver.run(src, "inner", out, event_ids=list(W3_EVENTS), prereg=OK)
+    assert summary["c_status"] == "smoke_no_fake" and summary["months"] == 3
+    inner = receipts.load_receipt(out / "receipts" / "inner_summary.json")
+    prod = inner["results"]["production"]
+    assert set(prod) == {"2019H2", "2020"}
+    for period in ("2019H2", "2020"):
+        got = prod[period]
+        assert got["account"]["trades"] == 1
+        assert got["account"]["total_return"] == pytest.approx(0.0165)
+        assert got["structures"][NAME]["trades"] == 1
+        assert got["structures"][NAME]["total_return"] == pytest.approx(0.0165)
+        assert all(got["structures"][n]["trades"] == 0 and got["structures"][n]["total_return"] == 0.0 for n in NAMES if n != NAME)
+    for period in ("2019H2", "2020"):
+        stat = inner["stats"]["production"][period]
+        assert stat["trades"] == 1
+        assert stat["mid"] == pytest.approx(0.5)
+        assert stat["alpha0"] == pytest.approx(0.5)
+        assert stat["x"] == pytest.approx(0.0)
+    phi = inner["flex"]["production"]["phis"]["0.8"]  # PHIS = (0.80, 0.90, 0.95): the first key
+    assert set(phi["accounts"]) == {"2019H2", "2020"}
+    assert phi["accounts"]["2019H2"]["base"] == pytest.approx(0.0165)  # the no-fallback base at production factors: the same one trade
+    assert phi["accounts"]["2020"]["base"] == pytest.approx(0.0165)
