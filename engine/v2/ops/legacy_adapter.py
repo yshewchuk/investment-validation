@@ -1419,7 +1419,7 @@ def _action_render(parameters, root):
     scorer = Scorer(context=FeatureContext.load(context_tickers, years=years))
 
     as_of = resolved_as_of
-    horizon_days = int(parameters.get("horizon_days", 35))
+    horizon_days = _score_horizon(parameters, resolved_as_of)  # #2170: planned window end
     alt_strikes = int(parameters.get("alt_strikes", 1))
     board = pd.DataFrame(score_document.get("rows") or [])
     fill_alpha = float(board["fill"].iloc[0]) if len(board) and "fill" in board else 0.5

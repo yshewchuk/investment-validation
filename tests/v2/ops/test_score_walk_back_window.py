@@ -222,10 +222,13 @@ def test_decision_replay_with_a_walk_back_scores_the_window_from_the_resolved_se
     (tmp_path / "finality.json").write_text(json.dumps(_finality(RESOLVED)))
     calls = {}
 
+    # A second, pre-session row the population never listed: replay must drop it.
+    pre_session_row = dict(row, event_date="2026-10-29")
+
     def fake_score_calendar(as_of, *, horizon_days, alt_strikes, scorer, tickers, **kwargs):
         calls["as_of"] = str(pd.Timestamp(as_of).date())
         calls["horizon_days"] = horizon_days
-        return pd.DataFrame([row])
+        return pd.DataFrame([row, pre_session_row])
 
     monkeypatch.setattr(features_module.FeatureContext, "load",
                         staticmethod(lambda t, years: object()))
@@ -240,3 +243,7 @@ def test_decision_replay_with_a_walk_back_scores_the_window_from_the_resolved_se
     document = json.loads((tmp_path / "replay.json").read_text())
     assert document["session"] == RESOLVED
     assert document["population"] == ["BBB|STR-THRU|2026-10-30"]
+    assert [
+        (r["ticker"], r["strategy"], r["event_date"]) for r in document["replayed_rows"]
+    ] == [("BBB", "STR-THRU", "2026-10-30")]
+    assert document["findings"] == []
