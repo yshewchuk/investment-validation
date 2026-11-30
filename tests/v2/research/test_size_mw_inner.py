@@ -11,16 +11,27 @@ import pandas as pd
 import pytest
 
 from engine.v2.ops.errors import OpsError
-from experiments import size_mw_inner as inner, size_mw_prepare as prepare, size_pnl_driver as base
+from experiments import size_mw_inner as inner, size_mw_prepare as prepare, size_mw_tuning, size_pnl_driver as base
 from experiments import size_pnl_receipts as receipts
 from experiments import size_width_f_select as sel
 from experiments import size_width_f_store as fstore
+from experiments import size_width_sweep
 from experiments.fair_value_inputs import FairValueRefusal
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research import test_size_width_f_quotes as qt
 from tests.v2.research.test_size_mw_prepare import RECEIPT, RUN_MODULE, _argv, _expected_file, factory, isolated, passed_guard  # noqa: F401
 from tests.v2.research.test_size_width_a_run import _a_fill, _a_oracle, _constants
 from tests.v2.research.test_size_width_f_run import PLAN, _frames, _quote, _setup, _traded, m0, stubbed  # noqa: F401
+
+
+def _narrow(monkeypatch, ks=(1.0, 1.5)):
+    """Narrow the width grid of the inner stage to ``ks`` (plus arm E): each full-grid inner stage costs about 30 s."""
+    monkeypatch.setattr(size_mw_tuning, "new_sweep", lambda pricing: size_width_sweep.Sweep(ks=ks, pricing=pricing, ladder=True, choices=True))
+
+
+@pytest.fixture(autouse=True)
+def _narrow_grid(monkeypatch):
+    _narrow(monkeypatch)
 
 
 def _plan(*rows):
@@ -106,7 +117,7 @@ def test_the_happy_run_writes_the_month_files_and_a_bound_summary(tmp_path, monk
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
     pools = []
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: pools.append((rows.copy(), labels.copy())))
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels, **kw: pools.append((rows.copy(), labels.copy())))
     capsys.readouterr()
     summary = _inner(src, out, frames, pins, receipt)
     captured = capsys.readouterr()
@@ -124,9 +135,9 @@ def test_the_happy_run_writes_the_month_files_and_a_bound_summary(tmp_path, monk
     inputs = receipts.load_receipt(mdir / "receipts" / "inputs_inner.json")
     assert inputs["fill_model"]["fill_model_id"] == "A" and inputs["fill_model"]["variant"] == "primary"
     scored = pd.read_parquet(mdir / "scored" / "2024-02.parquet")
-    assert set(scored["k"]) == {1.0} and set(scored["event_id"]) <= {"E1", "E2"}
+    assert set(scored[scored["width_arm"] == "1.0"]["k"]) == {1.0} and set(scored["event_id"]) <= {"E1", "E2"}
     assert (scored["f_M0"] == 6.0).all() and (scored["implied_move"] == 5.0).all() and (scored["mcap_usd"] == 2e10).all()
-    taken = scored[scored["status"] == "taken"]
+    taken = scored[(scored["status"] == "taken") & (scored["width_arm"] == "1.0")]  # the P rule: k = 1 for every structure
     assert len(taken) >= 1
     chunk, pos = _chunk_2024()
     for rec in taken.to_dict("records"):

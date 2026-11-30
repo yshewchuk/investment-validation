@@ -1,5 +1,6 @@
 """Tier-4 out-of-sample refit, part 2 of W0b: refits each champion per fold on rows dated strictly before fold_start, then compares stored forecasts.
-Each fold trains only on rows dated before fold_start <= event date. Late-printing labels are not yet counted. Imported by tier4_oos_check."""
+Each fold trains only on rows dated before fold_start <= event date. Late-printing labels are counted as a caveat (tier4_oos_late), never a failure.
+Imported by tier4_oos_check."""
 import json, sys, time
 
 import numpy as np
@@ -8,7 +9,9 @@ import pandas as pd
 from engine.models.training import iv_crush, size_model
 from engine.models.training.common import SEED
 from engine.v2.contracts.data import TimeInterval
+from engine.v2.research._pricing import TradingCalendar
 from engine.v2.research._scan import _scan_interval, read_table
+from experiments.tier4_oos_late import bounds, by_year, crush_labels, fold_counts
 
 YEARS, MIN_TRAIN_ROWS, TOLERANCE, MAX_OBJECT_BYTES = (2015, 2025), 500, 1e-6, 512 << 20
 MODULES = {"pred_abs_move": size_model, "pred_iv_crush_30": iv_crush}
@@ -70,7 +73,7 @@ def load_refit(repo, snap, rows, inputs):
 
 
 def refit(t4, champions, rows, panel, events, daily, rec):
-    crush = iv_crush.crush_frame(events, daily)[["ticker", "event_date", iv_crush.TARGET]]
+    cal, crush = TradingCalendar(daily["date"].dropna().unique()), crush_labels(events, daily)
     # size_model.prepare nulls abs_move outside its BOUNDS, so those labels fail the finite-target filter below and never reach fit().
     frames = {"pred_abs_move": size_model.prepare(panel),
               "pred_iv_crush_30": panel.merge(crush, left_on=["ticker", "date"], right_on=["ticker", "event_date"], how="inner").drop(columns=["event_date"])}
@@ -83,6 +86,14 @@ def refit(t4, champions, rows, panel, events, daily, rec):
         scorable = frame[np.isfinite(frame[F].to_numpy(dtype=float)).all(axis=1)]
         trainable = scorable[np.isfinite(pd.to_numeric(scorable[module.TARGET], errors="coerce").to_numpy())]
         matches = scorable.drop_duplicates(["ticker", "date"])[["ticker", "date", *F]]
+        began = time.monotonic()
+        if p == "pred_iv_crush_30":
+            trainable = trainable.assign(print_lo=trainable["label_print"], print_hi=trainable["label_print"])
+        else:
+            lo, hi, _ = bounds(trainable[["ticker", "date"]].rename(columns={"date": "day"}), events, cal, "first_post_print")
+            trainable = trainable.assign(print_lo=lo, print_hi=hi)
+        _log(f"{p} label print dates for {len(trainable)} training rows in {time.monotonic() - began:.1f} s")
+        e_lo, e_hi, e_unknown = bounds(stored[p][["ticker", "event_date"]].rename(columns={"event_date": "day"}), events, cal, "last_pre_print")
         folds, bad_years = [], set()
         for month in months[p]:
             start = month.to_timestamp()
@@ -100,16 +111,26 @@ def refit(t4, champions, rows, panel, events, daily, rec):
                 diff[hit] = np.abs(pred - m.loc[hit, p].to_numpy(dtype=float))
             bad, finite = ~(diff <= TOLERANCE), diff[np.isfinite(diff)]
             bad_years |= {int(y) for y in m.loc[bad, "event_date"].dt.year}
+            late = fold_counts(train["print_lo"], train["print_hi"], e_lo.loc[fold.index], e_hi.loc[fold.index], e_unknown.loc[fold.index])
             folds.append({"fold_start": f"{start:%Y-%m-%d}", "rows": len(m), "train_rows": len(train),
                           "latest_train_date": None if latest is None else f"{latest:%Y-%m-%d}", "no_features": int((~hit).sum()),
-                          "mismatches": int(bad.sum()), "max_abs_diff": float(finite.max()) if finite.size else None})
+                          "mismatches": int(bad.sum()), "max_abs_diff": float(finite.max()) if finite.size else None, "late_labels": late})
             done += 1
             failing += bool(bad.any())
             now = time.monotonic()
             if done in (1, total) or now - last >= 30:
                 last, rate = now, done / max(now - started, 1e-9)
                 _log(f"folds done {done}/{total}, rate {rate:.3f}/s, ETA {(total - done) / rate:.0f} s, failures {failing}")
-        out[p] = {"folds": folds, "rows": sum(f["rows"] for f in folds), "mismatches": sum(f["mismatches"] for f in folds), "failed_years": sorted(bad_years)}
+        years = by_year(folds)
+        out[p] = {"folds": folds, "rows": sum(f["rows"] for f in folds), "mismatches": sum(f["mismatches"] for f in folds), "failed_years": sorted(bad_years),
+                  "late_labels_by_year": years}
+        late_years = [y for y in sorted(years) if years[y]["late_train_rows_max"] > 0]
+        for y in late_years:
+            r = years[y]
+            _log(f"{p} late labels (caveat, not a failure) year {y}: train rows {r['late_train_rows_min']}..{r['late_train_rows_max']}, "
+                 f"events {r['late_events_min']}..{r['late_events_max']}")
+        if not late_years:
+            _log(f"{p} late labels (caveat, not a failure): none")
     rec["refit"] = out
     for p, row in out.items():
         _log(f"{p} failed_years {row['failed_years']}")

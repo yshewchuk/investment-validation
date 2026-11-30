@@ -7,10 +7,12 @@ import pandas as pd
 import pytest
 
 from engine.portfolio import CAPITAL_PER_TRADE
+from experiments import experiment_windows
 from experiments import size_pnl_receipts as receipts
 from experiments import size_pnl_shortvol as sv
 from experiments import size_width_choices as choices
 from experiments import size_width_driver as driver
+from experiments import size_width_prereg
 from experiments import size_width_report as report
 from experiments.size_pnl_pool import build_pool
 from experiments.size_pnl_shortvol import Refusal
@@ -27,6 +29,12 @@ from tests.v2.research.test_size_width_sweep import CUR, DRAW, NAME, PRIOR, WIND
 PERIOD = "2024-06"
 MARKS = ["exit_value", "exit_value_mid", "pnl_dollars", "pnl_dollars_mid", "lots", "debit_dollars",
          "secured_per_contract", *choices.ALPHA_COLS]
+
+
+@pytest.fixture(autouse=True)
+def registered_windows(monkeypatch):
+    """run() reads the spec's windows block; the fake receipts' spec hash is "SPEC", so the spec under it carries the registered windows."""
+    monkeypatch.setattr(size_width_prereg, "load_spec", lambda spec_path=None: ({"windows": experiment_windows.REGISTERED.block()}, "SPEC"))
 
 
 def _chain(monkeypatch, **kwargs):

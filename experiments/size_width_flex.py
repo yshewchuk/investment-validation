@@ -6,9 +6,10 @@ import time
 from engine.pnl_sim import DRAWS
 from experiments.size_pnl_report import md_table
 from experiments.size_pnl_shortvol import NAMES, Refusal
-from experiments.size_width_band import PHIS, adopt, choose_phi
+from experiments.size_width_band import PHIS, WINDOW, adopt, choose_phi
 from experiments.size_width_fallback import FallbackSweep, accounts, recovery, t9
-from experiments.size_width_sweep import E_ARM, INNER, WINDOWS
+from experiments.experiment_windows import REGISTERED
+from experiments.size_width_sweep import E_ARM, WINDOWS, inner_names, inner_span, period_spans, tuning_label
 
 LABELS = ("production", "A", "B", "C", "D")  # arms with fixed per-structure factors (E has none)
 
@@ -33,21 +34,21 @@ def _t8_ok(t8):
     return all(isinstance(t8[k], list) for k in ("quantiles", "buckets", "declines")) and "deviation_unavailable" in t8
 
 
-def _inner_ok(got, factors):
+def _inner_ok(got, factors, names):
     phis, choice = got["phis"], got["choice"]
     return (got["factors"] == {n: float(factors[n]) for n in NAMES} and (choice["phi"] is None or choice["phi"] in PHIS)
             and isinstance(choice["flags"], list)
             and all(isinstance(phis[str(p)]["recovery"], dict) and isinstance(phis[str(p)]["t9"], list)
-                    and _accounts_ok(phis[str(p)]["accounts"], ("2023H2", "2024")) for p in PHIS))
+                    and _accounts_ok(phis[str(p)]["accounts"], names) for p in PHIS))
 
 
-def _set_ok(got, inner_label):
+def _set_ok(got, inner_label, outer_name):
     return (got["factors"] == inner_label["factors"] and got["choice"] == inner_label["choice"]
             and all(isinstance(got["phis"][str(p)]["t9"], list) and {"fallback", "base"} <= set(got["phis"][str(p)]["alpha"])
-                    and _accounts_ok(got["phis"][str(p)]["accounts"], ("2023H2", "2024", "2025")) for p in PHIS))
+                    and _accounts_ok(got["phis"][str(p)]["accounts"], (*inner_label["phis"][str(p)]["accounts"], outer_name)) for p in PHIS))
 
 
-def admit(inner_summary, bands, frozen, outer_body=None):
+def admit(inner_summary, bands, frozen, outer_body=None, windows=REGISTERED):
     """Refuses unless the fallback summaries belong to the frozen receipts: the inner summary (and ``outer_body`` when given) holds
     the tuning_band ``bands`` and the T8 tables, and its flex has each fixed-factor label of ``frozen`` with matching factors and
     well-formed results; the outer body's sets match the inner labels."""
@@ -55,25 +56,25 @@ def admit(inner_summary, bands, frozen, outer_body=None):
         flex_in = inner_summary["flex"]
         labels = {l for l in frozen if l in LABELS}
         ok = (inner_summary["bands"] == bands and _t8_ok(inner_summary["t8"]) and set(flex_in) == labels
-              and all(_inner_ok(flex_in[l], frozen[l]) for l in labels))
+              and all(_inner_ok(flex_in[l], frozen[l], inner_names(windows)) for l in labels))
         if outer_body is not None:
             fx = outer_body["flex"]
             ok = ok and (_t8_ok(outer_body["t8"]) and {"recommendation", "factors_label"} <= set(fx)
                          and isinstance(fx["adoption"], dict) and "adopt" in fx["adoption"]
                          and isinstance(fx["sets"], dict) and "production" in fx["sets"] and set(fx["sets"]) <= set(flex_in)
-                         and all(_set_ok(fx["sets"][l], flex_in[l]) for l in fx["sets"]))
+                         and all(_set_ok(fx["sets"][l], flex_in[l], windows.periods[-1][0]) for l in fx["sets"]))
     except (KeyError, TypeError, AttributeError, ValueError):
         ok = False
     if not ok:
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "fallback summaries do not match the frozen receipts", {"reason": "tuning_receipt_changed"})
 
 
-def _run(factor_sets, months, total, out, inputs_hash, sessions, pricing, ladder, tag, store=None):
+def _run(factor_sets, months, total, out, inputs_hash, sessions, pricing, ladder, tag, store=None, window=WINDOW):
     """{label: {phi: FallbackSweep}}; identical factor sets share their sweeps, and each month is simulated once for all of them."""
     built, keys = {}, {label: tuple(float(factors[n]) for n in NAMES) for label, factors in factor_sets.items()}
     for label, factors in factor_sets.items():
         if keys[label] not in built:
-            built[keys[label]] = {phi: FallbackSweep(factors, out, inputs_hash, phi, pricing=pricing, ladder=ladder) for phi in PHIS}
+            built[keys[label]] = {phi: FallbackSweep(factors, out, inputs_hash, phi, pricing=pricing, ladder=ladder, window=window) for phi in PHIS}
     sweeps = [sweep for by_phi in built.values() for sweep in by_phi.values()]
     for sweep in sweeps: sweep.store = store
     started = time.monotonic()
@@ -91,15 +92,15 @@ def _run(factor_sets, months, total, out, inputs_hash, sessions, pricing, ladder
     return {label: built[key] for label, key in keys.items()}
 
 
-def inner(factor_sets, months, total, base, out, inputs_hash, sessions, pricing):
-    """The 2023-24 stage per fixed-factor arm: per phi the recovery, accounts and T9, and the phi chosen from 2023-24 alone."""
-    chosen = {label: f for label, f in factor_sets.items() if label in LABELS}
+def inner(factor_sets, months, total, base, out, inputs_hash, sessions, pricing, windows=REGISTERED):
+    """The inner stage per fixed-factor arm: per phi the recovery, accounts and T9, and the phi chosen from the inner window alone."""
+    chosen, span, spans = {label: f for label, f in factor_sets.items() if label in LABELS}, inner_span(windows), period_spans(windows)
     result = {}
-    for label, by_phi in _run(chosen, months, total, out, inputs_hash, sessions, pricing, False, "inner", getattr(base, "store", None)).items():
-        rec = {phi: recovery(fb, base, INNER) for phi, fb in by_phi.items()}
+    for label, by_phi in _run(chosen, months, total, out, inputs_hash, sessions, pricing, False, "inner", getattr(base, "store", None), window=tuning_label(windows)).items():
+        rec = {phi: recovery(fb, base, span) for phi, fb in by_phi.items()}
         result[label] = {"factors": {n: float(k) for n, k in chosen[label].items()}, "choice": choose_phi(rec),
-                         "phis": {str(phi): {"recovery": rec[phi], "accounts": accounts(fb, base, {w: WINDOWS[w] for w in ("2023H2", "2024")}),
-                                             "t9": t9(fb, base, phi, INNER)} for phi, fb in by_phi.items()}}
+                         "phis": {str(phi): {"recovery": rec[phi], "accounts": accounts(fb, base, {w: spans[w] for w in inner_names(windows)}),
+                                             "t9": t9(fb, base, phi, span)} for phi, fb in by_phi.items()}}
     return result
 
 

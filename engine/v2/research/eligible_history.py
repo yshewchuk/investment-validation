@@ -306,6 +306,48 @@ def _rows(snapshot, prepared):
         yield rows
 
 
+_REF = TableContractRef(contract_id=CONTRACT.contract_id, definition_hash=CONTRACT.definition_hash)
+_SCHEMA = pa.schema([pa.field(c.name, query.arrow_type_for(c.physical_type), nullable=c.nullable)
+    for c in CONTRACT.columns])
+
+
+def _admit_object(size, total, limits):
+    """Refuse one object or the cumulative output beyond the explicit physical byte limits."""
+    if size > limits["max_object_bytes"] or total > limits["max_total_bytes"]:
+        raise fail("RESULT_LIMIT_EXCEEDED", "history output exceeds physical byte limits")
+
+
+def _target_record(store, rows, context_id, limits, admit):
+    """Encode one target's rows, admit the bytes, then publish one content-addressed fragment."""
+    sink = pa.BufferOutputStream()
+    pq.write_table(pa.Table.from_pylist(rows, schema=_SCHEMA), sink)
+    payload = sink.getvalue().to_pybytes()
+    admit(len(payload))
+    cap = limits["max_object_bytes"]
+    with pq.ParquetFile(pa.BufferReader(payload), thrift_string_size_limit=min(cap, 2**31 - 1),
+            thrift_container_size_limit=min(cap, 2**31 - 1)) as parquet:
+        expanded = sum(parquet.metadata.row_group(i).total_byte_size for i in range(parquet.num_row_groups))
+    if expanded > cap:
+        raise fail("RESULT_LIMIT_EXCEEDED", "history output exceeds native uncompressed read limit")
+    published = store.publish_bytes(payload, schema_ref="parquet_fragment.v1")
+    obj = ObjectRef(kind="parquet_fragment", object_id=published.artifact_id,
+        content_hash=published.content_hash, byte_size=published.byte_size)
+    inspected = objects.inspect_fragment(store, obj, CONTRACT, _REF, context_id)
+    return manifests.fragment_record(inspected, _REF, input_receipt_refs=(), import_request_hash=context_id)
+
+
+def _serial_records(store, snapshot, prepared, limits):
+    total, records = 0, []
+
+    def admit(size):
+        nonlocal total
+        total += size
+        _admit_object(size, total, limits)
+    for rows in _rows(snapshot, prepared):
+        records.append(_target_record(store, rows, prepared[0]["context_id"], limits, admit))
+    return records
+
+
 def _materialize(repository, snapshot, **request):
     """Reconstruct admission, then publish/reuse one immutable bounded context."""
     with stage("eligible history admission", report_refusals=True):
@@ -314,34 +356,12 @@ def _materialize(repository, snapshot, **request):
     existing = _existing(repository, context)
     if existing is not None:
         return {"context": context, "feature_snapshot": existing}
-    store, records = artifact_store(repository), []
-    ref = TableContractRef(contract_id=CONTRACT.contract_id, definition_hash=CONTRACT.definition_hash)
-    schema = pa.schema([pa.field(c.name, query.arrow_type_for(c.physical_type), nullable=c.nullable)
-        for c in CONTRACT.columns])
-    total_bytes = 0
+    store = artifact_store(repository)
     with stage("eligible history materialization"):
-        for rows in _rows(snapshot, prepared):
-            sink = pa.BufferOutputStream()
-            pq.write_table(pa.Table.from_pylist(rows, schema=schema), sink)
-            payload = sink.getvalue().to_pybytes()
-            total_bytes += len(payload)
-            if len(payload) > request["limits"]["max_object_bytes"] or total_bytes > request["limits"]["max_total_bytes"]:
-                raise fail("RESULT_LIMIT_EXCEEDED", "history output exceeds physical byte limits")
-            cap = request["limits"]["max_object_bytes"]
-            with pq.ParquetFile(pa.BufferReader(payload), thrift_string_size_limit=min(cap, 2**31 - 1),
-                    thrift_container_size_limit=min(cap, 2**31 - 1)) as parquet:
-                expanded = sum(parquet.metadata.row_group(i).total_byte_size for i in range(parquet.num_row_groups))
-            if expanded > cap:
-                raise fail("RESULT_LIMIT_EXCEEDED", "history output exceeds native uncompressed read limit")
-            published = store.publish_bytes(payload, schema_ref="parquet_fragment.v1")
-            obj = ObjectRef(kind="parquet_fragment", object_id=published.artifact_id,
-                content_hash=published.content_hash, byte_size=published.byte_size)
-            inspected = objects.inspect_fragment(store, obj, CONTRACT, ref, context["context_id"])
-            records.append(manifests.fragment_record(inspected, ref, input_receipt_refs=(),
-                import_request_hash=context["context_id"]))
-    logical = objects.partition_logical_hash(store, [r.object_ref for r in records], CONTRACT, ref,
+        records = _serial_records(store, snapshot, prepared, request["limits"])
+    logical = objects.partition_logical_hash(store, [r.object_ref for r in records], CONTRACT, _REF,
         context["context_id"])
-    manifest = manifests.dataset_manifest(ref, records, knowledge_mode="reconstructed",
+    manifest = manifests.dataset_manifest(_REF, records, knowledge_mode="reconstructed",
         coverage_receipt_refs=(), availability_evidence_refs=(),
         partition_logical_hashes={context["context_id"]: logical})
     output = manifests.snapshot_ref({TABLE: manifest}, calendar_version=snapshot.calendar_version,

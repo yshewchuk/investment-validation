@@ -13,13 +13,18 @@ from experiments import size_mw_arms as arms, size_mw_inner as inner, size_mw_pr
 from experiments import size_pnl_shortvol as sv
 from tests.v2.research import test_size_mw_prepare as mp
 from tests.v2.research import test_size_width_f_run as f_run
-from tests.v2.research.test_size_mw_inner import _chunk_2024, _inner, _prepare, _refused, _world  # noqa: F401
+from tests.v2.research.test_size_mw_inner import _chunk_2024, _inner, _narrow, _prepare, _refused, _world  # noqa: F401
 from tests.v2.research.test_size_mw_outer import _inner_done, _no_outer_writes, _outer, pools  # noqa: F401
 from tests.v2.research.test_size_mw_prepare import isolated  # noqa: F401
 from tests.v2.research.test_size_width_a_run import _a_oracle
 from tests.v2.research.test_size_width_f_run import _quote, m0, stubbed  # noqa: F401
 
 CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
+
+
+@pytest.fixture(autouse=True)
+def _narrow_grid(monkeypatch):
+    _narrow(monkeypatch)
 
 
 def _per_arm(m0_=0, m3=0, elog=0, nlog=0):
@@ -67,8 +72,8 @@ def test_the_population_is_the_intersection_of_every_arms_own_coverage(tmp_path,
 def test_arms_sharing_a_model_id_run_once_under_the_first_name(tmp_path, monkeypatch, m0, stubbed):  # noqa: ARG001
     real = base._prepare
 
-    def shared(src, stage, ids=None):  # N-log's role moves onto E-log's model: one model id, two names
-        roster, bound, production = real(src, stage, ids)
+    def shared(src, stage, ids=None, *admission):  # N-log's role moves onto E-log's model: one model id, two names
+        roster, bound, production = real(src, stage, ids, *admission)
         models = [{**m, "roles": [*m["roles"], "N-log"]} if m["model_id"] == "id-E-log" else m for m in roster["models"] if m["model_id"] != "id-N-log"]
         return {**roster, "models": models}, bound, production
     monkeypatch.setattr(base, "_prepare", shared)
@@ -87,8 +92,9 @@ def test_arms_sharing_a_model_id_run_once_under_the_first_name(tmp_path, monkeyp
 
 # ---- the arm binding's refusals: each writes nothing ---------------------------------------
 
+# periods differ from the block's names: windows_of refuses at the period-names check, before any outer-window rule
 @pytest.mark.parametrize("periods", [["2023H2", "2024"], []], ids=["ends_with_2024", "empty"])
-def test_periods_that_do_not_end_with_the_outer_year_refuse_windows_invalid_and_write_nothing(tmp_path, monkeypatch, m0, periods):
+def test_periods_differ_from_the_block_names_refuse_windows_invalid_and_write_nothing(tmp_path, monkeypatch, m0, periods):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     exc = _refused("windows_invalid", lambda: prepare.run(src, out, prereg=lambda: {**receipt, "periods": periods}))
     assert exc.code == "INVALID_EXPERIMENT_SPEC"
@@ -108,8 +114,8 @@ def test_an_unresolved_arm_wins_over_a_missing_input_of_an_earlier_arm(tmp_path,
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     real = base._prepare
 
-    def short(src_, stage, ids=None):  # M3's inputs are missing, and N-log has no role
-        roster, bound, production = real(src_, stage, ids)
+    def short(src_, stage, ids=None, *admission):  # M3's inputs are missing, and N-log has no role
+        roster, bound, production = real(src_, stage, ids, *admission)
         tables = {**bound["tables"], "id-M3": {"status": "excluded", "reason": "missing"}}
         return {**roster, "models": [m for m in roster["models"] if m["model_id"] != "id-N-log"]}, {**bound, "tables": tables}, production
     monkeypatch.setattr(base, "_prepare", short)
@@ -122,8 +128,8 @@ def test_an_excluded_arm_refuses_model_inputs_missing_and_names_the_arm(tmp_path
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     real = base._prepare
 
-    def excluded(src_, stage, ids=None):
-        roster, bound, production = real(src_, stage, ids)
+    def excluded(src_, stage, ids=None, *admission):
+        roster, bound, production = real(src_, stage, ids, *admission)
         return roster, {**bound, "tables": {**bound["tables"], "id-E-log": {"status": "excluded", "reason": "partial"}}}, production
     monkeypatch.setattr(base, "_prepare", excluded)
     exc = _refused("model_inputs_missing", lambda: prepare.run(src, out, prereg=lambda: receipt))
@@ -145,8 +151,8 @@ def test_an_arm_whose_inner_inputs_are_not_ready_refuses_model_inputs_missing(tm
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     real = base._prepare
 
-    def inner_partial(src_, stage, ids=None):  # M3's inner entry is partial; its outer entry stays ready
-        roster, bound, production = real(src_, stage, ids)
+    def inner_partial(src_, stage, ids=None, *admission):  # M3's inner entry is partial; its outer entry stays ready
+        roster, bound, production = real(src_, stage, ids, *admission)
         if stage == "inner": bound = {**bound, "tables": {**bound["tables"], "id-M3": {"status": "excluded", "reason": "partial"}}}
         return roster, bound, production
     monkeypatch.setattr(base, "_prepare", inner_partial)
@@ -170,7 +176,7 @@ def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts
         seen.append(table.copy())
         return real_pool(table, labels, plan, period)
     monkeypatch.setattr(inner, "pool_inputs", recorded_pool)
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: pooled.append(rows.copy()))
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels, **kw: pooled.append(rows.copy()))
     summary = _inner(src, out, frames, pins, receipt, model="M3")
     assert summary == {"stage": "inner", "model": "M3", "months": 1, "output_months": 1}
     assert len(seen) == 1 and set(seen[0].index.astype(str)) == {"E1", "E2", "E3", "E4"} and (seen[0]["pred_move"] == 5.5).all()
@@ -181,7 +187,11 @@ def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts
     assert not scored.empty
     assert set(scored["event_id"].astype(str)) == {"E1", "E2"}
     assert set(scored["structure"]) == {"TWIN-P", "TWIN-P5", "CND-PS", "BFLY-P", "BFLY-P5", "RAMP7", "CTR5"}
-    pairs = list(zip(scored["event_id"].astype(str), scored["structure"]))
+    assert set(scored["width_arm"]) == {"1.0", "1.5", "E"}
+    triples = list(zip(scored["event_id"].astype(str), scored["structure"], scored["width_arm"]))
+    assert len(triples) == 14 * 3 and len(set(triples)) == 14 * 3  # 2 events x 7 structures x 3 width arms, one row each
+    base_rows = scored[scored["width_arm"] == "1.0"]
+    pairs = list(zip(base_rows["event_id"].astype(str), base_rows["structure"]))
     assert len(pairs) == 14 and len(set(pairs)) == 14  # 2 events x 7 structures, one row each
     assert (scored["f_M3"] == 5.5).all()
     body = receipts.load_receipt(mdir / "receipts" / "inner_summary.json")
@@ -207,7 +217,7 @@ def test_the_m3_inner_taken_rows_match_an_independent_oracle_at_its_own_forecast
     _inner(src, out, frames, pins, receipt)  # M0 first
     _inner(src, out, frames, pins, receipt, model="M3")
     scored = pd.read_parquet(out / "models" / "M3" / "scored" / "2024-02.parquet")
-    taken = scored[scored["status"] == "taken"]
+    taken = scored[(scored["status"] == "taken") & (scored["width_arm"] == "1.0")]
     assert len(taken) >= 1
     chunk, pos = _chunk_2024()
     # Hand pin, TWIN-P on E1 at 5.5: width_moneyness = (5.5 / 100) / 1.5 = 0.0367 of spot 100, so up1 sits at 103.67 and snaps to the
@@ -309,8 +319,8 @@ def test_an_arm_table_that_moved_after_prepare_refuses_population_changed(tmp_pa
 
 def _rebound(real, arm, binding):
     """``real`` (base._prepare) with the table of ``arm``'s model (found by its role) given ``binding``; its rows and forecasts stay."""
-    def rebound(src, stage, ids=None):
-        roster, bound, production = real(src, stage, ids)
+    def rebound(src, stage, ids=None, *admission):
+        roster, bound, production = real(src, stage, ids, *admission)
         mid = next(m["model_id"] for m in roster["models"] if arm in m["roles"])
         return roster, {**bound, "tables": {**bound["tables"], mid: {**bound["tables"][mid], "binding": binding}}}, production
     return rebound
@@ -424,7 +434,7 @@ def test_an_arm_event_m0_lacks_is_never_simulated_pooled_or_scored(tmp_path, mon
         return real_sim(chunk, events, pool, **kw)
     monkeypatch.setattr(f_run, "_sim", recording)
     inner_pools = []
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: inner_pools.append(rows.copy()))
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels, **kw: inner_pools.append(rows.copy()))
     _inner(src, out, frames, pins, receipt, model="M0")
     pool_mark = len(inner_pools)
     m3_inner = _simulated_during(seen, lambda: _inner(src, out, frames, pins, receipt, model="M3"))
