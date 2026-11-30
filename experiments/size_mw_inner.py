@@ -1,4 +1,4 @@
-"""EXP-191 inner stage: an arm's stage under model A (M0, M3, E-log, N-log, Q_raw) at all 10 widths and arm E (S3). Manual-only: no production entrypoint calls it.
+"""EXP-191 inner stage: an arm's stage under model A (M0, BC, M3, E-log, N-log, Q_raw) at all 10 widths and arm E (S3). BC's table is M0's scaled by its bias ratios (size_mw_bias); Q_raw's is the population's own f_Q_raw. Manual-only: no production entrypoint calls it.
 Refusals in order: prereg, windows_invalid (the spec's windows), bounded, sources, model_unknown, the F run (before any quote read), population_missing, population_changed, reference_missing (an arm other than M0 needs M0's inner), then population_mismatch in the loop.
 Nothing is written before the reference check. Per output month: the E choices (`e_choices/`) first, then scored rows (every width arm, E's k per event), then labels. After the loop: A, B, D tuned and E summarised (tuning receipts), then the summary, written last (the commit). No resume or skip logic (a later slice)."""
 import os
@@ -10,26 +10,20 @@ import pandas as pd
 import pyarrow
 import pyarrow.parquet as pq
 
-from engine.calendar import UNSCHEDULED_CLOSURES, projected_trading_days
 from engine.pnl_sim import DRAWS
 from engine.v2.foundation import content_hash
 from engine.v2.models import frozen_state_io
 from engine.v2.ops.errors import fail
-from experiments import size_mw_arms as arms, size_mw_prepare as prepare, size_mw_prereg, size_mw_tuning as mw_tuning, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_straddle as straddle, size_width_choices as choices, size_width_driver as driver, size_width_f_report_inputs as report_inputs, size_width_f_select as select, size_width_f_store as store
+from experiments import size_mw_arms as arms, size_mw_bias as bias, size_mw_prepare as prepare, size_mw_prereg, size_mw_tuning as mw_tuning, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_straddle as straddle, size_width_choices as choices, size_width_driver as driver, size_width_f_report_inputs as report_inputs, size_width_f_select as select, size_width_f_store as store
+from experiments.size_mw_bias import label_cutoff
 from experiments.size_pnl_pool import build_pool
 from experiments.size_pnl_shortvol import Refusal
 
 HERE, _CONFLICT = Path(__file__).resolve().parent, "EXPERIMENT_IDENTITY_CONFLICT"
 
 def check_model(model):
-    """The arms in arms.MODELS are available; None and every other name refuse before any input is read."""
-    if model not in arms.MODELS: raise fail(_CONFLICT, "unknown model", details={"reason": "model_unknown"})
-
-def label_cutoff(plan_frame, period):
-    """C of month ``period``: the earlier of the month start and the last session before the month's first entry (whole plan)."""
-    first = pd.to_datetime(plan_frame.loc[pd.to_datetime(plan_frame["event_date"]).dt.to_period("M") == period, "entry_date"]).min()
-    days = [d for d in projected_trading_days(first - pd.Timedelta(days=15), first - pd.Timedelta(days=1)) if d.date().isoformat() not in UNSCHEDULED_CLOSURES]
-    return min(period.start_time, days[-1])
+    """The arms in arms.ARMS are available; None and every other name refuse before any input is read."""
+    if model not in arms.ARMS: raise fail(_CONFLICT, "unknown model", details={"reason": "model_unknown"})
 
 def pool_inputs(table, labels, plan_frame, period):
     """(C, the M0 rows dated before the month, the labels printed strictly before C): the month's pool (R6)."""
@@ -49,19 +43,25 @@ def _check_forecasts(table, stored, arm, cut=None):
     if not pd.DataFrame(built.values.tolist()).equals(pd.DataFrame(stored.reset_index(drop=True).values.tolist())): raise _refuse("population_changed", f"the {arm} forecasts differ from the prepared population")
 
 def _population(out, receipt, max_rows):
-    """The prepared population bound to this run: its fill model, its parquet's sha256 and every source file's sha256. The parquet is decoded only after these bind, and its footer bounds the decode."""
-    if not ((out / "receipts" / "population.json").is_file() and (out / "population.parquet").is_file()): raise _refuse("population_missing", "run the prepare stage first")
+    """The prepared population bound to this run: its fill model, its parquet's sha256, every source file's sha256, and receipts/bias_ratio.json (missing -> population_missing) bound by population.json's "bias_ratio" hash (else population_changed); for BC the rows and ratios are recomputed (bias_entries) and must hash to it. The parquet is decoded only after these bind, and its footer bounds the decode."""
+    if not ((out / "receipts" / "population.json").is_file() and (out / "population.parquet").is_file() and (out / "receipts" / "bias_ratio.json").is_file()): raise _refuse("population_missing", "run the prepare stage first")
     try:
         pop = receipts.load_receipt(out / "receipts" / "population.json")
         found = frozen_state_io.read_hashed(out / "population.parquet", decisions.MAX_DECISIONS_BYTES, "population.parquet is larger than MAX_DECISIONS_BYTES")
-        ok = found is not None and found[0] == "sha256:" + pop["population_sha256"] and pop["fill_model"] == receipt["fill_model"] and _sources_bind(pop["sources"])
-        if not ok: raise _refuse("population_changed", "population.json does not bind this population or its sources")
+        ok = found is not None and found[0] == "sha256:" + pop["population_sha256"] and pop["fill_model"] == receipt["fill_model"] and _sources_bind(pop["sources"]) and receipts.load_receipt(out / "receipts" / "bias_ratio.json")["content_hash"] == pop["bias_ratio"]
+        if not ok: raise _refuse("population_changed", "population.json does not bind this population, its sources or its bias_ratio.json")
         meta = pq.read_metadata(found[1])
-        if meta.schema.names != ["event_id", "event_date", *(f"f_{a}" for a in arms.MODELS), "pred_crush"] or meta.num_rows > max_rows or sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups)) > decisions.MAX_DECISIONS_BYTES: raise _refuse("population_changed", "population.parquet must have the prepared columns, at most the plan's rows, and at most MAX_DECISIONS_BYTES decoded")
+        if meta.schema.names != ["event_id", "event_date", *(f"f_{a}" for a in arms.ARMS), "pred_crush"] or meta.num_rows > max_rows or sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups)) > decisions.MAX_DECISIONS_BYTES: raise _refuse("population_changed", "population.parquet must have the prepared columns, at most the plan's rows, and at most MAX_DECISIONS_BYTES decoded")
         found[1].seek(0)
         parsed = pd.read_parquet(found[1])
     except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError, pyarrow.ArrowException) as exc: raise _refuse("population_changed", str(exc)) from exc
     return pop, parsed
+
+def bias_entries(src, pop, windows):
+    """BC's monthly ratios through January of the outer year (and the labels read for them), recomputed and bound to the prepared population's bias_ratio hash; else population_changed."""
+    body, labels = bias.fixed(src, windows)
+    if receipts.receipt_hash(body) != pop["bias_ratio"]: raise _refuse("population_changed", "the BC rows or ratios differ from the prepared population's")
+    return dict(body["months"]), labels
 
 def summary_of(out, arm, stage, inputs_hash, reason):
     """The committed ``stage`` summary of ``arm`` under these inputs, with its sources still bound; any failure to read or bind it is ``reason``."""
@@ -112,6 +112,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
     ids = set(src.plan_frame["event_id"].astype(str)) & set(stored["event_id"].astype(str))  # the population E: every table, pool and comparison is on it
     table, arm_binding = arms.stage_table(src, "inner", pop, model, loaded["table"], stored, receipt)
     table = table[table.index.astype(str).isin(ids)]
+    if model == "BC": table = bias.scale(table, bias_entries(src, pop, windows)[0])  # each row at its own month's r, before any check or pool
     _check_forecasts(table, stored, model, pd.Timestamp(windows.inner_end))  # rows before inner_end only: the outer year's forecasts are the outer stage's to bind
     if model != "M0": _check_forecasts(loaded["table"][loaded["table"].index.astype(str).isin(ids)], stored, "M0", pd.Timestamp(windows.inner_end))  # every common row is in the reloaded M0 table, so facts_all holds its complete facts (E is within M0's rows)
     bound = {"population_receipt": pop["content_hash"], "population_sha256": pop["population_sha256"], "fill_model": f.binding}
