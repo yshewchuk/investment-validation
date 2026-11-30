@@ -470,3 +470,69 @@ The PLANNED row is registered by the supervisor after A6-5; the spec hash change
 6. **Unchanged:** the roster, pairs, populations E and E_str, G_PROD, the synthetic T11 controls, the audit table and the other A6 slices. Rows in decisions without a mid column (an older run) fall back to the stored primary marks and the report says the harsh section is `not_testable`.
 
 **Standard-tool check.** `engine.fills.breakeven_alpha` and `FillModel` are called, not copied; the new module only sums stored endpoint columns and formats the table.
+
+## Amendment 8 (2026-11-30): widened study on v15 (DRAFT, not registrable)
+
+**Post-hoc: the 2023-2025 results had been seen.** Rules are `guides/experiment_widening_design.md`; `spec.yaml` holds `windows`, a record of the approved limits (`widening`; no EXP-188 code reads it, the capture request enforces them) and the replaced text (`preregistered_original.pre_widening`). Changed: v15 replaces v14; pools from 2016 (except possibly G_PROD's gate pool, open question 1); inner 2016H2-2024, outer 2025; quarters 2016Q3-2025Q4; every full year is 2017-2025 (2016H2 is partial). Unchanged: pairs, G_PROD (2025 straddle only), the 2023-2024 synthetic T11 control, `preregistered_at` and registration refusals. The chain, W0a and W0b have not run. It adds one `amendments` entry, so it needs one new PLANNED row (the supervisor's).
+
+### Open questions (user; block registration)
+
+1. **G_PROD pool floor** (#3233). `size_pnl_gprod.month_decider` calls `pool_history` with its default floor, 2023-01-01; the widened pools start at 2016-01-01. (a) Keep 2023: no code, G_PROD's pool rule as registered, but H3 compares books on different floors. (b) Follow `windows.data_start`: one common support, as design section 2 says, but needs a small code slice before registration and can move G_PROD's 2025 picks. Not decided here; `pool.g_prod_pool_floor` is `TBD-user`.
+2. **Late-printing labels** (#3219): fail or accept, decided from the W0b counts (`TBD-user` after W0b).
+
+### To confirm before registration
+
+- Design section 9 Q9 keeps v14's 12.5 plus 6 GB swap run cap. The capture `params.json` records a later user approval (2026-11-29): 24 GB RSS, no swap, for v15 run and report on the cloud box. Operational, not sealed.
+- Design names generation 106. `capture_manifest.json` (2026-11-29) names generation 108, `snap_566ee073136116ed428dbd1b0d2cd49e` (re-copied for price history, per the capture notes). v15 binds the bounds child through the sealed plan.
+- `params.json` approvals approve `metadata_limits`; its `metadata_limits_status` field still says pending.
+
+### Missing check code
+
+W0a counts chain keys only (tier-4 and crush-label counts: #3217). W0b has no v2-equality stage, so it exits 3 `incomplete` and cannot pass (#3219). Both must land first.
+
+### Placeholders: chain
+
+Run by the supervisor: `bash run_chain.sh` (capture tooling outside the repo). `$OUT` is its output directory. `$BR` is `python3 tools/bounded_run.py --heavy --max-rss-gb 6.5 --`; Python commands run from the pinned worktree. `config15.json` is the section 13 sources config: `catalog` and `store_root` under `$OUT/root`, `spec` `$OUT/spec.json`, `plan_ref` `$OUT/plan-ref.json`, `snapshot_id` and `production_hash` from the rows below, and `crush_snapshot_id` from the crush row.
+
+| Quantity | Value | Command |
+| --- | --- | --- |
+| v15 snapshot id | TBD-from-chain | `cat $OUT/bounded_snapshot_id.txt` |
+| `production_hash` | TBD-from-chain | `python3 -c 'import sys,sqlite3; from engine.v2.data.repository import Repository as R; from engine.v2.foundation import ArtifactStore as S; c=sqlite3.connect(f"file:{sys.argv[1]}/catalog.sqlite?mode=ro",uri=True); c.row_factory=sqlite3.Row; print(R(c,S(sys.argv[1]),pin_snapshots=True).resolve(sys.argv[2]).table_versions["tier4_forecasts"].manifest_hash)' $OUT/root $(cat $OUT/bounded_snapshot_id.txt)` |
+| Crush snapshot id, coverage | TBD-from-chain | `cat $OUT/iv_target_snapshot_id.txt; jq . $OUT/iv_target_coverage.json` |
+| Dropped tickers (limit 0.05) | TBD-from-chain | `jq '{dropped,dropped_fraction}' $OUT/manifest_dropped.json` |
+| Retained events per year; 2025/2024 (floor 0.5) | TBD-from-chain | `jq .retained_by_year $OUT/plan_2010-01-01.json` |
+| Event count, hash | TBD-from-chain | `wc -w < $OUT/event_ids.txt; cat $OUT/events_sha.txt` |
+| History limits | TBD-from-chain | `jq . $OUT/history_limits.json` |
+| Six `extra_refits` ids | TBD-from-chain | `jq . $OUT/extra_refits.json` |
+| Plan, registration, seal, panel ids (`expected.json`) | TBD-from-chain | `cat $OUT/plan-ref.json; grep '^{' $OUT/seal.out \| tail -1`, then runbook "Before any run" item 1 |
+| 2025 gate-inputs sha256 (gate fold stays pinned) | TBD-from-chain | `$BR python3 -m experiments.size_pnl_gate_fold inputs --year 2025 --admitted-events admitted_2025.json --out gate_inputs_2025.parquet && sha256sum gate_inputs_2025.parquet` (the supervisor writes `admitted_2025.json`: the v15 sources' admitted 2025 ids) |
+
+### Placeholders: W0a
+
+`$BR python3 -m experiments.widen_coverage --sources-config config15.json --out coverage.json`, then `jq '.years, .years_below_floor' coverage.json`. A year under 0.45 chain share goes to the user.
+
+| Year | Admitted events | Chain share | Plus tier-4 (#3217) | Plus crush label (#3217) |
+| --- | --- | --- | --- | --- |
+| 2016 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+| 2017 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+| 2018 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+| 2019 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+| 2020 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+| 2021 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+| 2022 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+| 2023 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+| 2024 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+| 2025 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+
+### Placeholders: W0b
+
+`$BR python3 -m experiments.tier4_oos_check --catalog $OUT/root/catalog.sqlite --store-root $OUT/root --snapshot-id $(cat $OUT/bounded_snapshot_id.txt) --out $OUT/tier4_oos.json`, then `jq '{status, failure, row_checks, refit: ((.refit // {}) | map_values({mismatches, failed_years, late_labels_by_year, max_abs_diff: ([.folds[].max_abs_diff] | max)}))}' $OUT/tier4_oos.json`.
+
+| Quantity | `pred_abs_move` | `pred_iv_crush_30` |
+| --- | --- | --- |
+| Status, v2 equality (one receipt) | TBD-from-W0b | TBD-from-W0b |
+| Row-check failed years | TBD-from-W0b | TBD-from-W0b |
+| Refit mismatches, largest difference, failed years | TBD-from-W0b | TBD-from-W0b |
+| Late-label train rows and events, per year (min, max) | TBD-from-W0b | TBD-from-W0b |
+
+W0b must pass before the PLANNED row. A failure goes to the user.
