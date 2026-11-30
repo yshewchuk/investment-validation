@@ -255,7 +255,7 @@ def test_capture_merges_px_and_every_tier1_retrieval_for_the_same_ticker(tmp_pat
     conn, clock, store, _base = _base_snapshot(tmp_path)
     source_root = tmp_path / "legacy"
     _write_tier1(source_root, "AAPL", {"2024-01-01": 100.0}, key="k1",
-                fetched_at="2024-01-01T00:00:00+00:00")
+                fetched_at="2024-01-01T23:00:00+00:00")
     px_path = _write_px(source_root, "AAPL", {"2024-01-01": 100.5})
     os.utime(px_path, (_epoch("2024-02-01T00:00:00+00:00"),) * 2)
     _write_tier1(source_root, "AAPL", {"2024-01-01": 101.0}, key="k2",
@@ -329,7 +329,7 @@ def test_capture_multiple_dated_tier1_retrievals_captured_in_fetched_at_order_wh
     _write_tier1(source_root, "AAPL", {"2024-01-01": 100.0}, key="kb",
                 fetched_at="2024-03-01T00:00:00+00:00")
     _write_tier1(source_root, "AAPL", {"2024-01-01": 101.0}, key="k3",
-                fetched_at="2024-01-01T00:00:00+00:00")
+                fetched_at="2024-01-01T23:00:00+00:00")
     _write_tier1(source_root, "AAPL", {"2024-01-01": 102.0}, key="ka",
                 fetched_at="2024-02-01T00:00:00+00:00")
     report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
@@ -361,7 +361,7 @@ def test_capture_rerun_after_multiple_retrievals_is_a_no_op(tmp_path):
     conn, clock, store, _base = _base_snapshot(tmp_path)
     source_root = tmp_path / "legacy"
     _write_tier1(source_root, "AAPL", {"2024-01-01": 100.0}, key="k1",
-                fetched_at="2024-01-01T00:00:00+00:00")
+                fetched_at="2024-01-01T23:00:00+00:00")
     _write_tier1(source_root, "AAPL", {"2024-01-01": 101.0}, key="k2",
                 fetched_at="2024-02-01T00:00:00+00:00")
     first = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
@@ -1031,7 +1031,7 @@ def test_materialize_price_series_writes_non_nan_columns_from_tier1_source(tmp_p
     conn, clock, store, _base = _base_snapshot(tmp_path)
     source_root = tmp_path / "legacy"
     _write_tier1(source_root, "AAPL", {"2024-01-01": 100.0, "2024-01-02": 101.0}, key="k1",
-                fetched_at="2024-01-01T00:00:00+00:00",
+                fetched_at="2024-01-02T23:00:00+00:00",
                 adj_close={"2024-01-01": 99.0, "2024-01-02": 100.0})
     report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
     repository = Repository(conn, store)
@@ -1206,9 +1206,9 @@ def test_materialize_price_series_respects_the_jobs_own_cutoff_not_a_maximal_one
     conn, clock, store, _base = _base_snapshot(tmp_path)
     source_root = tmp_path / "legacy"
     _write_tier1(source_root, "AAPL", {"2024-01-01": 100.0}, key="a",
-                fetched_at="2024-01-01T00:00:00+00:00")
+                fetched_at="2024-01-01T23:00:00+00:00")
     _write_tier1(source_root, "AAPL", {"2024-01-01": 200.0, "2024-06-01": 300.0}, key="b",
-                fetched_at="2024-06-01T00:00:00+00:00")
+                fetched_at="2024-06-03T00:00:00+00:00")
     report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
     assert report["by_outcome"] == {"added": 2}
     repository = Repository(conn, store)
@@ -1331,3 +1331,133 @@ def test_a_later_restatement_leaves_scale_invariant_runup_features_unchanged(tmp
         restated_value = restated_features[name]
         assert abs(restated_value - original_value) <= 1e-9 * max(
             abs(restated_value), abs(original_value), 1.0), (name, restated_value, original_value)
+
+
+# --------------------------------------------------------------------------
+# bar finality (#1491): a Tier-1 bar dated D is stored only when its own
+# retrieval's fetched_at is strictly after D's 16:00 ET close + 30 minutes
+# --------------------------------------------------------------------------
+
+
+def test_capture_omits_bars_whose_session_was_not_final_at_fetch(tmp_path, capsys):
+    conn, clock, store, _base = _base_snapshot(tmp_path)
+    source_root = tmp_path / "legacy"
+    _write_tier1(source_root, "AAPL",
+                 {"2026-10-23": 100.0, "2026-10-26": 101.0, "2026-10-27": 102.0},
+                 key="k1", fetched_at="2026-10-27T17:36:00+00:00")
+    body_path = source_root / "data" / "raw" / "fetch" / "yfinance" / "k1" / "k1.body.gz"
+    body_before = body_path.read_bytes()
+
+    report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    assert report["by_outcome"] == {"added": 1}
+    assert report["failed_tickers"] == 0
+    assert report["rows_added"] == 2
+    stored = _scan_price_history(conn, store, report["result_snapshot_id"])
+    assert set(stored["date"]) == {"2026-10-23", "2026-10-26"}
+    err = capsys.readouterr().err
+    assert "omitted 1 unfinished-session bars" in err
+    assert "of 1 tickers" in err
+    assert body_path.read_bytes() == body_before
+
+
+@pytest.mark.parametrize("rows, fetched_at, expected_dates", [
+    ({"2026-10-26": 101.0, "2026-10-27": 102.0}, "2026-10-27T20:30:00+00:00", {"2026-10-26"}),
+    ({"2026-10-26": 101.0, "2026-10-27": 102.0}, "2026-10-27T20:30:01+00:00",
+     {"2026-10-26", "2026-10-27"}),
+    ({"2026-10-26": 101.0, "2026-10-27": 102.0}, "2026-10-27T20:30:01",
+     {"2026-10-26", "2026-10-27"}),
+    ({"2026-01-05": 100.0, "2026-01-06": 101.0}, "2026-01-06T21:30:00+00:00", {"2026-01-05"}),
+    ({"2026-01-05": 100.0, "2026-01-06": 101.0}, "2026-01-06T21:30:01+00:00",
+     {"2026-01-05", "2026-01-06"}),
+])
+def test_bar_finality_boundary_is_strict_at_the_cutoff(tmp_path, rows, fetched_at, expected_dates):
+    conn, clock, store, _base = _base_snapshot(tmp_path)
+    source_root = tmp_path / "legacy"
+    _write_tier1(source_root, "AAPL", rows, key="k1", fetched_at=fetched_at)
+
+    report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    stored = _scan_price_history(conn, store, report["result_snapshot_id"])
+    assert set(stored["date"]) == expected_dates
+
+
+def test_capture_omits_a_bar_dated_after_the_fetch_date(tmp_path):
+    conn, clock, store, _base = _base_snapshot(tmp_path)
+    source_root = tmp_path / "legacy"
+    _write_tier1(source_root, "AAPL", {"2026-10-26": 101.0, "2026-10-28": 103.0},
+                 key="k1", fetched_at="2026-10-27T23:00:00+00:00")
+
+    report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    assert report["rows_added"] == 1
+    stored = _scan_price_history(conn, store, report["result_snapshot_id"])
+    assert set(stored["date"]) == {"2026-10-26"}
+
+
+def test_later_post_close_retrieval_stores_the_final_bar_exactly_once(tmp_path):
+    conn, clock, store, _base = _base_snapshot(tmp_path)
+    source_root = tmp_path / "legacy"
+    _write_tier1(source_root, "AAPL", {"2026-10-26": 101.0, "2026-10-27": 7.0},
+                 key="k1", fetched_at="2026-10-27T17:36:00+00:00")
+    first = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    stored = _scan_price_history(conn, store, first["result_snapshot_id"])
+    assert set(stored["date"]) == {"2026-10-26"}
+
+    _write_tier1(source_root, "AAPL", {"2026-10-26": 101.0, "2026-10-27": 9.0},
+                 key="k2", fetched_at="2026-10-28T04:15:00+00:00")
+    second = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    assert second["by_outcome"] == {"added": 1, "duplicate_source_hash": 1}
+    stored = _scan_price_history(conn, store, second["result_snapshot_id"])
+    final_bar = stored[stored["date"] == "2026-10-27"]
+    assert list(final_bar["close_adj"]) == [9.0]
+
+
+def test_unreadable_fetched_at_refuses_only_that_retrieval(tmp_path):
+    conn, clock, store, _base = _base_snapshot(tmp_path)
+    source_root = tmp_path / "legacy"
+    _write_tier1(source_root, "BAD", {"2026-10-26": 50.0}, key="kb", fetched_at="not-a-time")
+    _write_tier1(source_root, "AAPL", {"2026-10-26": 101.0}, key="ka",
+                 fetched_at="2026-10-27T23:00:00+00:00")
+
+    report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    assert report["failures"] == [{"ticker": "BAD", "error": "CONTRACT_MISMATCH"}]
+    assert report["by_outcome"] == {"added": 1, "error": 1}
+    stored_aapl = _scan_price_history(conn, store, report["result_snapshot_id"])
+    assert set(stored_aapl["date"]) == {"2026-10-26"}
+    stored_bad = _scan_price_history(conn, store, report["result_snapshot_id"], ticker="BAD")
+    assert stored_bad.empty
+
+
+def test_live_px_date_is_not_replaced_by_a_retrieval_fetched_before_its_close(tmp_path):
+    conn, clock, store, _base = _base_snapshot(tmp_path)
+    source_root = tmp_path / "legacy"
+    px_path = _write_px(source_root, "AAPL", {"2026-10-26": 101.0, "2026-10-27": 102.0})
+    os.utime(px_path, (_epoch("2026-10-27T16:00:00+00:00"),) * 2)
+    first = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    assert first["by_outcome"] == {"added": 1}
+
+    _write_tier1(source_root, "AAPL", {"2026-10-26": 101.0, "2026-10-27": 7.0},
+                 key="k1", fetched_at="2026-10-27T17:36:00+00:00")
+    second = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    assert second["by_outcome"] == {"duplicate_source_hash": 1, "error": 1}
+    assert second["failures"] == [{"ticker": "AAPL", "error": "CONTRACT_MISMATCH",
+                                   "details": {"missing_count": 1,
+                                               "missing_dates": ["2026-10-27"]}}]
+    stored = _scan_price_history(conn, store, second["result_snapshot_id"])
+    assert sorted(stored["date"]) == ["2026-10-26", "2026-10-27"]
+    assert sorted(stored["close_adj"]) == [101.0, 102.0]
+
+
+def test_a_retrieval_with_only_unfinished_bars_stores_nothing(tmp_path):
+    conn, clock, store, _base = _base_snapshot(tmp_path)
+    source_root = tmp_path / "legacy"
+    _write_tier1(source_root, "NEW", {"2026-10-27": 102.0}, key="kn",
+                 fetched_at="2026-10-27T17:36:00+00:00")
+    _write_tier1(source_root, "AAPL", {"2026-10-26": 101.0}, key="ka",
+                 fetched_at="2026-10-27T23:00:00+00:00")
+
+    report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    assert report["failed_tickers"] == 0
+    assert report["by_outcome"] == {"added": 1, "no_change": 1}
+    assert report["rows_added"] == 1
+    assert _scan_price_history(conn, store, report["result_snapshot_id"], ticker="NEW").empty
+    stored_aapl = _scan_price_history(conn, store, report["result_snapshot_id"])
+    assert set(stored_aapl["date"]) == {"2026-10-26"}
