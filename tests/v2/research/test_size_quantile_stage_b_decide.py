@@ -1,7 +1,8 @@
-"""EXP-190 Stage B slice K4a (experiments.size_quantile_stage_b_decide), driven through run_module.run with the REAL
-enter_twin_p and decide_twin_p, on synthetic chains, donors and M0 rows written here (tmp_path only, never data/). The
-frame the real decide_twin_p returns is captured by a wrapper on run_module.decide_twin_p. Expected values are literals
-or the hand oracle below, never computed by the code under test."""
+"""EXP-190 Stage B slice K4b (experiments.size_quantile_stage_b_decide), driven through run_module.run with the REAL
+enter_twin_p and decide_twin_p, on synthetic chains, donors, M0 rows and quantile levels written here (tmp_path only,
+never data/). The documents the real decide_twin_p returns are captured by a wrapper on run_module.decide_twin_p.
+Expected values are literals or the hand oracle below, never computed by the code under test."""
+import json
 import math
 import types
 
@@ -9,6 +10,7 @@ import pandas as pd
 import pytest
 
 from engine.pnl_sim import MIN_POOL
+from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import fail
 from experiments import size_pnl_readers as readers
 from experiments import size_quantile_stage_b_decide as decide_mod
@@ -32,6 +34,53 @@ DEFAULT_DONORS = [(DONOR_DAY, 6.0)] * 300
 # T_NOM0 has no M0 row; T_W05 has M0 pred 0.5, which the entry declines as too narrow (width_declined).
 TARGETS = [("T_AAA", "AAA", *FEB), ("T_BBB", "BBB", *FEB), ("T_CCC", "CCC", *FEB), ("T_NOM0", "AAA", *FEB),
            ("T_W05", "AAA", *FEB)]
+
+
+DECISION_COLS = ["event_id", "structure", "month", "status", "reason", "score", "cutoff", "take", "debit"]
+SOURCES = ("Q", "Q_raw")
+# Quantile levels in the order of the stored level columns. (q75 - q25) / q50 is r, with q50 = 1.0. Every universe
+# event's R is R_HIST, so the history median is exactly 0.40; T_AAA's Q_raw is R_ABOVE, above that median.
+R_HIST, R_ABOVE = 0.40, 0.60
+
+
+def _lv(r):
+    return [1.0, 1.0 - r / 2, 1.0, 1.0, 1.0, 1.0 + r / 2, 1.0]
+
+
+DEFAULT_OVER = {("T_AAA", "Q_raw"): ("ok", _lv(R_ABOVE))}
+
+
+def _rows(events, over):
+    """One quantile row per event and source at R_HIST, except ``over`` maps (event, source) to (status, levels), or to
+    None for no row."""
+    out = []
+    for eid, *_ in events:
+        for s in SOURCES:
+            cell = over.get((eid, s), ("ok", _lv(R_HIST)))
+            if cell is not None:
+                out.append({"event_id": eid, "source": s, "status": cell[0], "levels": cell[1]})
+    return out
+
+
+def _quant_doc(events, over, sealed):
+    """A hand-built stage_b_quantiles document, bound to ``sealed``, with its content hash."""
+    body = {"schema_version": "stage_b_quantiles.v1", "inputs": {"sealed_binding": sealed}, "rows": _rows(events, over)}
+    return {**body, "content_hash": content_hash(body)}
+
+
+def _arm(doc, arm, source=None):
+    """The rows of one arm of a decisions document, found by its descriptor, in event order."""
+    (arm_id,) = [a for a, d in doc["arms"].items() if d["arm"] == arm and d["source"] == source]
+    return pd.DataFrame([r for r in doc["rows"] if r["arm_id"] == arm_id], columns=DECISION_COLS, dtype=object)
+
+
+def _rows_of(w, arm, source=None):
+    return _arm(w.docs[-1]["decisions"], arm, source).set_index("event_id")
+
+
+def _tf_row(w, eid, source):
+    (row,) = [r for r in w.docs[-1]["tf_ratio"]["rows"] if r["event_id"] == eid and r["source"] == source]
+    return row
 
 
 def _history(drop=()):
@@ -64,7 +113,7 @@ def _donor_frames(spec, event_day="2023-03-01", crush=-12.0):
 
 
 def _world(tmp_path, monkeypatch, events, *, donors=DEFAULT_DONORS, donor_day="2023-03-01", bad_lead=(), facts=None,
-           facts_error=None, frames=None, crush=-12.0):
+           facts_error=None, frames=None, crush=-12.0, quant_over=None):
     """The real driver over the fills fixtures. M0 pred is 6.0 for every plan event except T_NOM0 (no row) and T_W05
     (0.5). Facts: pre_iv30 30.0 and mcap 5e10, the CCC history and T_CCC mcap 1e9, then ``facts`` (event -> column
     overrides). Labels are donor labels only, with realised crush ``crush``. ``bad_lead`` events have a horizon-2
@@ -73,15 +122,18 @@ def _world(tmp_path, monkeypatch, events, *, donors=DEFAULT_DONORS, donor_day="2
     plan = qt._plan(*events)
     pred = {e: (0.5 if e == "T_W05" else 6.0) for e in ids if e != "T_NOM0"}
     w = sbe._world_for(tmp_path, monkeypatch, _frames(events) if frames is None else frames, plan, pred)
-    w.frames = []
+    w.frames, w.docs = [], []
+    w.quant = _quant_doc(events, {**DEFAULT_OVER, **(quant_over or {})}, sealed=w.sealed)
     real = decide_mod.decide_twin_p
 
-    def capture(fill):
-        frame = real(fill)
-        w.frames.append(frame)
-        return frame
+    def capture(fill, quantiles, spec, spec_hash, run_inputs_hash, out_dir):
+        docs = real(fill, quantiles, spec, spec_hash, run_inputs_hash, out_dir)
+        w.docs.append(docs)
+        w.frames.append(_arm(docs["decisions"], "P0"))
+        return docs
 
     monkeypatch.setattr(run_module, "decide_twin_p", capture)
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *a, **k: {"document": w.quant, "pools": {}})
     donor_events, w.labels = _donor_frames(donors, donor_day, crush)
     plan_rows = pd.DataFrame({"event_id": list(pred), "pred_abs_move": list(pred.values()),
                               "pred_iv_crush_30": -12.0, "horizon_sessions": 1})
@@ -115,6 +167,7 @@ def _world(tmp_path, monkeypatch, events, *, donors=DEFAULT_DONORS, donor_day="2
         src = base(config)
         src.admitted, src.fetch, src.facts, src.target_events = admitted, fetch, facts_of, targets
         src.production_hash = src.production_table_hash = "m0-hash"
+        src.crush_snapshot_id = "crush-1"
         return src
 
     monkeypatch.setattr(fills, "load_sources", load_sources)
@@ -137,14 +190,15 @@ def _pick(rows, eid):
 # ---------------------------------------------------------------------------
 
 
-def test_the_walking_skeleton_decides_every_event_in_one_frame_and_publishes_only_the_fill_inputs(tmp_path, monkeypatch):
+def test_the_walking_skeleton_decides_every_event_in_one_frame_and_publishes_every_document(tmp_path, monkeypatch):
     events = _history() + TARGETS
     w = _world(tmp_path, monkeypatch, events)
     out = tmp_path / "out"
     assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
-    assert sorted(p.name for p in out.iterdir()) == [sbf.NAME, "stage_b_run_inputs.json"]
+    assert sorted(p.name for p in out.iterdir()) == [
+        "stage_b_decisions.json", sbf.NAME, "stage_b_run_inputs.json", "stage_b_tf_ratio.json"]
     assert len(w.frames) == 1
-    assert list(w.frames[0].columns) == decide_mod.DECISION_COLS
+    assert list(w.frames[0].columns) == DECISION_COLS
     assert list(w.frames[0]["event_id"]) == sorted(e for e, *_ in events)
     rows = _only(w)
     aaa = rows.loc["T_AAA"]
@@ -267,7 +321,8 @@ def test_a_late_failure_propagates_with_no_frame_and_publishes_only_the_fill_inp
 
 
 def test_decide_refuses_a_fill_whose_entry_coverage_is_not_printed():
-    err = _refusal(lambda: decide_mod.decide_twin_p(types.SimpleNamespace(entry_state=None)))
+    err = _refusal(lambda: decide_mod.decide_twin_p(types.SimpleNamespace(entry_state=None), None, None, None, None,
+                                                    None))
     assert _reason(err) == "entry_coverage_unprinted"
 
 
@@ -302,11 +357,11 @@ def test_another_structures_universe_scores_do_not_move_the_twin_p_cutoff(tmp_pa
     w = _world(tmp_path, monkeypatch, events)
     decide = run_module.decide_twin_p
 
-    def relabel(fill):
+    def relabel(fill, *args):
         rows, entry_events = fill.entry_state
         other = rows["event_id"].astype(str).str.startswith("X")
         fill.entry_state = (rows.assign(structure=rows["structure"].mask(other, "OTHER")), entry_events)
-        return decide(fill)
+        return decide(fill, *args)
 
     monkeypatch.setattr(run_module, "decide_twin_p", relabel)
     out = tmp_path / "out"
@@ -540,11 +595,11 @@ def test_a_missing_spread_is_undetermined_even_when_the_score_is_below_the_bar(t
     w = _world(tmp_path, monkeypatch, _history() + TARGETS)
     decide = run_module.decide_twin_p
 
-    def unspread(fill):
+    def unspread(fill, *args):
         rows, entry_events = fill.entry_state
         blank = rows["event_id"].astype(str) == "T_BBB"
         fill.entry_state = (rows.assign(rel_spread=rows["rel_spread"].mask(blank, math.nan)), entry_events)
-        return decide(fill)
+        return decide(fill, *args)
 
     monkeypatch.setattr(run_module, "decide_twin_p", unspread)
     out = tmp_path / "out"
@@ -635,12 +690,12 @@ def test_universe_boundaries_are_inclusive_and_exact_boundary_history_counts(tmp
     w = _world(tmp_path, monkeypatch, _history() + edge + targets, facts=facts)
     decide = run_module.decide_twin_p
 
-    def edge_spread(fill):
+    def edge_spread(fill, *args):
         rows, entry_events = fill.entry_state
         ids = rows["event_id"].astype(str)
         at_edge = ids.str.startswith("K") | (ids == "T_EDGE_R")
         fill.entry_state = (rows.assign(rel_spread=rows["rel_spread"].mask(at_edge, 0.25)), entry_events)
-        return decide(fill)
+        return decide(fill, *args)
 
     monkeypatch.setattr(run_module, "decide_twin_p", edge_spread)
     out = tmp_path / "out"
@@ -649,6 +704,268 @@ def test_universe_boundaries_are_inclusive_and_exact_boundary_history_counts(tmp
     assert _pick(rows, "T_EDGE_M") == ("taken", None, True)   # mcap exactly MCAP_FLOOR
     assert _pick(rows, "T_EDGE_R") == ("taken", None, True)   # rel_spread exactly MAX_REL_SPREAD
     assert rows.loc["T_EDGE_R", "cutoff"] == pytest.approx(S_C, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# K4b. Both documents, the three arms, the TF_s rules, the refusals and the receipts, through the driver.
+# ---------------------------------------------------------------------------
+ALL_ARMS = (("P0", None), ("TF", "Q"), ("TF", "Q_raw"))
+
+
+def _files(out):
+    return {p.name: p.read_bytes() for p in out.iterdir()}
+
+
+def test_the_walking_skeleton_publishes_both_documents_with_consistent_hashes_for_all_three_arms(tmp_path, monkeypatch):
+    events = _history() + TARGETS
+    w = _world(tmp_path, monkeypatch, events)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    tf = json.loads((out / "stage_b_tf_ratio.json").read_text(encoding="utf-8"))
+    dec = json.loads((out / "stage_b_decisions.json").read_text(encoding="utf-8"))
+    fill = json.loads((out / sbf.NAME).read_text(encoding="utf-8"))
+    run = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
+    assert tf["schema_version"] == "stage_b_tf_ratio.v1" and dec["schema_version"] == "stage_b_decisions.v1"
+    for doc in (tf, dec, fill, run):
+        assert doc["content_hash"] == content_hash({k: v for k, v in doc.items() if k != "content_hash"})
+    assert dec["tf_ratio_hash"] == tf["content_hash"] and dec["inputs"] == tf["inputs"]
+    assert w.docs[-1] == {"decisions": dec, "tf_ratio": tf}
+    inputs = dec["inputs"]
+    assert inputs["quantiles_hash"] == w.quant["content_hash"]
+    assert inputs["m0_table_hash"] == "m0-hash" and inputs["crush_snapshot_id"] == "crush-1"
+    assert inputs["sealed_binding"] == "sealed-1"
+    assert inputs["fill_inputs_hash"] == fill["content_hash"] and inputs["run_inputs_hash"] == run["content_hash"]
+    p0, tq, tr = _rows_of(w, "P0"), _rows_of(w, "TF", "Q"), _rows_of(w, "TF", "Q_raw")
+    assert _pick(p0, "T_AAA") == ("taken", None, True)
+    assert _pick(tq, "T_AAA") == ("taken", None, True)                    # R equal to the median takes
+    assert _pick(tr, "T_AAA") == ("non_trade", "r_above_median", False)   # R above the median does not
+    for arm in (p0, tq, tr):
+        assert _pick(arm, "T_BBB") == ("non_trade", "below_cutoff", False)
+        assert _pick(arm, "T_CCC") == ("non_trade", "universe_filter", False)
+    assert _tf_row(w, "T_AAA", "Q")["r"] == pytest.approx(R_HIST, abs=1e-9)
+    assert _tf_row(w, "T_AAA", "Q")["median"] == pytest.approx(R_HIST, abs=1e-9)
+    assert _tf_row(w, "T_AAA", "Q_raw")["r"] == pytest.approx(R_ABOVE, abs=1e-9)
+    assert _tf_row(w, "T_AAA", "Q_raw")["median"] == pytest.approx(R_HIST, abs=1e-9)
+
+
+def test_a_99_event_universe_history_is_thin_for_every_arm(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, _history(drop={"B00"}) + TARGETS)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    for arm, source in ALL_ARMS:
+        assert _pick(_rows_of(w, arm, source), "T_AAA") == ("undetermined", "thin_history", None)
+
+
+@pytest.mark.parametrize("damage, reason", [
+    pytest.param(("ok", [1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0]), "zero_median", id="zero_median"),
+    pytest.param(("calibration_burn_in", None), "quantile_calibration_burn_in", id="calibration_burn_in"),
+    pytest.param(None, "quantiles_missing", id="no_row"),
+])
+def test_an_unusable_r_leaves_tf_q_undetermined_while_p0_takes_and_tf_q_raw_takes(tmp_path, monkeypatch, damage,
+                                                                                  reason):
+    over = {("T_AAA", "Q"): damage, ("T_AAA", "Q_raw"): ("ok", _lv(R_HIST))}
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over=over)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert _pick(_rows_of(w, "P0"), "T_AAA") == ("taken", None, True)
+    assert _pick(_rows_of(w, "TF", "Q"), "T_AAA") == ("undetermined", reason, None)
+    assert _pick(_rows_of(w, "TF", "Q_raw"), "T_AAA") == ("taken", None, True)
+    assert _tf_row(w, "T_AAA", "Q")["r"] is None
+
+
+def test_fewer_than_100_usable_r_history_events_is_thin_for_that_source_only(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over={("B00", "Q"): ("calibration_burn_in", None)})
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert _pick(_rows_of(w, "P0"), "T_AAA") == ("taken", None, True)
+    assert _pick(_rows_of(w, "TF", "Q"), "T_AAA") == ("undetermined", "thin_r_history", None)
+    assert _pick(_rows_of(w, "TF", "Q_raw"), "T_AAA") == ("non_trade", "r_above_median", False)
+    assert _tf_row(w, "T_AAA", "Q_raw")["median"] == pytest.approx(R_HIST, abs=1e-9)
+
+
+def test_an_undetermined_tf_wins_over_a_p0_below_cutoff(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over={("T_BBB", "Q"): ("calibration_burn_in", None)})
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert _pick(_rows_of(w, "P0"), "T_BBB") == ("non_trade", "below_cutoff", False)
+    assert _pick(_rows_of(w, "TF", "Q"), "T_BBB") == ("undetermined", "quantile_calibration_burn_in", None)
+    assert _pick(_rows_of(w, "TF", "Q_raw"), "T_BBB") == ("non_trade", "below_cutoff", False)
+
+
+def test_a_known_outside_universe_target_with_no_quantile_row_is_still_universe_filtered_in_tf(tmp_path, monkeypatch):
+    over = {("T_CCC", "Q"): None, ("T_CCC", "Q_raw"): None}
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over=over)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    for arm, source in ALL_ARMS:
+        assert _pick(_rows_of(w, arm, source), "T_CCC") == ("non_trade", "universe_filter", False)
+
+
+def test_the_r_median_is_causal_and_universe_only(tmp_path, monkeypatch):
+    # The 100 universe history events (79 BBB, 21 AAA) are split for both sources: the first 51 at R 0.50 and the other
+    # 49 at R 1.50. The 0.5 quantile is 0.50 (sorted indices 49 and 50 both fall in the 0.50 block); a mean would be
+    # 0.99 and a 0.8 quantile 1.50. The 30 CCC history events and all five February targets are at R 99.0, so leaking
+    # either group into the history (30 high CCC values, or the 5 high in-month values) moves the median to 1.50 alone.
+    # T_AAA's Q is R 0.50, equal to the median (TF Q takes), and its Q_raw is R 0.51, above it (TF Q_raw does not).
+    universe = [e for e, t, *_ in _history() if t in ("AAA", "BBB")]
+    assert len(universe) == 100
+    low = set(universe[:51])
+    over = {(e, s): ("ok", _lv(0.50 if e in low else 1.50)) for e in universe for s in SOURCES}
+    over.update({(f"C{i:02d}", s): ("ok", _lv(99.0)) for i in range(30) for s in SOURCES})
+    over.update({(e, s): ("ok", _lv(99.0)) for e in ("T_BBB", "T_CCC", "T_NOM0", "T_W05") for s in SOURCES})
+    over[("T_AAA", "Q")] = ("ok", _lv(0.50))
+    over[("T_AAA", "Q_raw")] = ("ok", _lv(0.51))
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over=over)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    for s in SOURCES:
+        assert _tf_row(w, "T_AAA", s)["median"] == pytest.approx(0.50, abs=1e-9)
+    assert _tf_row(w, "T_AAA", "Q")["r"] == pytest.approx(0.50, abs=1e-9)
+    assert _tf_row(w, "T_AAA", "Q_raw")["r"] == pytest.approx(0.51, abs=1e-9)
+    assert _pick(_rows_of(w, "TF", "Q"), "T_AAA") == ("taken", None, True)
+    assert _pick(_rows_of(w, "TF", "Q_raw"), "T_AAA") == ("non_trade", "r_above_median", False)
+
+
+@pytest.mark.parametrize("column, reason", [("pre_iv30", "missing_pre_iv30"), ("mcap_usd", "missing_mcap")])
+def test_a_p0_undetermined_copies_into_both_tf_arms(tmp_path, monkeypatch, column, reason):
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS, facts={"T_AAA": {column: float("nan")}})
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    for arm, source in ALL_ARMS:
+        assert _pick(_rows_of(w, arm, source), "T_AAA") == ("undetermined", reason, None)
+
+
+def test_a_quantile_document_bound_to_another_panel_refuses_before_any_new_file_or_label_read(tmp_path, monkeypatch):
+    events = _history() + TARGETS
+    w = _world(tmp_path, monkeypatch, events)
+    w.quant = _quant_doc(events, DEFAULT_OVER, sealed="sealed-2")
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins))) == "sealed_binding_changed"
+    assert sorted(p.name for p in out.iterdir()) == [sbf.NAME, "stage_b_run_inputs.json"]
+    assert w.label_reads == [] and w.frames == []
+
+
+def test_sealed_binding_changed_wins_over_a_bad_lead_1_decision_date(tmp_path, monkeypatch):
+    events = _history() + TARGETS
+    w = _world(tmp_path, monkeypatch, events, bad_lead={"T_AAA"})
+    w.quant = _quant_doc(events, DEFAULT_OVER, sealed="sealed-2")
+    out = tmp_path / "out"
+    assert _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins))) == "sealed_binding_changed"
+    assert w.label_reads == []
+
+
+def test_a_replay_keeps_the_bytes_and_a_changed_donor_label_refuses_tf_ratio_changed(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    before = _files(out)
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert _files(out) == before
+    w.labels.loc[w.labels["event_id"] == "D000", "abs_move"] = 7.0
+    assert _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins))) == "tf_ratio_changed"
+    assert _files(out) == before
+
+
+def test_a_changed_decisions_file_refuses_decisions_changed_and_leaves_the_tf_ratio_bytes(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    tf_bytes = (out / "stage_b_tf_ratio.json").read_bytes()
+    (out / "stage_b_decisions.json").write_bytes(b"{}")
+    assert _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins))) == "decisions_changed"
+    assert (out / "stage_b_tf_ratio.json").read_bytes() == tf_bytes
+    assert (out / "stage_b_decisions.json").read_bytes() == b"{}"
+
+
+def test_the_receipts_bind_the_loaded_values_and_a_changed_fact_moves_only_the_facts_hash(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, TARGETS[:1])
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    inputs = w.docs[-1]["decisions"]["inputs"]
+    assert inputs["decision_dates_hash"] == content_hash([["T_AAA", "2024-02-05"]])
+    assert inputs["facts_hash"] == content_hash([["T_AAA", 30.0, 5e10]])
+    assert inputs["labels_hash"] == content_hash([[f"D{i:03d}", 6.0, -12.0, DONOR_DAY] for i in range(300)])
+    decide = run_module.decide_twin_p
+
+    def shifted_mcap(fill, *args):
+        facts = fill.sources.facts
+        fill.sources.facts = lambda asked: facts(asked).assign(mcap_usd=4e10)
+        return decide(fill, *args)
+
+    monkeypatch.setattr(run_module, "decide_twin_p", shifted_mcap)
+    assert sbe._drive_to_refusal(w, tmp_path / "out2") == "stage_b_stage_not_built"
+    moved = w.docs[-1]["decisions"]["inputs"]
+    assert moved["facts_hash"] != inputs["facts_hash"]
+    assert moved["labels_hash"] == inputs["labels_hash"]
+
+
+def test_each_receipt_binds_what_it_hashes_and_no_other_input(tmp_path, monkeypatch):
+    # Separate out dirs; each damaged case starts from the unwrapped decide_twin_p and the undamaged production frame.
+    w = _world(tmp_path, monkeypatch, TARGETS[:1])
+    decide = run_module.decide_twin_p
+
+    def run_into(name):
+        out = tmp_path / name
+        assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+        return w.docs[-1]["decisions"]["inputs"]
+
+    base = run_into("out")
+    other_hashes = ("labels_hash", "facts_hash", "decision_dates_hash", "m0_binding")
+
+    # (a) the entry events frame: T_AAA's pred_crush -12.0 -> -11.0 moves entry_hash only among the four.
+    def crush_moved(fill, *args):
+        rows, events = fill.entry_state
+        moved = events["event_id"].astype(str) == "T_AAA"
+        fill.entry_state = (rows, events.assign(pred_crush=events["pred_crush"].mask(moved, -11.0)))
+        return decide(fill, *args)
+
+    monkeypatch.setattr(run_module, "decide_twin_p", crush_moved)
+    a = run_into("out_a")
+    monkeypatch.setattr(run_module, "decide_twin_p", decide)
+    assert a["entry_hash"] != base["entry_hash"]
+    assert all(a[k] == base[k] for k in other_hashes)
+
+    # (b) the simulated entry: T_AAA's spot in fill.entry_sim 100 -> 100.5 moves entry_hash only among the four.
+    def spot_moved(fill, *args):
+        legs, spot, expiry, dte = fill.entry_sim["T_AAA"]
+        fill.entry_sim = {**fill.entry_sim, "T_AAA": (legs, spot + 0.5, expiry, dte)}
+        return decide(fill, *args)
+
+    monkeypatch.setattr(run_module, "decide_twin_p", spot_moved)
+    b = run_into("out_b")
+    monkeypatch.setattr(run_module, "decide_twin_p", decide)
+    assert b["entry_hash"] != base["entry_hash"]
+    assert all(b[k] == base[k] for k in other_hashes)
+
+    # (c) one donor's M0 row: D000 pred_abs_move 6.0 -> 6.25 moves m0_binding, and no entry, label or fact hash.
+    saved = w.prod
+    w.prod = saved.assign(pred_abs_move=saved["pred_abs_move"].mask(saved["event_id"] == "D000", 6.25))
+    c = run_into("out_c")
+    w.prod = saved
+    assert c["m0_binding"] != base["m0_binding"]
+    assert c["entry_hash"] == base["entry_hash"]
+    assert c["labels_hash"] == base["labels_hash"]
+    assert c["facts_hash"] == base["facts_hash"]
+
+
+def test_each_arm_id_is_the_content_hash_of_its_stored_descriptor(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    arms = w.docs[-1]["decisions"]["arms"]
+    assert len(arms) == 3
+    by_arm = {}
+    for arm_id, desc in arms.items():
+        assert content_hash(desc) == arm_id
+        assert set(desc) == {"arm", "source", "family", "configuration", "spec_hash", "fvf_id", "constants_id", "variant"}
+        assert desc["family"] == "twin" and desc["spec_hash"] == w.fx["digest"] and desc["variant"] == "primary"
+        by_arm[(desc["arm"], desc["source"])] = desc
+    assert set(by_arm) == set(ALL_ARMS)
+    cfg = {"structure": "TWIN-P", "sizing": "forecast_params(M0)", "draws": 4000, "cutoff_window_months": 6,
+           "cutoff_quantile": 0.2, "cutoff_min_values": 100}
+    assert by_arm[("P0", None)]["configuration"] == cfg
+    tf_cfg = {**cfg, "r_window_months": 6, "r_min_values": 100}
+    assert by_arm[("TF", "Q")]["configuration"] == tf_cfg and by_arm[("TF", "Q_raw")]["configuration"] == tf_cfg
 
 
 # ---------------------------------------------------------------------------

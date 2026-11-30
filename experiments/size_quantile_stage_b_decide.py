@@ -1,27 +1,31 @@
-"""EXP-190 Stage B slice K4a: P0 decisions on TWIN-P, through the driver's decision stage.
+"""EXP-190 Stage B slice K4b: P0 and TF_s decisions on TWIN-P, stored, through the driver's decision stage.
 
-Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Refusal order: entry_coverage_unprinted,
-decision_date_invalid (before any label read), then the upstream M0, label and facts reader refusals. Stores no artifact:
-K4b stores decisions with TF_s and the receipt (M0 binding included). Cutoff history = universe candidates' scores only,
-as pre-registered: spec take_rule and design 6.2 "own earlier universe scores" (universe: mcap, spread; NOT every score).
+Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Refusals: entry_coverage_unprinted,
+sealed_binding_changed (before any lead-1 date, label or facts read), decision_date_invalid, reader refusals, then
+tf_ratio_changed and decisions_changed. Writes stage_b_tf_ratio.json, then stage_b_decisions.json naming it by hash.
+Cutoff and R-median history = universe candidates' own scores and R only (design 6.2).
 """
 import math
+import pathlib
 from collections import Counter
 
 import numpy as np
 import pandas as pd
 
 from engine.entry_rules import MAX_REL_SPREAD, MCAP_FLOOR
-from engine.pnl_sim import MIN_POOL, QUANTILE, WINDOW_MONTHS, ResidualPool, expected_pnl, trailing_cutoff
+from engine.pnl_sim import DRAWS, MIN_POOL, QUANTILE, WINDOW_MONTHS, ResidualPool, expected_pnl, trailing_cutoff
 from engine.structures import BUY, SELL
+from engine.v2.foundation import content_hash
 from engine.v2.research.progress import Progress, decision, stage
 from experiments import size_pnl_ladder, size_pnl_readers as readers, size_quantile_stage_a as qa
 from experiments.size_pnl_pool import pool_history
 from experiments.size_quantile_baselines import lead1_decision_dates
-from experiments.size_quantile_stage_b_fills import _typed
+from experiments.size_quantile_calibration import QCOLS
+from experiments.size_quantile_stage_b_entry import STRUCTURE
+from experiments.size_quantile_stage_b_fills import _typed, fill_spec
 
-DECISION_COLS = ["event_id", "structure", "month", "status", "reason", "score", "cutoff", "take", "debit"]
 MIN_WINDOW = 100
+SOURCES = ("Q", "Q_raw")
 OPPOSITE, TAKE = {BUY: SELL, SELL: BUY}, {"taken": True, "non_trade": False}
 
 
@@ -29,11 +33,15 @@ def _num(x):
     return math.nan if x is None or pd.isna(x) else float(x)
 
 
+def _outside(mcap, rel):
+    return mcap < MCAP_FLOOR or rel > MAX_REL_SPREAD  # design 6.2, defined once; a NaN compares False
+
+
 def _p0(rec, score, cutoff, mcap, rel):
     """(status, reason) of the P0 rule; ``score`` is (exp_pnl_sim or None, the reason it is None)."""
     if rec["status"] != "entered":
         return rec["status"], rec["reason"]
-    if mcap < MCAP_FLOOR or rel > MAX_REL_SPREAD:   # a NaN fact compares False: one known failing term is enough
+    if _outside(mcap, rel):
         return "non_trade", "universe_filter"
     value, why = score
     if value is None:
@@ -47,6 +55,37 @@ def _p0(rec, score, cutoff, mcap, rel):
     if value < cutoff:
         return "non_trade", "below_cutoff"
     return "taken", None
+
+
+def _r(quotes, eid, source):
+    row = quotes.get((eid, source))
+    if row is None:
+        return math.nan, "quantiles_missing"
+    if row["status"] != "ok":
+        return math.nan, "quantile_" + row["status"]
+    q25, q50, q75 = (row["levels"][QCOLS.index(c)] for c in ("q25", "q50", "q75"))
+    return ((q75 - q25) / q50, None) if q50 > 1e-9 else (math.nan, "zero_median")
+
+
+def _tf(rec, p0, r, median):
+    if rec["status"] != "entered" or p0[0] == "undetermined" or p0 == ("non_trade", "universe_filter"):
+        return p0
+    if r[1] is not None:
+        return "undetermined", r[1]
+    if median is None:
+        return "undetermined", "thin_r_history"
+    if p0[0] != "taken":
+        return p0
+    return ("non_trade", "r_above_median") if r[0] > median else ("taken", None)
+
+
+def _descriptor(arm, source, spec_hash, model, variant):
+    config = {"structure": STRUCTURE, "sizing": "forecast_params(M0)", "draws": DRAWS,
+              "cutoff_window_months": WINDOW_MONTHS, "cutoff_quantile": QUANTILE, "cutoff_min_values": MIN_WINDOW}
+    if arm == "TF":
+        config.update(r_window_months=WINDOW_MONTHS, r_min_values=MIN_WINDOW)
+    return {"arm": arm, "source": source, "family": "twin", "configuration": config, "spec_hash": spec_hash,
+            "fvf_id": model["fvf_id"], "constants_id": model["constants_id"], "variant": variant}
 
 
 def _scores(fill, src, days, info, production, labels, facts, events):
@@ -82,12 +121,14 @@ def _scores(fill, src, days, info, production, labels, facts, events):
     return out, builds
 
 
-def decide_twin_p(fill):
-    """The DECISION_COLS frame of the P0 decisions on TWIN-P for the entries of ``fill``; stores nothing."""
+def decide_twin_p(fill, quantiles, spec, spec_hash, run_inputs_hash, out_dir):
+    """Decides P0 and TF_s on TWIN-P; publishes both documents into ``out_dir``; returns {"decisions", "tf_ratio"}."""
     with _typed(), stage("stage B decisions"):
         if getattr(fill, "entry_state", None) is None:
             raise qa._refuse("entry_coverage_unprinted", "the TWIN-P entry coverage is not printed for this fill")
-        src = fill.sources
+        src, quant = fill.sources, quantiles["document"]
+        if quant["inputs"]["sealed_binding"] != src.sealed_binding:
+            raise qa._refuse("sealed_binding_changed", "the quantile document is bound to another sealed panel")
         rows, events = fill.entry_state
         days = lead1_decision_dates(src.target_events, list(rows.loc[rows["status"] == "entered", "event_id"]))
         with stage("stage B M0 and labels read"):
@@ -102,24 +143,72 @@ def decide_twin_p(fill):
             scores, builds = _scores(fill, src, days, info, production, labels, facts, events)
         mcap = {e: _num(facts.at[e, "mcap_usd"]) for e in info}
         rel = {e: _num(r["rel_spread"]) for e, r in info.items()}
-        uni = {e: r["status"] == "entered" and mcap[e] >= MCAP_FLOOR and rel[e] <= MAX_REL_SPREAD
-               for e, r in info.items()}
+        uni = {e: info[e]["status"] == "entered" and not math.isnan(mcap[e]) and not math.isnan(rel[e])
+               and not _outside(mcap[e], rel[e]) for e in info}
         p0_hist = pd.DataFrame([(info[e]["event_date"], info[e]["structure"], v) for e, (v, _) in scores.items()
                                 if uni[e] and v is not None], columns=["event_date", "structure", "exp_pnl_sim"])
         key = {e: (info[e]["structure"], pd.Timestamp(r["event_date"]).strftime("%Y-%m")) for e, r in info.items()}
         bars = {(s, m): trailing_cutoff(p0_hist[p0_hist["structure"] == s], m + "-01", window_months=WINDOW_MONTHS,
                                         quantile=QUANTILE, min_window=MIN_WINDOW) for s, m in sorted(set(key.values()))}
         p0 = {e: _p0(info[e], scores.get(e, (None, None)), bars[key[e]], mcap[e], rel[e]) for e in info}
-        records = []
-        for e in sorted(info):
-            rec, score = info[e], scores.get(e, (None, None))[0]
-            status, reason = p0[e]
-            debit = _num(rec["debit"])
-            records.append({"event_id": e, "structure": rec["structure"],
-                            "month": key[e][1], "status": status, "reason": reason,
-                            "score": score, "cutoff": bars[key[e]] if score is not None else None,
-                            "take": TAKE.get(status), "debit": None if math.isnan(debit) else debit})
-        tally = dict(sorted(Counter(f"{s}:{r}" for s, r in p0.values()).items()))
-        decision("stage B decisions", f"targets={len(days)} donor_pool_builds={builds} P0={tally} "
-                 f"rss={size_pnl_ladder._rss_mib():.0f}MiB")
-    return pd.DataFrame(records, columns=DECISION_COLS, dtype=object)
+        quotes = {(str(q["event_id"]), q["source"]): q for q in quant["rows"]}
+        ratio = {(e, s): _r(quotes, e, s) for e in info for s in SOURCES}
+        medians = {}
+        for s in SOURCES:
+            hist = pd.DataFrame([(info[e]["event_date"], ratio[e, s][0]) for e in info
+                                 if uni[e] and math.isfinite(ratio[e, s][0])], columns=["event_date", "exp_pnl_sim"])
+            medians.update({(s, m): trailing_cutoff(hist, m + "-01", window_months=WINDOW_MONTHS, quantile=0.5,
+                                                    min_window=MIN_WINDOW) for m in {m for _, m in key.values()}})
+        outcome = {("P0", None): p0}
+        for s in SOURCES:
+            outcome[("TF", s)] = {e: _tf(info[e], p0[e], ratio[e, s], medians[s, key[e][1]]) for e in info}
+        model, variant = fill_spec(spec)
+        decisions, arms, tallies = [], {}, {}
+        for (arm, source), status_of in outcome.items():
+            desc = _descriptor(arm, source, spec_hash, model, variant)
+            arm_id = content_hash(desc)
+            arms[arm_id] = desc
+            tallies[arm if source is None else f"{arm}_{source}"] = dict(
+                sorted(Counter(f"{s}:{r}" for s, r in status_of.values()).items()))
+            for e in sorted(info):
+                (status, reason), score = status_of[e], scores.get(e, (None, None))[0]
+                debit = _num(info[e]["debit"])
+                decisions.append({"arm_id": arm_id, "event_id": e, "structure": info[e]["structure"],
+                                  "month": key[e][1], "status": status, "reason": reason, "score": score,
+                                  "cutoff": bars[key[e]] if score is not None else None, "take": TAKE.get(status),
+                                  "debit": None if math.isnan(debit) else debit})
+        label_rows = sorted([str(e), float(r["abs_move"]), float(r["crush_pct_iv30"]),
+                             pd.Timestamp(r["available"]).strftime("%Y-%m-%d")] for e, r in labels.iterrows())
+        facts_rows = sorted([str(e), _num(f["pre_iv30"]), _num(f["mcap_usd"])] for e, f in facts.iterrows())
+        date_rows = sorted([str(e), pd.Timestamp(d).strftime("%Y-%m-%d")] for e, d in days.items())
+        entry_rows = []
+        for rec in rows.to_dict("records"):
+            e = str(rec["event_id"])
+            sim = fill.entry_sim.get(e)
+            sim_row = None if sim is None else [sim[1], sim[2].strftime("%Y-%m-%d"), sim[3],
+                                                [[l["strike"], l["side"], l["qty"]] for l in sim[0]]]
+            entry_rows.append([e, pd.Timestamp(rec["event_date"]).strftime("%Y-%m-%d"), rec["status"], rec["reason"],
+                               _num(rec["debit"]), _num(rec["rel_spread"]), _num(events.at[e, "pred_move"]),
+                               _num(events.at[e, "pred_crush"]), sim_row])
+        inputs = {"spec_hash": spec_hash, "run_inputs_hash": run_inputs_hash, "quantiles_hash": quant["content_hash"],
+                  "fill_inputs_hash": fill.receipt["content_hash"], "sealed_binding": src.sealed_binding,
+                  "crush_snapshot_id": src.crush_snapshot_id, "m0_table_hash": src.production_table_hash,
+                  "m0_binding": production["binding"], "labels_hash": content_hash(qa._plain(label_rows)),
+                  "facts_hash": content_hash(qa._plain(facts_rows)),
+                  "decision_dates_hash": content_hash(qa._plain(date_rows)),
+                  "entry_hash": content_hash(qa._plain(sorted(entry_rows))),
+                  "fvf_id": model["fvf_id"], "constants_id": model["constants_id"], "variant": variant}
+        tf_rows = [{"event_id": e, "source": s, "r": ratio[e, s][0], "median": medians[s, key[e][1]],
+                    "p0_status": p0[e][0], "p0_reason": p0[e][1]} for s in SOURCES for e in sorted(info)]
+        out = pathlib.Path(out_dir)
+        with stage("stage B publish"):
+            tf_doc = qa._publish(out, {"schema_version": "stage_b_tf_ratio.v1", "inputs": inputs, "rows": tf_rows},
+                                 "stage_b_tf_ratio.json", "tf_ratio_changed")
+            doc = qa._publish(out, {"schema_version": "stage_b_decisions.v1", "inputs": inputs,
+                                    "tf_ratio_hash": tf_doc["content_hash"], "arms": arms, "rows": decisions},
+                              "stage_b_decisions.json", "decisions_changed")
+        entered = int((rows["status"] == "entered").sum())
+        decision("stage B decisions", f"entered={entered} donor_pool_builds={builds} "
+                 + " ".join(f"{name}={tally}" for name, tally in tallies.items())
+                 + f" rss={size_pnl_ladder._rss_mib():.0f}MiB")
+    return {"decisions": doc, "tf_ratio": tf_doc}

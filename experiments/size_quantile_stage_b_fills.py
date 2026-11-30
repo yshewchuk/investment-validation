@@ -145,7 +145,8 @@ def load_sources(sources_config):
                                  expected_snapshot_id=snap.snapshot_id, sealed_binding=sealed["binding"],
                                  close=conn.close, admitted=admitted, load_index=index, fetch=tables.fetch,
                                  facts=tables.facts, target_events=sealed["context"]["target_events"],
-                                 production_hash=cfg["production_hash"], production_table_hash=tables.table_hash)
+                                 production_hash=cfg["production_hash"], production_table_hash=tables.table_hash,
+                                 crush_snapshot_id=cfg["crush_snapshot_id"])
 
 
 def open_fill_stage(spec, spec_hash, run_inputs_hash, sources_config, f_pins, out_dir):
