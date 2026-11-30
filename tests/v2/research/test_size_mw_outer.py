@@ -32,7 +32,7 @@ def _narrow_grid(monkeypatch):
 def pools(monkeypatch):
     """The pool is not under test here (the stubbed pricing ignores it): a recorder of each month's (rows, labels) arguments to build_pool."""
     calls = []
-    monkeypatch.setattr(outer, "build_pool", lambda rows, labels: calls.append((rows.copy(), labels.copy())))
+    monkeypatch.setattr(outer, "build_pool", lambda rows, labels, **kw: calls.append((rows.copy(), labels.copy())))
     return calls
 
 
@@ -259,9 +259,10 @@ def test_a_planted_different_frozen_month_refuses_month_freeze_changed_and_keeps
 
 # ---- R1 refusals: each writes no outer file and reads no quote -------------------------
 
+# periods differ from the block's names: windows_of refuses at the period-names check, before any outer-window rule
 @pytest.mark.parametrize("periods", [None, [], "2025", [2025], ["2023H2"], ["2024"]],
                          ids=["none", "empty", "string", "int_item", "half_year_last", "wrong_year"])
-def test_outer_periods_that_do_not_name_the_shared_outer_window_refuse_windows_invalid(tmp_path, monkeypatch, m0, stubbed, periods):
+def test_outer_periods_differ_from_the_block_names_refuse_windows_invalid(tmp_path, monkeypatch, m0, stubbed, periods):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     calls = []
     assert _refused("windows_invalid", lambda: _outer(src, out, frames, pins, {**receipt, "periods": periods}, calls=calls)).code == "INVALID_EXPERIMENT_SPEC"

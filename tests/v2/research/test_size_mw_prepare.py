@@ -14,7 +14,7 @@ import pandas as pd
 import pytest
 
 from engine.v2.ops.errors import OpsError
-from experiments import lib, size_mw_prepare as prepare, size_mw_prereg as guard, size_mw_qraw as qraw
+from experiments import experiment_windows, lib, size_mw_prepare as prepare, size_mw_prereg as guard, size_mw_qraw as qraw
 from experiments import size_pnl_driver as base, size_pnl_readers as readers
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research.test_size_pnl_driver import EXPECTED, FACTS, PLAN_FRAME, sources
@@ -25,7 +25,7 @@ RUN = EXP / "EXP-191_model_x_width_short_vol" / "run.py"
 FILL = {"id": "A", "constants_id": "22e1bc6823ee05ffd3b08130c39f9b48a9c22364e0e256d7482bb4ecb19d67fb",
         "fvf_id": "735f3e6cb2fa65c303599152cfa6fead2d7950e9bcb367117d50ed25faffc0b7"}
 RECEIPT = {"spec_hash": "SPEC", "spec_hash_checked": True, "preregistered_at": "2026-11-28 00:00:00+00:00",
-           "first_run_ts": None, "fill_model": FILL, "periods": ["2023H2", "2024", "2025"]}
+           "first_run_ts": None, "fill_model": FILL, "periods": ["2023H2", "2024", "2025"], "windows": experiment_windows.REGISTERED.block()}
 # event id -> (event_date, M0 pred_move, M0 pred_crush): the hand-written oracle of the population
 ROWS = {"E1": ("2023-06-10", 5.0, -12.0), "E2": ("2024-08-07", 6.0, -11.0),
         "E3": ("2025-01-15", 7.0, -10.0), "E4": ("2025-02-12", 8.0, -9.0)}
@@ -351,7 +351,7 @@ def test_the_no_ledger_flag_is_required(tmp_path):
 
 def test_an_unshipped_stage_is_refused_by_the_parser(tmp_path):
     argv = _argv(tmp_path, _expected_file(tmp_path))
-    argv[1] = "report"  # outer is shipped in S1b; report is the next slice
+    argv[1] = "tune"  # prepare, inner, outer and report are shipped; tune is not a stage of run.py
     with pytest.raises(SystemExit) as caught:
         RUN_MODULE.main(argv)
     assert caught.value.code == 2
