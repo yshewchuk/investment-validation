@@ -1,11 +1,13 @@
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 
 import yaml
 
 from engine.v2.ops.errors import OpsError
+from experiments import experiment_windows, size_pnl_inputs
 from experiments import fair_value_apply
 from experiments import fair_value_inputs as fvi
 from experiments import lib, size_width_account, size_width_prereg, size_width_sizing
@@ -195,16 +197,29 @@ def test_real_spec_is_exp_189_with_the_design_grid_and_account_equity():
 ORIGINAL_HASH = "60773dc627e4b18040d02de0d0e79e29b0b5964749ecb5d52737c17f4958b41a"
 # The spec hash on main with Amendment 1 only: the ledger's second EXP-189 PLANNED row.
 A1_HASH = "44776b05f9a4fd7fb5232a1791ff6e3a9b173d099d86960213a2ba57de7da668"
+# The spec hash with Amendments 1 and 2, the ledger's third EXP-189 PLANNED row (also pinned by EXP-190 A1c).
+A2_HASH = "f237f2c449834f7b0d9c5708547f4a8ee2bd1dd588c57563c16e9e6335e9022b"
+
+
+def _before_a3():
+    """The real spec as it stood before Amendment 3: the original windows and A2 reingest, amendments A1 and A2 only."""
+    spec = copy.deepcopy(size_width_prereg.load_spec()[0])
+    spec.pop("selection_binding")
+    spec["windows"] = spec["preregistered_original"]["windows"]
+    spec["amendments"][1]["fill_model"]["reingest"] = spec["preregistered_original"]["a2_fill_model_reingest"]
+    spec.pop("preregistered_original")
+    spec["amendments"] = spec["amendments"][:2]
+    return spec
 
 
 def _real_amendment():
-    spec, _ = size_width_prereg.load_spec()
+    spec = _before_a3()
     amendment, _ = spec["amendments"]
     return spec, amendment
 
 
 def _real_amendment_2():
-    spec, _ = size_width_prereg.load_spec()
+    spec = _before_a3()
     _, amendment = spec["amendments"]
     assert [a["id"] for a in spec["amendments"]] == ["A1", "A2"]
     return spec, amendment
@@ -219,6 +234,10 @@ def test_amendment_1_leaves_the_original_fields_untouched():
 def test_amendment_2_leaves_amendment_1_untouched():
     spec, _ = _real_amendment_2()
     assert lib.spec_hash({**spec, "amendments": spec["amendments"][:1]}) == A1_HASH
+
+
+def test_spec_before_amendment_3_hashes_to_the_a2_row():
+    assert lib.spec_hash(_before_a3()) == A2_HASH
 
 
 def test_amendment_1_selects_f_with_loadable_bindings():
@@ -253,10 +272,11 @@ def test_amended_spec_needs_the_original_row_and_a_new_one_last(tmp_path):
             spec_path=REAL_SPEC, ledger_path=_write_ledger(tmp_path / name, rows),
             run_log_path=_run_log_path(tmp_path), experiments_dir=exps)
 
-    original, a1, new = _planned_row(ORIGINAL_HASH), _planned_row(A1_HASH), _planned_row(digest)
-    assert refusal(lambda: check("original_and_a1.csv", [original, a1])) == "planned_row_ambiguous"
-    assert refusal(lambda: check("wrong_order.csv", [original, new, a1])) == "spec_hash_mismatch"
-    receipt = check("registered.csv", [original, a1, new])
+    original, a1, a2 = _planned_row(ORIGINAL_HASH), _planned_row(A1_HASH), _planned_row(A2_HASH)
+    new = _planned_row(digest)
+    assert refusal(lambda: check("three_registered.csv", [original, a1, a2])) == "planned_row_ambiguous"
+    assert refusal(lambda: check("wrong_order.csv", [original, a1, new, a2])) == "spec_hash_mismatch"
+    receipt = check("registered.csv", [original, a1, a2, new])
     assert receipt["spec_hash"] == digest and receipt["spec_hash_checked"] is True
     assert receipt["fill_model"]["id"] == "A"
 
@@ -307,6 +327,31 @@ def test_the_real_spec_selects_model_a_with_amendment_1s_f_inputs():
     for key in ("fvf_id", "carry_dividend_mode", "rate_rules", "vol_scale", "rate_scale", "reingest",
                 "quote_snapshot"):
         assert a2["fill_model"][key] == a1[key]
+
+
+def test_the_current_spec_selects_model_a_on_the_v5_reingest():
+    spec, _ = size_width_prereg.load_spec()
+    a1 = spec["amendments"][0]["fill_model"]
+    a2 = spec["amendments"][1]["fill_model"]
+    assert size_width_f_select.fill_model(spec) is a2
+    assert a2["reingest"]["path"] == "data/experiment/orats_smoothed_vol_v5"
+    assert a1["reingest"]["path"] == "data/experiment/orats_smoothed_vol_v4"
+    for key in ("fvf_id", "carry_dividend_mode", "rate_rules", "vol_scale", "rate_scale", "quote_snapshot"):
+        assert a2[key] == a1[key]
+    assert a2["reingest"]["manifest_units"] == a1["reingest"]["manifest_units"]
+
+
+def test_the_current_spec_widens_to_2016_2025_as_pre_selection():
+    spec, _ = size_width_prereg.load_spec()
+    w = experiment_windows.parse_windows(spec)
+    assert (w.data_start, w.emit_from, w.inner_end, w.outer_year) == ("2016-01-01", "2016-07-01", "2025-01-01", 2025)
+    assert [p[0] for p in w.periods] == [
+        "2016H2", "2017", "2018", "2019", "2020", "2021", "2022", "2023", "2024", "2025"]
+    assert w.periods[0][1] == "2016-07-01"
+    assert size_pnl_inputs.selection_binding(spec) == "pre_selection"
+    assert [a["id"] for a in spec["amendments"]] == ["A1", "A2", "A3"]
+    assert spec["amendments"][2]["post_hoc"] is True
+    assert spec["preregistered_at"] == "2026-11-23T12:00:00+00:00"
 
 
 def test_amendment_2_fill_dates_say_the_fit_postdates_every_test_period():

@@ -54,15 +54,48 @@ objective: "stand-alone cash-secured $200,000 account return at marks_mid (alpha
 tie_rule: "within one standard error of the best: k nearest 1, then the smaller"
 min_trades: 300
 windows:
-  inner_years: [2023, 2024]
+  data_start: "2016-01-01"
+  emit_from: "2016-07-01"
+  inner_end: "2025-01-01"
   outer_year: 2025
-  burn_in: "scoring from 2023H2"
+  periods:
+    - {name: "2016H2", start: "2016-07-01", end: "2017-01-01"}
+    - {name: "2017", start: "2017-01-01", end: "2018-01-01"}
+    - {name: "2018", start: "2018-01-01", end: "2019-01-01"}
+    - {name: "2019", start: "2019-01-01", end: "2020-01-01"}
+    - {name: "2020", start: "2020-01-01", end: "2021-01-01"}
+    - {name: "2021", start: "2021-01-01", end: "2022-01-01"}
+    - {name: "2022", start: "2022-01-01", end: "2023-01-01"}
+    - {name: "2023", start: "2023-01-01", end: "2024-01-01"}
+    - {name: "2024", start: "2024-01-01", end: "2025-01-01"}
+    - {name: "2025", start: "2025-01-01", end: "2026-01-01"}
+selection_binding: "pre_selection"
 success_rule: "(a) the seven-structure $200,000 account return at marks_mid beats production's (k = 1) in each of 2025, 2023H2 and 2024; (b) breakeven alpha is at most production's + 0.05 in 2025; guard: not losing to production in more than 2 of 7 structures in 2025."
 tolerance_bands:
   phi: [0.80, 0.90, 0.95]
 fallback:
   rho_step: 0.05
   min_recovered_trades: 100
+preregistered_original:
+  note: "Amendment 3 edits two registered values in place; the registered text is kept here. Removing selection_binding, restoring these two values and dropping the A3 entry reproduces the Amendment 2 spec hash."
+  windows:
+    inner_years: [2023, 2024]
+    outer_year: 2025
+    burn_in: "scoring from 2023H2"
+  a2_fill_model_reingest:
+    path: "data/experiment/orats_smoothed_vol_v4"
+    tool_version: "4"
+    manifest_sha256: "17ecc75e84d2e261900eccc3ad79a1cbd065af2d58eabdfebfd49dd75001f75d"
+    manifest_units:
+      iRate5wk: "percent"
+      iRateLt: "percent"
+      borrow30: "percent"
+      borrow2yr: "percent"
+      divAmt: "dollars_per_share"
+      annIdiv: "dollars_per_share"
+      annActDiv: "dollars_per_share"
+      divDate: "date"
+      assetType: "code"
 amendments:
   - id: "A1"
     title: "Amendment 1 (2026-11-25): fair-value fills (model F); post-hoc revision by the user, guides/size_width_tuning_design.md, section 'Amendment 1'"
@@ -119,9 +152,9 @@ amendments:
       vol_scale: 1.0
       rate_scale: 0.01
       reingest:
-        path: "data/experiment/orats_smoothed_vol_v4"
+        path: "data/experiment/orats_smoothed_vol_v5"
         tool_version: "4"
-        manifest_sha256: "17ecc75e84d2e261900eccc3ad79a1cbd065af2d58eabdfebfd49dd75001f75d"
+        manifest_sha256: "TBD-from-E1"
         manifest_units:
           iRate5wk: "percent"
           iRateLt: "percent"
@@ -220,4 +253,25 @@ amendments:
       planned_rows: "Three EXP-189 PLANNED rows: the original, Amendment 1 and this one, last. The supervisor appends the third after this entry, the model A code (with its raw-row columns) are on main. No agent writes experiments/LEDGER.csv."
       smoke: "Amendment 1's no-ledger smoke (design A1.9 step 3: the same 50-ticker rule, all stages, fresh /tmp out-dir), run under model A before the full run. No smoke result tunes a constant or a rule."
       full_run: "All stages in a fresh out-dir; no earlier receipt, month file or tuning is reused or deleted."
+  - id: "A3"
+    title: "Amendment 3 (2026-11-30): widen to the backfilled years 2016-2025; guides/size_width_tuning_design.md, section 'Amendment 3'"
+    status: "DRAFT: the checks have not run. Not to be merged or registered while any value reads TBD-."
+    post_hoc: true
+    post_hoc_note: "Written after the 2023-2025 results of earlier EXP-189 and EXP-188 runs had been seen. Not a pre-registered test; nothing in it is blind, 2025 included. Registered rows, receipts and reports stay and reproduce from their pinned commits."
+    label: "POST-HOC (Amendment 3, widened years 2016-2025)"
+    decisions_by:
+      user: "2026-11-28: widen all four experiments on a fully re-captured research store. 2026-11-29 (widening design section 9 Q3, replaces the default): a pre-2023 M0 forecast counts only if its weights were fitted on data dated before the event (training rows and fit cutoff, walk-forward per fold); failing years must not pass and the receipt names them; feature and configuration look-ahead is accepted and printed. Defaults for Q1 and Q4-Q10."
+    design: "guides/experiment_widening_design.md"
+    changes: "The windows (top-level windows: inner 2016H2-2024, outer 2025, pools from 2016-01-01), the source binding (top-level selection_binding pre_selection: sealed, unrun v15, M0 only), the research store and the model A re-import (A2's reingest now points at v5). Where the original text, Amendment 1 or Amendment 2 names 2023-24, read the inner window; where it names each of 2025, 2023H2 and 2024, read every period in windows.periods; where it names the 2023-01 burn-in start or scoring from 2023H2, read data_start and emit_from. Conditions it states on 2025 alone (condition (b) breakeven alpha, the 2-of-7 guard, fallback breakeven alpha) stay on 2025."
+    unchanged: ["arms", "k grid", "fake N, seeds and seed tag", "M0", "account policy", "objective and selection rules", "tie and edge rules", "min_trades and min_recovered_trades", "breakeven-alpha margins and the 2-of-7 guard", "tolerance bands, phi and fallback adoption rules", "model A constants, fvf_id, entry guard and exit rules", "the spread050 rule", "report tables", "no-ledger smoke", "stage order and run outputs", "preregistered_at"]
+    reingest_note: "fvf_id hashes only the five F source files and engine.fills.MIN_MEANINGFUL_COST (experiments/fair_value_run.py), so the re-import does not change it. Model A's constants were fitted on v4 inputs and are not refitted. The v5 latest-body dedup may change 2023-25 values; reports say so. Per-file hashes pass as --f-pins and receipts bind them."
+    report_caveats: ["post-hoc under Amendment 3", "the research store changed (full re-capture), so overlapping periods need not match the registered runs", "M0's features and hyperparameters were chosen with later data", "a month's M0 model may train on a label printed after an early-month event's entry close", "the model A fills postdate every period"]
+    data_gates:
+      chain: {status: "TBD-from-chain", fills: ["snapshot_id", "production_hash", "crush_snapshot_id", "v15_experiment_id", "plan_id", "registration_id", "seal_id", "panel_id", "event_ids_sha256"]}
+      w0a: {status: "TBD-from-W0a", rule: "a year with chain share under 0.45 goes to the user before any PLANNED row; no window moves"}
+      w0b: {status: "TBD-from-W0b", rule: "status must be pass; failed_years or an incomplete receipt blocks the PLANNED row and goes to the user"}
+      e1: {status: "TBD-from-E1", rule: "v5 shows quotes and rates with non-null required fields in every month of 2016-2025"}
+    registration_blockers: ["no value reads TBD-", "issue 3279: the outer stage refuses non-registered windows", "issues 3330 and 3356: report text still states the registered years and the Amendment 2 label, and prints no widening caveats", "issue 3217: W0a forecast and crush-label counts", "issue 3219: W0b legacy equality, without which its receipt cannot pass"]
+    failure_semantics: "Amendment 1 and 2 refusals are unchanged. R1 order: prereg guard, spec and windows (INVALID_EXPERIMENT_SPEC, windows_invalid), bounded run, sources (pre-selection binding), identity, snapshot, tables, population, F pins (table_absent for any unpinned month the stage needs, before any quote read or write). R2: a late failure publishes no summary or report; completed receipts stay. R3: no new randomness. R4: inputs receipts bind the windows block, the v15 plan, panel and snapshot ids and Amendment 2's fill-model fields with the v5 hashes; changed input refuses. R5: Amendment 2's id rules. R6: each outer month's decisions are written before its labels are read; the outer stage follows frozen tuning."
+    registration: "One new PLANNED row with the final spec hash, appended by the supervisor only; the guard then expects four EXP-189 rows, the new one last. preregistered_at is unchanged, as in Amendments 1 and 2. No agent writes the ledger."
 label_2025: "2025 NOT blind for widths"

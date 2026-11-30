@@ -413,6 +413,10 @@ def test_a1c_repins_arm_e_to_exp189_amendment_2():
     root = prereg.SPEC_PATH.parents[2]
     exp189 = yaml.safe_load(read_bounded_state(root / "experiments/EXP-189_short_vol_width_tuning/spec.yaml",
                                                1 << 20).decode("utf-8"))
+    exp189.pop("selection_binding")
+    exp189["windows"] = exp189["preregistered_original"]["windows"]
+    exp189["amendments"][1]["fill_model"]["reingest"] = exp189["preregistered_original"]["a2_fill_model_reingest"]
+    exp189.pop("preregistered_original")
     assert lib.spec_hash({**exp189, "amendments": exp189["amendments"][:2]}) == pin["spec_hash"]
     assert [a["id"] for a in exp189["amendments"][:2]] == pin["amendments"]
 
