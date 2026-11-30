@@ -1,4 +1,4 @@
-"""EXP-191 prepare stage (S1a, S2, S2b): the population (2023-2025 events, the common event set of the stored arms: M0, M3, E-log, N-log), with Q_raw's forecasts (f_Q_raw, read from the pinned fit files, not part of the common set), then its receipt as the stage commit."""
+"""EXP-191 prepare stage (S1a, S2, S2b): the population (the spec's windowed events, the common event set of the stored arms: M0, M3, E-log, N-log), with Q_raw's forecasts (f_Q_raw, read from the pinned fit files, not part of the common set), then its receipt as the stage commit."""
 import os
 import sys
 import time
@@ -27,7 +27,7 @@ def source_hashes() -> dict:
 
 def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration, fits_dir=None) -> dict:
     """Load the outer-stage M0 inputs and the Q_raw fit files (fits_dir), publish the population (the common event set of the stored arms: M0, M3, E-log, N-log; f_Q_raw on it), then receipt it (Q_raw's arm binds the loaded file hashes); returns a JSON-safe summary. Refusals before publishing write nothing; a refusal or failure while publishing the receipt (e.g. report_input_changed, population_changed) can leave an unbound parquet."""
-    receipt = prereg(); year = arms.outer_window(receipt)
+    receipt = prereg(); windows = arms.windows_of(receipt)
     if os.environ.get("BOUNDED_RUN_NESTED") != "1": raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
     base.check_sources(src)
     probe = Path(out_dir) / "receipts"  # refuse a bad --out-dir before loading; creates nothing (a symlink to a directory is fine)
@@ -35,10 +35,11 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration, fits_dir
     if not probe.is_dir(): raise fail("INVALID_EXPERIMENT_SPEC", "--out-dir must be a directory or a new path under one", details={"reason": "out_dir_invalid"})
     started = time.monotonic()
     print(f"[size_mw] stage=prepare start rss={base._rss_mb():.0f}MB", file=sys.stderr)
-    bound_arms = arms.bind(src, int(year))
+    arms.log_window(windows, ",".join(arms.MODELS))
+    bound_arms = arms.bind(src, windows)
     q_pins = qraw.pins(receipt)
     hashes, values = qraw.load_fits(fits_dir, q_pins)
-    loaded = driver._load(src, "outer", None, receipt)
+    loaded = driver._load(src, "outer", None, receipt, windows=windows)
     print(f"[size_mw] stage=prepare loaded rows={len(loaded['table'])} elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
     plan = set(src.plan_frame["event_id"].astype(str))
     own = {"M0": set(loaded["table"].index.astype(str)) & plan}  # the loaded M0 table is already cut by the facts and label rules
@@ -48,11 +49,11 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration, fits_dir
         ids = set(t.index.astype(str)) & plan
         extra = ids - set(loaded["facts_all"].index.astype(str))
         miss = missing | (base._facts_missing(base._load_facts(src, extra)) if extra else set())
-        pre = {str(e) for e, d in zip(t.index, pd.to_datetime(t["event_date"])) if d < pd.Timestamp(base.OUTER[0])}
+        pre = {str(e) for e, d in zip(t.index, pd.to_datetime(t["event_date"])) if d < pd.Timestamp(windows.inner_end)}
         own[arm] = ids - miss - (pre - labelled)
     common = set.intersection(*own.values())  # E is within own["M0"], the loaded M0 rows: the rows driver._load fetches facts for
     table = loaded["table"][loaded["table"].index.astype(str).isin(common)]
-    if not (pd.to_datetime(table["event_date"]) >= pd.Timestamp(base.OUTER[0])).any(): raise fail("EXPERIMENT_IDENTITY_CONFLICT", "the planned population is empty or has no 2025 event", details={"reason": "empty_population" if table.empty else "outer_predictions_unbound"})
+    if not (pd.to_datetime(table["event_date"]) >= pd.Timestamp(windows.inner_end)).any(): raise fail("EXPERIMENT_IDENTITY_CONFLICT", f"the planned population is empty or has no {windows.outer_year} event", details={"reason": "empty_population" if table.empty else "outer_predictions_unbound"})
     eids = table.index.astype(str)
     q_forecast = qraw.forecasts(values, eids, pd.to_datetime(table["event_date"]).dt.year.to_numpy())  # after the empty and unbound checks; aligned with eids
     population = pd.DataFrame({"event_id": eids, "event_date": pd.to_datetime(table["event_date"]).to_numpy(), "f_M0": table["pred_move"].to_numpy(dtype=float),
@@ -62,7 +63,7 @@ def run(src, out_dir, *, prereg=size_mw_prereg.require_preregistration, fits_dir
     ensure_directory(out / "receipts")
     digest = report_inputs._publish(out, "population", population)
     admitted = pd.to_datetime(src.admitted["events"]["event_date"]).dt.year
-    years, year_of = sorted({int(p[:4]) for p in receipt["periods"]}), {str(e): pd.Timestamp(d).year for e, d in zip(src.plan_frame["event_id"], src.plan_frame["event_date"])}
+    years, year_of = list(range(int(windows.data_start[:4]), windows.outer_year + 1)), {str(e): pd.Timestamp(d).year for e, d in zip(src.plan_frame["event_id"], src.plan_frame["event_date"])}
     coverage = {}
     for y in years:
         own_y = {a: {e for e in own[a] if year_of[e] == y} for a in own}

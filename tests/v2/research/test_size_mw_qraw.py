@@ -343,8 +343,8 @@ def test_a_q_raw_load_refusal_comes_before_the_readers(tmp_path, monkeypatch, re
 def test_an_arm_refused_at_bind_comes_before_the_fit_files_are_opened(tmp_path, monkeypatch):
     real = base._prepare  # the isolated fixture's roster, with E-log's inner inputs not ready
 
-    def excluded(src_, stage, ids=None):
-        roster, bound, production = real(src_, stage, ids)
+    def excluded(src_, stage, ids=None, *admission):
+        roster, bound, production = real(src_, stage, ids, *admission)
         return roster, {**bound, "tables": {**bound["tables"], "id-E-log": {"status": "excluded", "reason": "partial"}}}, production
     monkeypatch.setattr(base, "_prepare", excluded)
     monkeypatch.setattr(qraw, "load_fits", _no_load)  # any open of a fit file would fail the test
