@@ -154,7 +154,8 @@ session and is omitted from the stored rows. Omitting the bar is not itself a
 refusal, but a filtered retrieval that thereby omits an already-stored live
 date is refused by the existing omitted-date rule (``price_history.diff_retrieval``).
 The raw cache is never rewritten, and an unreadable ``fetched_at`` refuses that
-retrieval as ``CONTRACT_MISMATCH``.
+retrieval as ``CONTRACT_MISMATCH``. A missing metadata stamp is refused the same
+way: the file-mtime fallback is used only for ordering and never decides finality.
 """
 from __future__ import annotations
 
@@ -419,9 +420,13 @@ def _last_final_bar_date(stamp: pd.Timestamp) -> str:
 def _parse_tier1(entry: dict) -> tuple[pd.DataFrame, bytes, str]:
     """One Tier-1 body into the normalized frame, keeping only bars whose
     session close was final at this retrieval's ``fetched_at`` (#1491; see the
-    module docstring). The number omitted is stored in ``entry["unfinal_bars"]``.
-    The returned bytes and ``retrieved_at`` are the raw body's and the stamp
-    exactly as cached."""
+    module docstring). Finality is judged ONLY from the raw cache metadata's
+    own ``fetched_at``: the file-mtime fallback used for ordering in
+    :func:`_tier1_retrievals` never decides finality, so a missing, empty or
+    unreadable stamp refuses the retrieval as ``CONTRACT_MISMATCH`` (checked
+    after the body parse). The number omitted is stored in
+    ``entry["unfinal_bars"]``. The returned bytes and ``retrieved_at`` are the
+    raw body's and the stamp exactly as cached."""
     body = entry["entry"].body()
     meta_bytes = _tier1_meta_bytes(entry["entry"])
     # ``read_tier1_body`` now parses real close_raw/high_raw values (Close/
@@ -431,8 +436,9 @@ def _parse_tier1(entry: dict) -> tuple[pd.DataFrame, bytes, str]:
     frame = sources.read_tier1_body(body)
     frame = _stringify_dates(frame)
     retrieved_at = entry["fetched_at"]
+    meta_stamp = entry["entry"].meta.get("fetched_at")
     try:
-        stamp = pd.Timestamp(retrieved_at) if isinstance(retrieved_at, str) else pd.NaT
+        stamp = pd.Timestamp(meta_stamp) if isinstance(meta_stamp, str) else pd.NaT
     except (ValueError, TypeError, OverflowError):
         stamp = pd.NaT
     if pd.isna(stamp):

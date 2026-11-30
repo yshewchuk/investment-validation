@@ -1414,10 +1414,33 @@ def test_later_post_close_retrieval_stores_the_final_bar_exactly_once(tmp_path):
     assert list(final_bar["close_adj"]) == [9.0]
 
 
-def test_unreadable_fetched_at_refuses_only_that_retrieval(tmp_path):
+_ABSENT = object()
+
+
+@pytest.mark.parametrize("bad_fetched_at", ["not-a-time", "", 12345, _ABSENT],
+                         ids=["unparseable", "empty", "non-string", "absent"])
+def test_unreadable_fetched_at_refuses_only_that_retrieval(tmp_path, bad_fetched_at):
+    """A Tier-1 retrieval whose raw metadata has no readable ``fetched_at`` is
+    refused as ``CONTRACT_MISMATCH``; the mtime fallback never decides finality.
+    For the absent and empty cases the file mtimes are set to a time at which
+    the mtime fallback WOULD have called the 2026-10-26 bar final."""
     conn, clock, store, _base = _base_snapshot(tmp_path)
     source_root = tmp_path / "legacy"
     _write_tier1(source_root, "BAD", {"2026-10-26": 50.0}, key="kb", fetched_at="not-a-time")
+    bad_dir = source_root / "data" / "raw" / "fetch" / "yfinance" / "kb"
+    meta_path = bad_dir / "kb.meta.json"
+    body_path = bad_dir / "kb.body.gz"
+    if bad_fetched_at != "not-a-time":
+        meta = json.loads(meta_path.read_text())
+        if bad_fetched_at is _ABSENT:
+            del meta["fetched_at"]
+        else:
+            meta["fetched_at"] = bad_fetched_at
+        meta_path.write_text(json.dumps(meta))
+    if bad_fetched_at is _ABSENT or bad_fetched_at == "":
+        mtime = _epoch("2026-10-27T23:00:00+00:00")
+        os.utime(meta_path, (mtime, mtime))
+        os.utime(body_path, (mtime, mtime))
     _write_tier1(source_root, "AAPL", {"2026-10-26": 101.0}, key="ka",
                  fetched_at="2026-10-27T23:00:00+00:00")
 
@@ -1428,6 +1451,28 @@ def test_unreadable_fetched_at_refuses_only_that_retrieval(tmp_path):
     assert set(stored_aapl["date"]) == {"2026-10-26"}
     stored_bad = _scan_price_history(conn, store, report["result_snapshot_id"], ticker="BAD")
     assert stored_bad.empty
+
+
+def test_unfinished_bar_log_counts_bars_and_tickers_with_omissions(tmp_path, capsys):
+    """The stderr summary counts omitted bars across every Tier-1 retrieval
+    (AAA: 1 + 1, BBB: 2, CCC: 0 -> 4) and names only the tickers that omitted
+    at least one bar (AAA, BBB -> 2)."""
+    conn, clock, store, _base = _base_snapshot(tmp_path)
+    source_root = tmp_path / "legacy"
+    _write_tier1(source_root, "AAA", {"2026-10-26": 101.0, "2026-10-27": 102.0},
+                 key="a1", fetched_at="2026-10-27T17:36:00+00:00")
+    _write_tier1(source_root, "AAA", {"2026-10-26": 101.0, "2026-10-27": 102.0},
+                 key="a2", fetched_at="2026-10-27T18:00:00+00:00")
+    _write_tier1(source_root, "BBB",
+                 {"2026-10-26": 201.0, "2026-10-27": 202.0, "2026-10-28": 203.0},
+                 key="b1", fetched_at="2026-10-27T17:36:00+00:00")
+    _write_tier1(source_root, "CCC", {"2026-10-26": 301.0},
+                 key="c1", fetched_at="2026-10-27T23:00:00+00:00")
+
+    report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
+    assert report["failed_tickers"] == 0
+    err = capsys.readouterr().err
+    assert "omitted 4 unfinished-session bars from Tier-1 retrievals of 2 tickers" in err
 
 
 def test_live_px_date_is_not_replaced_by_a_retrieval_fetched_before_its_close(tmp_path):
