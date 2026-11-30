@@ -400,18 +400,18 @@ def _extra_inner_label(out):
 
 
 KEY_CASES = [
-    ("outer extra 2024 cell", _extra_outer_2024),
-    ("inner missing label A", lambda out: _mutate(out, "inner_summary.json", lambda b: b["results"].pop("A"))),
-    ("inner label A a string", lambda out: _mutate(out, "inner_summary.json", lambda b: b["results"].update(A="x"))),
-    ("inner extra label Z", _extra_inner_label),
+    ("outer extra 2024 cell", _extra_outer_2024, "report_period_missing"),
+    ("inner missing label A", lambda out: _mutate(out, "inner_summary.json", lambda b: b["results"].pop("A")), "report_period_missing"),
+    ("inner label A a string", lambda out: _mutate(out, "inner_summary.json", lambda b: b["results"].update(A="x")), "report_period_missing"),
+    ("inner extra label Z", _extra_inner_label, "tuning_receipt_changed"),
 ]
 
 
-@pytest.mark.parametrize("mutate", [c[1] for c in KEY_CASES], ids=[c[0] for c in KEY_CASES])
-def test_f_run_refuses_a_label_or_period_key_mismatch(tmp_path, mutate):
+@pytest.mark.parametrize("mutate, reason", [(c[1], c[2]) for c in KEY_CASES], ids=[c[0] for c in KEY_CASES])
+def test_f_run_refuses_a_label_or_period_key_mismatch(tmp_path, mutate, reason):
     _f_run(tmp_path)
     mutate(tmp_path)
-    _refused(tmp_path, "tuning_receipt_changed")
+    _refused(tmp_path, reason)
 
 
 def _direct(views=True):

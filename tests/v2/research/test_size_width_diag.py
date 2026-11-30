@@ -586,7 +586,7 @@ def test_report_gives_each_label_its_own_factors(tmp_path, monkeypatch):
     # alone at 1.0; D is TWIN-P and TWIN-P5 at 1.25 and the rest at 1.0; E is "E" everywhere. C is not a diagnostic label.
     seen = {}
 
-    def capture(out, inner, labels_factors):
+    def capture(out, inner, labels_factors, windows):
         seen.update(labels_factors)
         return ""
 
