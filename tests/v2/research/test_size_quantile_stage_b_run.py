@@ -659,7 +659,7 @@ def test_the_committed_spec_refuses_a_dir_that_satisfies_the_a1b_receipt_naming_
     fx = _build(tmp_path)  # a directory that would satisfy the old A1b receipt
     err = _refusal(lambda: receipt_module.bind_pass_receipt(prereg.load_spec()[0], fx["stage"]))
     assert _reason(err) == "stage_a_not_passed"
-    assert "A1e" in str(err)
+    assert "no A1e entry pins the new Stage A run yet" in str(err)
 
 
 def test_no_a1e_entry_says_the_a1b_pass_no_longer_opens_stage_b(tmp_path):
@@ -681,27 +681,40 @@ def test_a1e_binds_the_new_run_and_returns_its_literal_pins_flags_and_the_a1d_la
         "label": A1D_LABEL}
 
 
-@pytest.mark.parametrize("kwargs", [
+@pytest.mark.parametrize("kwargs, message", [
     pytest.param({"report": lambda b: {**b, "inputs": {**b["inputs"], "years": ["2023", "2024", "2025"]}}},
-                 id="pinned_run_starts_2023"),
-    pytest.param({"report": lambda b: {**b, "status": "not_passed"}}, id="status_not_passed"),
-    pytest.param({"report": lambda b: {**b, "arm_verdicts": {"Q": "fail", "Q_raw": "fail"}}}, id="no_arm_pass"),
-    pytest.param({"run": lambda b: {**b, "mode": "smoke"}}, id="run_mode_smoke"),
+                 "first year is not walk_forward.y0 2021", id="pinned_run_starts_2023"),
+    pytest.param({"report": lambda b: {**b, "status": "not_passed"}},
+                 "is not passed, or no arm has verdict pass", id="status_not_passed"),
+    pytest.param({"report": lambda b: {**b, "arm_verdicts": {"Q": "fail", "Q_raw": "fail"}}},
+                 "is not passed, or no arm has verdict pass", id="no_arm_pass"),
+    pytest.param({"run": lambda b: {**b, "mode": "smoke"}},
+                 "run_inputs.json is not the full run of the pinned spec", id="run_mode_smoke"),
     pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(spec_hash="b" * 64)},
-                 id="spec_hash_mismatch"),
-    pytest.param({"spec_edit": _second_a1e}, id="two_a1e_entries"),
-    pytest.param({"spec_edit": lambda s: s["amendments"][-1].update(stage_a_pins="x")}, id="pins_not_a_mapping"),
-    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].pop("spec_hash")}, id="pin_missing"),
+                 "is not bound to the pinned run inputs and spec", id="spec_hash_mismatch"),
+    pytest.param({"spec_edit": _second_a1e}, "more than one A1e entry pins a Stage A run", id="two_a1e_entries"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1].update(stage_a_pins="x")},
+                 "the A1e entry needs a stage_a_pins mapping", id="pins_not_a_mapping"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].pop("spec_hash")},
+                 "the A1e entry needs a stage_a_pins mapping", id="pin_missing"),
     pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(report_content_hash=1)},
-                 id="pin_not_a_str"),
-    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(extra_pin="x")}, id="pin_extra_key"),
+                 "the A1e stage_a_pins values must be str", id="pin_not_a_str"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(extra_pin="x")},
+                 "the A1e stage_a_pins must have exactly the three pin keys", id="pin_extra_key"),
     pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(spec_hash="A" * 64)},
-                 id="spec_hash_not_lowercase_hex"),
+                 "the A1e spec_hash must be 64 lowercase hex characters", id="spec_hash_not_lowercase_hex"),
+    # only the report-to-run-inputs binding can refuse: the report's spec_hash is the pin and the run file is the pinned one
+    pytest.param({"report": lambda b: {**b, "inputs": {**b["inputs"], "run_inputs_hash": "c" * 64}}},
+                 "is not bound to the pinned run inputs and spec", id="report_run_inputs_hash_differs"),
+    # only the run_inputs spec check can refuse: the report binds this altered run file and the spec pin
+    pytest.param({"run": lambda b: {**b, "spec_hash": "d" * 64}},
+                 "run_inputs.json is not the full run of the pinned spec", id="run_inputs_spec_hash_differs"),
 ])
-def test_a_new_run_that_fails_the_a1e_binding_is_not_passed(tmp_path, kwargs):
+def test_a_new_run_that_fails_the_a1e_binding_is_not_passed(tmp_path, kwargs, message):
     stage, spec = _rerun(tmp_path, **kwargs)
     err = _refusal(lambda: receipt_module.bind_pass_receipt(spec, stage))
     assert _reason(err) == "stage_a_not_passed"
+    assert message in str(err)
 
 
 @pytest.mark.parametrize("name", FILES)
