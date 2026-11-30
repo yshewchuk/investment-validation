@@ -307,13 +307,13 @@ Neither grants scientific collection or ledger authority.
 
 ## EXP-191 runbook
 
-Contract: `guides/size_model_width_design.md`. Only the supervisor runs real-data jobs: one heavy job at a time, never beside the nightly. Every stage takes `--no-ledger`; no agent or code writes `experiments/LEDGER.csv`.
+Contract: `guides/size_model_width_design.md`. Only the supervisor runs real-data jobs: one heavy job at a time, never beside the nightly. Every stage takes `--no-ledger`; no code or other agent writes `experiments/LEDGER.csv`, only the supervisor.
 
 ### Before the real run
 
 All must be done before the pinned commit, in this order:
 
-- [ ] **`windows` block** ([#3395](https://github.com/yshewchuk/investment-validation/issues/3395)). `spec.yaml` has none, so every stage refuses `windows_invalid`. The report requires exactly the registered periods (it does not check `data_start`). Registered: `data_start: "2023-01-01"`, `emit_from: "2023-07-01"`, `inner_end: "2025-01-01"`, `outer_year: 2025`, and `periods` (`name`, `start`, `end`) `2023H2` 2023-07-01 to 2024-01-01, `2024` to 2025-01-01, `2025` to 2026-01-01. **Supervisor decision:** the [widening design](../guides/experiment_widening_design.md) instead puts EXP-191's first PLANNED row on a widened spec (P4, v15). That also needs [#3326](https://github.com/yshewchuk/investment-validation/issues/3326) (report periods; open `Q_raw` fit-year question) and [#3279](https://github.com/yshewchuk/investment-validation/issues/3279). This runbook's dates and month counts are for the registered periods.
+- [ ] **`windows` block** ([#3395](https://github.com/yshewchuk/investment-validation/issues/3395)). `spec.yaml` has none, so every stage refuses `windows_invalid`. The report requires exactly the registered periods (it does not check `data_start`). Registered: `data_start: "2023-01-01"`, `emit_from: "2023-07-01"`, `inner_end: "2025-01-01"`, `outer_year: 2025`, and `periods` (`name`, `start`, `end`) `2023H2` 2023-07-01 to 2024-01-01, `2024` to 2025-01-01, `2025` to 2026-01-01. **Supervisor decision:** the [widening design](../guides/experiment_widening_design.md) instead puts EXP-191's first PLANNED row on a widened spec (P4, v15). That also needs [#3326](https://github.com/yshewchuk/investment-validation/issues/3326) (report periods; its `Q_raw` fit-year question, which the widening design does not list as open) and [#3279](https://github.com/yshewchuk/investment-validation/issues/3279). This runbook's dates and month counts are for the registered periods.
 - [ ] **Smoke support** ([#3424](https://github.com/yshewchuk/investment-validation/issues/3424)): build it, or the user amends the design.
 - [ ] **Stage resume, `model_stage_partial`, T1** ([#3245](https://github.com/yshewchuk/investment-validation/issues/3245), needed before the full run): none is built.
 - [ ] **Memory:** the eleven-arm sweep is unmeasured against the 8 GB cap ([#3301](https://github.com/yshewchuk/investment-validation/issues/3301) G12).
@@ -366,9 +366,9 @@ After each command: exit 0; the log's `[bounded] exited 0` line (heavy stages); 
 
 | Stage | Expected outputs | Check in the log |
 | --- | --- | --- |
-| `prepare` | `population.parquet`; `receipts/bias_ratio.json`; `receipts/population.json`, written last | `window` line shows the registered dates; three `Q_raw loaded` lines; 25 `bias` month lines (2023-01 to 2025-01) and `fallback_months` in `bias end`, each fallback explained; `coverage` per year: `common` above 0, `excluded` and `lost_only` plausible (M0 lacks about 20% over a wider window); `stage=prepare end` |
-| `inner` | under `models/<arm>/`: `months/`, `scored/`, `labels/`, `e_choices/`, report inputs, `tuning_A/B/D/E.json`, `receipts/inner_summary.json`, written last | early, before waiting hours: `receipts/inputs_inner.json` has `fill_model.variant` as intended; `[f_store] entry coverage` precedes month lines; `size_mw inner month done/total`, rate, ETA (about 24 months, 18 output); each month's `C=`, `pool_rows`, `simulated=N of M`; `tuning model=` factors and E `same_k`; `stage=inner end`; JSON `output_months` |
-| `outer` | the same monthly files, `receipts/outer_summary.json`, written last | `tuning receipts verified=` is 4 per distinct model; 2025 `C=` dates; any `outer gap labels` line; about 18 months, 12 output; BC: 2025-02 onward `bias` lines; `stage=outer end` |
+| `prepare` | `population.parquet`; `receipts/bias_ratio.json`; `receipts/population.json`, written last | `window` line shows the registered dates; three `Q_raw loaded` lines; 25 `bias` month lines (2023-01 to 2025-01) and `fallback_months` in `bias end`, each fallback explained; `coverage` per year: `common` above 0, `excluded` and `lost_only` plausible (design section 3: M0 lacks about 20% over a wider window); `stage=prepare end` |
+| `inner` | under `models/<arm>/`: `scored/`, `labels/`, `e_choices/`, report inputs, `receipts/tuning_A/B/D/E.json`, `receipts/inner_summary.json`, written last | early, before waiting hours: `receipts/inputs_inner.json` has `fill_model.variant` as intended; `[f_store] entry coverage` precedes month lines; `size_mw inner month done/total`, rate, ETA (about 24 months, 18 output); each month's `C=`, `pool_rows`, `simulated=N of M`; `tuning model=` factors and E `same_k`; `stage=inner end`; JSON `output_months` |
+| `outer` | under `models/<arm>/`: `months/` (outer only), `scored/`, `labels/`, `e_choices/`, report inputs, `receipts/outer_summary.json`, written last | `tuning receipts verified=` is 4 per distinct model; 2025 `C=` dates; any `outer gap labels` line; about 18 months, 12 output; BC: 2025-02 onward `bias` lines; `stage=outer end` |
 | `report` | `REPORT.md`, `proposed_rule.json` | `stages bound models=` matches the distinct arms; `unavailable=none`; `verdict candidates=29`, `passed=`, `recommendation=`, `variant=`; `stage=report end`; both files carry **POST-HOC (EXP-191, model A)**; 2025 titles say **2025 NOT blind for widths or models** |
 
 `population_mismatch` means an arm simulated other events than M0: stop and report it.
@@ -379,7 +379,7 @@ Required only if a candidate passes in `primary`. It is a second full run of all
 
 ### Resume
 
-Nothing retries or skips automatically.
+Nothing retries or skips automatically: design section 6's completed-stage skip and `model_stage_partial` are not built (#3245).
 
 - **Completed stage** (its summary exists): do not rerun it; today's code would recompute it.
 - **`prepare` without `population.json`:** start again in a fresh `OUT`.
@@ -390,7 +390,7 @@ Nothing retries or skips automatically.
 
 ### Parallelisation
 
-The run far exceeds 15 minutes; `workers=N` is **not built** ([#3425](https://github.com/yshewchuk/investment-validation/issues/3425)). Independent: after M0's inner, other inners; after all inners and M0's outer, other outers (each writes only its `models/<arm>/`). Serial: `prepare`, M0 first, all inners before outers, months within a stage, tuning, summaries, report. Per width: one sweep scores all ten widths and E, which chooses across them, so there is no per-width arm to split off. Memory: each arm process loads its own data, about 5 GB each (EXP-189 figure, unmeasured here), and the one-heavy-job rule applies. With equal arm times (assumed), six distinct arms would gain 1.5x at N=2 and 3x at N=5.
+The run far exceeds 15 minutes; `workers=N` is **not built** ([#3425](https://github.com/yshewchuk/investment-validation/issues/3425)). Independent: after M0's inner, other inners; after all inners and M0's outer, other outers (each writes only its `models/<arm>/`). Serial: `prepare`, M0 first, all inners before outers, months within a stage, tuning, summaries, report. Per width: one sweep scores all ten widths and E, which chooses across them, so there is no per-width arm to split off. Memory: each arm process loads its own data, about 5 GB each (EXP-189 figure, unmeasured here), and the one-heavy-job rule applies. So arms run one at a time today. Only if that rule changed, with equal arm times (assumed), six distinct arms would gain 1.5x at N=2 and 3x at N=5.
 
 ## RUNUP daily exit comparison
 
