@@ -125,10 +125,11 @@ def test_the_shifted_prepare_binds_its_block_covers_its_years_and_logs_the_windo
     summary = prepare.run(sources(), out, prereg=lambda: SHIFTED_RECEIPT)
     err = capsys.readouterr().err
     assert "[size_mw] window data_start=2022-01-01 emit_from=2022-07-01 inner_end=2025-01-01 outer_year=2025 " \
-           "periods=2022H2,2023,2024,2025 arms=M0,M3,E-log,N-log" in err
+           "periods=2022H2,2023,2024,2025 arms=M0,BC,M3,E-log,N-log,Q_raw" in err
     body = receipts.load_receipt(out / "receipts" / "population.json")
     assert body["inputs"]["windows"] == SHIFTED
     assert list(summary["coverage"]) == ["2022", "2023", "2024", "2025"] and list(body["coverage"]) == ["2022", "2023", "2024", "2025"]
+    assert sorted(receipts.load_receipt(out / "receipts" / "bias_ratio.json")["months"]) == ["2023-06", "2024-08", "2025-01"]  # hand-written: the plan's months from 2022-01 through January 2025
 
 
 # ---- prepare under a period spanning several years: the coverage still names every year --------
@@ -233,7 +234,7 @@ def test_a_shifted_window_runs_end_to_end_through_prepare_inner_and_outer(tmp_pa
     # prepare: the population holds the 2022 ids, its coverage counts them, and the log names the window and the arms
     summary = _prepare(src, out, receipt)
     prepared_err = capsys.readouterr().err
-    assert WINDOW_LINE + "M0,M3,E-log,N-log,Q_raw" in prepared_err.splitlines()
+    assert WINDOW_LINE + "M0,BC,M3,E-log,N-log,Q_raw" in prepared_err.splitlines()
     assert pd.read_parquet(out / "population.parquet")["event_id"].tolist() == ["E1", "E2", "E3", "E4", "Y22A", "Y22B"]
     assert summary["coverage"]["2022"]["admitted"] == 2 and summary["coverage"]["2022"]["common"] == 2
     body = receipts.load_receipt(out / "receipts" / "population.json")
@@ -247,7 +248,7 @@ def test_a_shifted_window_runs_end_to_end_through_prepare_inner_and_outer(tmp_pa
     inner_err = capsys.readouterr().err
     m0_calls = list(calls)
     calls.clear()
-    for arm in ("M3", "E-log", "N-log", "Q_raw"):  # every arm's inner stage is committed before the outer stage
+    for arm in ("BC", "M3", "E-log", "N-log", "Q_raw"):  # every arm's inner stage is committed before the outer stage; BC after M0's (its reference)
         _inner(src, out, frames, pins, receipt, model=arm)
     calls.clear()
     capsys.readouterr()
