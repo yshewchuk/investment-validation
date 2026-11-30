@@ -46,7 +46,7 @@ def _inner_done(tmp_path, monkeypatch, m0):
     _narrow(monkeypatch)
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
-    for arm in ("M0", "M3", "E-log", "N-log", "Q_raw"): _inner(src, out, frames, pins, receipt, model=arm)
+    for arm in ("M0", "BC", "M3", "E-log", "N-log", "Q_raw"): _inner(src, out, frames, pins, receipt, model=arm)
     return frames, pins, src, out, receipt
 
 
@@ -269,7 +269,7 @@ def test_outer_periods_differ_from_the_block_names_refuse_windows_invalid(tmp_pa
     assert not out.exists() and calls == []
 
 
-@pytest.mark.parametrize("model", ["BC", None])
+@pytest.mark.parametrize("model", ["bc", None])  # wrong case is unknown: "BC" is a real arm
 def test_an_unknown_model_refuses_model_unknown_before_any_input(tmp_path, monkeypatch, m0, stubbed, model):
     frames, pins, src, out, receipt = _inner_done(tmp_path, monkeypatch, m0)
     calls = []
@@ -395,8 +395,8 @@ def _outer_argv(tmp_path, expected, *extra):
     return argv + list(extra)
 
 
-def test_model_bc_on_the_outer_stage_refuses_model_unknown_even_when_the_expected_file_is_absent(tmp_path, capsys, passed_guard):
-    code = RUN_MODULE.main(_outer_argv(tmp_path, tmp_path / "missing.json", "--model", "BC"))
+def test_lowercase_bc_on_the_outer_stage_refuses_model_unknown_even_when_the_expected_file_is_absent(tmp_path, capsys, passed_guard):
+    code = RUN_MODULE.main(_outer_argv(tmp_path, tmp_path / "missing.json", "--model", "bc"))
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2 and refusal["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refusal["reason"] == "model_unknown"
 
