@@ -28,33 +28,48 @@ from tests.v2.research.test_magnitude_confirmed_metadata import LIMITS as METADA
 
 @pytest.fixture
 def panel_data(tmp_path, request):
-    spec = getattr(request, "param", {})
+    data = _panel_fixture(tmp_path, getattr(request, "param", {}))
+    yield data
+    data.conn.close()
+
+
+def _ordered(records):
+    """Fragment membership must follow the manifest's (partition_key, primary_key_min) order."""
+    return sorted(records, key=lambda r: (r.partition_key, r.primary_key_min))
+
+
+def _panel_fixture(tmp_path, spec):
+    """Synthetic panel source for every ticker in spec['tickers'] (default SYNTH) plus ^GSPC."""
+    tickers = spec.get("tickers", ["SYNTH"])
     days = spec.get("days", ["2022-06-02", "2023-01-03", "2023-03-20", "2023-04-03",
                              "2023-05-15", "2023-06-02", "2024-06-17"])
-    data = source(tmp_path, null_day="2023-05-15", days=days, values=spec.get("values"))
+    data = source(tmp_path, null_day="2023-05-15", days=days, values=spec.get("values"),
+                  extra_events=spec.get("extra_events", ()))
     if spec.get("as_of_month") is not None:
         data.request["as_of_month"] = spec["as_of_month"]
+    data.request.update({key: spec[key] for key in ("event_ids", "horizons") if key in spec})
     store = data.repository._store
     repo = data.repository = Repository(data.conn, store, pin_snapshots=True)
     daily_contract = repo.table_contract(data.snapshot, "daily_market")
     days = calendar_sessions("2022-05-20", spec.get("calendar_end", "2024-06-20")).days
     market = []
-    for day in days:
-        values = {name: float(i + 1) for i, name in enumerate(sources.daily._DAILY)}
-        values.update(ticker="SYNTH", date=pd.Timestamp(day), year=int(day[:4]),
-                      src_iv="synthetic", mcap_asof=pd.Timestamp(day), implied_move=8., spot=100.)
-        if day == "2023-06-01":
-            values["implied_move"] = 0.
-        if day == "2024-06-14":
-            values.update(implied_move=0., mcap_asof=pd.Timestamp("2030-01-01"))
-        market.append(values)
+    for ticker in tickers:
+        for day in days:
+            values = {name: float(i + 1) for i, name in enumerate(sources.daily._DAILY)}
+            values.update(ticker=ticker, date=pd.Timestamp(day), year=int(day[:4]),
+                          src_iv="synthetic", mcap_asof=pd.Timestamp(day), implied_move=8., spot=100.)
+            if day == "2023-06-01":
+                values["implied_move"] = 0.
+            if day == "2024-06-14":
+                values.update(implied_move=0., mcap_asof=pd.Timestamp("2030-01-01"))
+            market.append(values)
     daily_records = list(repo.fragment_records(data.snapshot, "daily_market"))
     for year in sorted({r["year"] for r in market}):
         group = [r for r in market if r["year"] == year]
         daily_records.append(publish_and_inspect(store, daily_contract, contract_ref_for(daily_contract),
             sorted(group, key=lambda r: (r["ticker"], r["date"])), str(year)))
-    tables = {name: list(repo.fragment_records(data.snapshot, name)) for name in data.snapshot.table_versions}
-    tables["daily_market"] = sorted(daily_records, key=lambda r: (r.partition_key, r.primary_key_min))
+    tables = {name: _ordered(repo.fragment_records(data.snapshot, name)) for name in data.snapshot.table_versions}
+    tables["daily_market"] = _ordered(daily_records)
     contracts = {name: repo.table_contract(data.snapshot, name) for name in data.snapshot.table_versions}
     hashes = {}
     for name, records in tables.items():
@@ -64,7 +79,7 @@ def panel_data(tmp_path, request):
     snapshot = commit_tables(data.conn, SystemClock(), tables, contracts, store=store,
         partition_logical_hashes=hashes, scope="panel-source", receipt_id="panel-source", attempt_id="panel-source")
     price_records = []
-    for ticker in ("SYNTH", "^GSPC"):
+    for ticker in (*tickers, "^GSPC"):
         first = spec.get("price_start") if ticker == "SYNTH" else None  # SYNTH coverage may start late
         rows = [dict(ticker=ticker, date=day, close_adj=100. + i / 10,
             close_raw=200. + i / 10, high_raw=201. + i / 10, retrieved_at="2025-01-01T00:00:00Z",
@@ -72,7 +87,7 @@ def panel_data(tmp_path, request):
             capture_id="synthetic-prices") for i, day in enumerate(days) if not first or day >= first]
         price_records.append(publish_and_inspect(store, PRICE_HISTORY_CONTRACT,
             contract_ref_for(PRICE_HISTORY_CONTRACT), rows, ticker))
-    prices = commit_tables(data.conn, SystemClock(), {"price_history": price_records},
+    prices = commit_tables(data.conn, SystemClock(), {"price_history": _ordered(price_records)},
         {"price_history": PRICE_HISTORY_CONTRACT}, store=store, scope="panel-prices",
         receipt_id="panel-prices", attempt_id="panel-prices")
     limits = {**data.request["limits"], "max_object_bytes": 8 << 20, "max_total_bytes": 32 << 20}
@@ -82,8 +97,7 @@ def panel_data(tmp_path, request):
         "price_history_snapshot": prices, "source_start": days[0],
         "metadata_limits": {**METADATA_LIMITS, "max_catalog_fragments": 100, "max_fragments": 100,
                             "max_object_bytes": 8 << 20}}
-    yield SimpleNamespace(**vars(data), panel_source=snapshot, prices=prices, panel_request=request)
-    data.conn.close()
+    return SimpleNamespace(**vars(data), panel_source=snapshot, prices=prices, panel_request=request)
 
 
 def read(data, artifact, **changes):

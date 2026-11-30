@@ -359,10 +359,11 @@ def test_derived_limits_and_request_shape_are_accepted_by_the_real_producer_vali
     monkeypatch.setattr(hist, "HISTORY_TABLES",
                         tuple(t for t in hist.HISTORY_TABLES if t in snapshot.table_versions))
     hist.prepare_workspace_panel(ws, "shadow", record, **_args(clock))
-    kw = calls["history"][0]
+    kw = dict(calls["history"][0])
+    assert kw.pop("workers") == 1
     pk = calls["panel"][0]
     eligible_history.validate_request(kw)
-    assert set(pk) == size_panel._HISTORY_KEYS | size_panel._PANEL_KEYS
+    assert set(pk) == size_panel._HISTORY_KEYS | size_panel._PANEL_KEYS | {"workers"}
     assert {k: pk[k] for k in size_panel._HISTORY_KEYS} == kw
     bad = deepcopy(kw)
     bad["limits"] = dict(bad["limits"])
@@ -370,3 +371,25 @@ def test_derived_limits_and_request_shape_are_accepted_by_the_real_producer_vali
     with pytest.raises(Exception) as raised:
         eligible_history.validate_request(bad)
     assert raised.value.code == "CONTRACT_MISMATCH"
+
+
+def test_workers_reach_both_producers_and_default_is_serial(bounds_ws, source_root, monkeypatch):
+    ws, clock, record, _, snapshot = _repo_record(bounds_ws, source_root)
+    calls = _fake(monkeypatch)
+    monkeypatch.setattr(hist, "HISTORY_TABLES",
+                        tuple(t for t in hist.HISTORY_TABLES if t in snapshot.table_versions))
+    hist.prepare_workspace_panel(ws, "shadow", record, **_args(clock, workers=3))
+    hist.prepare_workspace_panel(ws, "shadow", record, **_args(clock))
+    assert [c["workers"] for c in calls["history"]] == [3, 1]
+    assert [c["workers"] for c in calls["panel"]] == [3, 1]
+
+
+def test_bad_workers_refuse_invalid_request_before_any_producer(bounds_ws, source_root, monkeypatch):
+    ws, clock, record, _, _ = _repo_record(bounds_ws, source_root)
+    calls = _fake(monkeypatch)
+    for workers in (0, True, "2"):
+        with pytest.raises(OpsError) as raised:
+            hist.prepare_workspace_panel(ws, "shadow", record, **_args(clock, workers=workers))
+        assert raised.value.code == "INVALID_REQUEST"
+        assert str(raised.value) == str(fail("INVALID_REQUEST", "invalid workspace panel request"))
+    assert calls == {"history": [], "panel": []}

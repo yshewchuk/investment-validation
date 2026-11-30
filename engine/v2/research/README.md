@@ -554,6 +554,21 @@ native folds and one shared clean-history input for challenger and comparator.
 SIZE admits only its frozen 30-day grouped policy on both build and read.
 This is a causal research refit, not production-byte parity. Annual evaluation
 remains development and must pass embargo admission. No final-confirmation API.
+
+`experiments.size_panel.materialize(..., workers=N)` is the same kind of choice for
+the panel's per-event loop. At one commit, context, snapshot, fragment objects and
+receipt fields (timestamps aside) match `workers=1`. The parent does all
+admission, reads stored history, then validates, encodes, publishes and commits
+rows in serial order. Spawned workers (read-only pinned catalog) get the parent's
+admitted values, not a second admission, and build rows for one same-ticker run at
+a time; at most `2N` runs are in flight, and the parent may hold their finished
+rows. R1 matches history. R2: the earliest failure in row order is raised with the
+serial class and message, rows built before it being applied first; a dead worker
+refuses `RESOURCE_UNAVAILABLE`, with no retry or fallback; workers are joined
+before raising. R3: no commit unless every row passes. R4: a worker whose
+installed producer differs from the context's refuses `INPUT_CHANGED`. R5: stderr
+gets worker count, event progress with ETA, and parent and worker peak RSS. R6:
+limits and publication are the parent's, unchanged.
 Installed code/environment, source, policy/month, cutoffs and contributors bind
 replay. Live-only aggregates, unknown fields and unapproved aliases/derivations
 are not accepted experiment sources; v1 readers and production tables stay unchanged.

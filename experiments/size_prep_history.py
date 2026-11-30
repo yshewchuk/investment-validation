@@ -98,13 +98,13 @@ def checked_bounds(workspace, scope, record, metadata_limits):
 
 
 def prepare_workspace_panel(workspace, scope, record, *, event_ids, as_of_month, history_start, source_start,
-                            metadata_limits, clock):
+                            metadata_limits, clock, workers=1):
     ids_ok = (type(event_ids) is list and bool(event_ids)
               and all(type(key) is str and key for key in event_ids)
               and len(set(event_ids)) == len(event_ids))
     if (not ids_ok or type(scope) is not str or type(as_of_month) is not str
             or type(history_start) is not str or type(source_start) is not str
-            or type(metadata_limits) is not dict):
+            or type(metadata_limits) is not dict or type(workers) is not int or workers < 1):
         raise fail("INVALID_REQUEST", "invalid workspace panel request")
     size_panel.validate_panel_inputs({"source_start": source_start, "metadata_limits": metadata_limits})
     started = time.monotonic()
@@ -114,8 +114,8 @@ def prepare_workspace_panel(workspace, scope, record, *, event_ids, as_of_month,
     policy = eligibility_policy(version="grouped_ticker_embargo.v1", embargo_days=30)
     shared = dict(as_of_month=as_of_month, policy=policy, event_ids=list(event_ids), horizons=[1, 3, 5],
                   history_start=history_start, limits=limits)
-    history = eligible_history.materialize(repository, bounds, **shared)
-    panel = size_panel.materialize(repository, bounds, **shared,
+    history = eligible_history.materialize(repository, bounds, workers=workers, **shared)
+    panel = size_panel.materialize(repository, bounds, **shared, workers=workers,
                                    history_snapshot=history["feature_snapshot"],
                                    price_history_snapshot=bounds, source_start=source_start,
                                    metadata_limits=metadata_limits)

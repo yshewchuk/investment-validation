@@ -1,10 +1,12 @@
 """Installed-code-bound qualified SIZE panel entrypoint; no fitting authority."""
+import functools
 import sys
 from pathlib import Path
 
 from engine.v2.data.errors import fail
 from engine.v2.foundation import canonical_json
 from engine.v2.ops.fingerprints import environment_identity, source_closure
+from engine.v2.research import magnitude_panel_pool
 from engine.v2.research import magnitude_panel_qualified as panel
 from engine.v2.research.eligible_history_table import FEATURES
 from engine.v2.research.magnitude_panel_qualified_table import admit_columns
@@ -77,11 +79,16 @@ def _consume_history(admitted):
             meter.tick()
 
 
-def materialize(repository, source, **request):
+def materialize(repository, source, *, workers=1, **request):
     """Publish immutable complete reconstructed rows after source qualification."""
+    if type(workers) is not int or workers < 1:
+        raise fail("CONTRACT_MISMATCH", "panel workers must be a positive integer")
     _request(source, request)
+    build_rows = None if workers == 1 else functools.partial(
+        magnitude_panel_pool.rows, workers=workers, admit_producer=_producer)
     return panel._materialize(repository, source, producer=_producer(request),
-                              history_admitted=_history(repository, source, request), **request)
+                              history_admitted=_history(repository, source, request),
+                              build_rows=build_rows, **request)
 
 
 def read(repository, source, feature_snapshot, *, columns=None, lineage=True, **request):
