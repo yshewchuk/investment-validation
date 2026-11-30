@@ -54,7 +54,8 @@ def test_every_explicit_research_pattern_matches_a_file():
     by_name = {s.name: s for s in REAL_SHARDS}
     for name in ("research-a", "research-b", "research-c", "research-d",
                  "research-e", "research-f", "research-g", "research-h",
-                 "research-i", "research-j", "research-k"):
+                 "research-i", "research-j", "research-k", "research-l",
+                 "research-m"):
         for pattern in by_name[name].patterns:
             assert any(fnmatch.fnmatchcase(path, pattern) for path in REAL_FILES), (
                 f"{name}: {pattern}"
@@ -66,6 +67,8 @@ def test_new_research_shards_keep_full_intended_membership():
         "research-d": {
             path for path in REAL_FILES
             if path.startswith("tests/v2/research/test_size_")
+            and not path.startswith("tests/v2/research/test_size_mw_")
+            and not path.startswith("tests/v2/research/test_size_quantile_")
             and path not in {
                 "tests/v2/research/test_size_run_single_collect.py",
                 "tests/v2/research/test_size_quantile_stage_a.py",
@@ -88,6 +91,15 @@ def test_new_research_shards_keep_full_intended_membership():
         "research-k": {
             "tests/v2/research/test_size_width_f_run.py",
             "tests/v2/research/test_size_width_choices.py",
+        },
+        "research-l": {
+            path for path in REAL_FILES
+            if path.startswith("tests/v2/research/test_size_mw_")
+        },
+        "research-m": {
+            path for path in REAL_FILES
+            if path.startswith("tests/v2/research/test_size_quantile_")
+            and path != "tests/v2/research/test_size_quantile_stage_a.py"
         },
         "research-e": {
             "tests/v2/research/test_iv_crush_search_execution.py",
@@ -127,6 +139,16 @@ def test_new_research_shards_keep_full_intended_membership():
     parts = ci_shards.assign(REAL_FILES, REAL_SHARDS)
     for shard, paths in expected.items():
         assert set(parts[shard]) == paths, shard
+
+
+def test_the_size_files_are_partitioned_over_the_size_shards():
+    parts = ci_shards.assign(REAL_FILES, REAL_SHARDS)
+    size_shards = ("research-d", "research-h", "research-i", "research-j",
+                   "research-k", "research-l", "research-m")
+    concatenation = [p for name in size_shards for p in parts[name]]
+    assert sorted(concatenation) == [
+        p for p in REAL_FILES if p.startswith("tests/v2/research/test_size_")
+    ]
 
 
 def _first_unclaimed_pattern(shards, files):
@@ -286,6 +308,11 @@ def test_ownership_matches_an_independently_written_table(tmp_path):
     ("tests/v2/research/test_size_width_fallback.py", "research-j"),
     ("tests/v2/research/test_size_run_single_collect.py", "research-h"),
     ("tests/v2/research/test_size_width_f_fills.py", "research-d"),
+    ("tests/v2/research/test_size_mw_outer.py", "research-l"),
+    ("tests/v2/research/test_size_mw_brand_new.py", "research-l"),
+    ("tests/v2/research/test_size_quantile_run.py", "research-m"),
+    ("tests/v2/research/test_size_quantile_brand_new.py", "research-m"),
+    ("tests/v2/research/test_size_brand_new.py", "research-d"),
     ("tests/v2/research/test_iv_crush_search_execution.py", "research-e"),
     ("tests/v2/research/test_iv_crush_cli.py", "research-f"),
     ("tests/v2/research/test_distribution_native_admission.py", "research-g"),

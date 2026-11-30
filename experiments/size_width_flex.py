@@ -9,7 +9,7 @@ from experiments.size_pnl_shortvol import NAMES, Refusal
 from experiments.size_width_band import PHIS, WINDOW, adopt, choose_phi
 from experiments.size_width_fallback import FallbackSweep, accounts, recovery, t9
 from experiments.experiment_windows import REGISTERED
-from experiments.size_width_sweep import E_ARM, WINDOWS, inner_names, inner_span, period_spans, tuning_label
+from experiments.size_width_sweep import E_ARM, WINDOWS, inner_names, inner_span, period_spans, pooled_label, tuning_label
 
 LABELS = ("production", "A", "B", "C", "D")  # arms with fixed per-structure factors (E has none)
 
@@ -135,7 +135,7 @@ def _table(title, rows):
     return f"#### {title}\n\n" + md_table(headers, [[row.get(h) for h in headers] for row in rows]) + "\n"
 
 
-def render(inner_summary, outer_body):
+def render(inner_summary, outer_body, windows=REGISTERED):
     """The T8-T9 markdown from the inner summary and the outer body (2025 NOT blind for widths)."""
     parts = ["### T8-T9 width flexibility (2025 NOT blind for widths)\n"]
     for key, title in (("quantiles", "T8 realised/target width quantiles"), ("buckets", "T8 return by deviation bucket (descriptive only)"),
@@ -150,10 +150,10 @@ def render(inner_summary, outer_body):
     for label, s in fx["sets"].items():
         t9_rows, acc_rows = [], []
         for phi in (str(p) for p in PHIS):
-            t9_rows += [{"window": "2023-24", **r} for r in inner_summary["flex"][label]["phis"][phi]["t9"]]
-            t9_rows += [{"window": "2025", **r} for r in s["phis"][phi]["t9"]]
-            for w in ("2023H2", "2024", "2025"):
-                a, alpha = s["phis"][phi]["accounts"][w], s["phis"][phi]["alpha"] if w == "2025" else {}
+            t9_rows += [{"window": pooled_label(windows), **r} for r in inner_summary["flex"][label]["phis"][phi]["t9"]]
+            t9_rows += [{"window": windows.periods[-1][0], **r} for r in s["phis"][phi]["t9"]]
+            for w in (*inner_names(windows), windows.periods[-1][0]):
+                a, alpha = s["phis"][phi]["accounts"][w], s["phis"][phi]["alpha"] if w == windows.periods[-1][0] else {}
                 acc_rows.append({"phi": phi, "window": w, "fallback": a["fallback"], "base": a["base"],
                                  "alpha_fallback": alpha.get("fallback"), "alpha_base": alpha.get("base")})
         parts.append(_table(f"T9 fallback on {label} factors", t9_rows))

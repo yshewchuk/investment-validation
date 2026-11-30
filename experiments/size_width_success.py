@@ -69,15 +69,15 @@ def breakeven_alpha(sweep):
     return 0.0 if min(means) >= 0 else 1.0
 
 
-def _breakeven_2025(breakevens, label):
+def _breakeven(breakevens, label, period):
     """The 2025 breakeven alpha of ``label``, or None when absent, non-dict or not a finite real number."""
-    return _num(_get(breakevens, label, "2025"))
+    return _num(_get(breakevens, label, period))
 
 
-def _lost(arm, production):
+def _lost(arm, production, period):
     """Structures whose 2025 total_return in ``arm`` is below production's. A structure whose return is missing or
     not a finite number (NaN included) in either counts as lost; all of them count when 2025 structures are missing."""
-    a, p = _get(arm, "2025", "structures"), _get(production, "2025", "structures")
+    a, p = _get(arm, period, "structures"), _get(production, period, "structures")
     if not isinstance(a, dict) or not isinstance(p, dict):
         return len(NAMES)
     lost = 0
@@ -89,10 +89,10 @@ def _lost(arm, production):
     return lost
 
 
-def _row(label, arm, production, breakevens, e_summary):
+def _row(label, arm, production, breakevens, e_summary, periods):
     """One arm's success row: periods beaten, the 2025 breakeven margin, the structure guard and the same-k flag."""
     fails, beats = [], {}
-    for p in PERIODS:
+    for p in periods:
         arm_ret = _num(_get(arm, p, "account", "total_return"))
         prod_ret = _num(_get(production, p, "account", "total_return"))
         if arm_ret is None or prod_ret is None:
@@ -102,14 +102,14 @@ def _row(label, arm, production, breakevens, e_summary):
         beats[p] = arm_ret > prod_ret
         if not beats[p]:
             fails.append(f"not_beat_{p}")
-    x = _breakeven_2025(breakevens, label)
-    base = _breakeven_2025(breakevens, "production")
+    x = _breakeven(breakevens, label, periods[0])
+    base = _breakeven(breakevens, "production", periods[0])
     margin_ok = x is not None and base is not None and x <= base + MARGIN
     if x is None or base is None:
         fails.append("breakeven_not_available")
     elif not margin_ok:
         fails.append("breakeven_margin")
-    lost = _lost(arm, production)
+    lost = _lost(arm, production, periods[0])
     guard_ok = lost <= MAX_LOST
     if not guard_ok:
         fails.append("guard")
@@ -130,11 +130,11 @@ def _row(label, arm, production, breakevens, e_summary):
             "lost_structures": lost, "guard_ok": guard_ok, "same_k": same_k, "passed": passed, "fails": fails}
 
 
-def success_table(production, arms, breakevens, e_summary=None):
+def success_table(production, arms, breakevens, e_summary=None, periods=PERIODS):
     """{arm: row} of the section 7 success rule for each arm in ``arms`` against production; ValueError unless both are dicts."""
     if not isinstance(production, dict) or not isinstance(arms, dict):
         raise ValueError("production and arms must be dicts")
-    return {label: _row(label, arm, production, breakevens, e_summary) for label, arm in arms.items()}
+    return {label: _row(label, arm, production, breakevens, e_summary, periods) for label, arm in arms.items()}
 
 
 def recommend(table):
@@ -186,14 +186,14 @@ def board_rule(label, factors, flatness, declined):
     return {"recommendation": label, "rows": rows}
 
 
-def render_t7(table):
+def render_t7(table, periods=PERIODS):
     """T7 as markdown: the success table over its arms, then one recommendation line."""
-    rows = [[label, r["beats"]["2025"], r["beats"]["2023H2"], r["beats"]["2024"], _fmt(r["breakeven"]["x"]),
+    rows = [[label, *(r["beats"][p] for p in periods), _fmt(r["breakeven"]["x"]),
              _fmt(r["breakeven"]["production"]), r["lost_structures"], r["passed"], ";".join(r["fails"])]
             for label, r in table.items()]
     rec = recommend(table)
     line = "Recommendation: no change recommended." if rec is None else f"Recommendation: arm {rec}."
-    return "\n\n".join([TITLE, md_table(HEADERS, rows), line])
+    return "\n\n".join([TITLE, md_table([HEADERS[0], *(f"beats {p}" for p in periods), *HEADERS[4:]], rows), line])
 
 
 def render_rule(rule):

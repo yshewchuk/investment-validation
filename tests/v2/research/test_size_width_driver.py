@@ -829,7 +829,7 @@ def test_inner_then_outer_smoke_writes_t8_the_fallback_stage_and_the_report(tmp_
                    "T9 tolerance bands", "Adoption:"):
         assert needle in text
     # a tuning_band receipt that no longer matches the inner summary's bands refuses, and REPORT.md is not rewritten
-    monkeypatch.setattr(report.band, "frozen_bands", lambda out_dir, inputs_hash: {"changed": True})
+    monkeypatch.setattr(report.band, "frozen_bands", lambda out_dir, inputs_hash, window: {"changed": True})
     with pytest.raises(Refusal) as caught:
         report.assemble(out)
     assert caught.value.details["reason"] == "tuning_receipt_changed"

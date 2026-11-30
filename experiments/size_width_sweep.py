@@ -20,6 +20,7 @@ INNER = (pd.Timestamp("2023-07-01"), pd.Timestamp("2025-01-01"))
 def period_spans(windows): return {name: (pd.Timestamp(start), pd.Timestamp(end)) for name, start, end in windows.periods}
 def inner_span(windows): return (pd.Timestamp(windows.emit_from), pd.Timestamp(windows.inner_end))
 def inner_names(windows): return [name for name, _s, _e in windows.periods[:-1]]
+def report_names(windows): return (windows.periods[-1][0], *inner_names(windows))
 def tuning_label(windows): return f"{inner_names(windows)[0]}-{inner_names(windows)[-1]}"
 def pooled_label(windows): return f"{windows.emit_from[:4]}-{(int(windows.inner_end[:4]) - 1) % 100:02d}"
 _TAKEN = ["event_id", "event_date", "structure", "k", "exp_pnl_sim", "entry_date", "exit_date", "entry_cost", "exit_value",
