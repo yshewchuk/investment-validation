@@ -3,6 +3,8 @@
 Gate and CodeRabbit reviews apply these criteria to changed code and affected
 callers, using the existing scope and finding-severity rules in `AGENTS.md` and
 `CONTRIBUTING.md`. Performance is not a blanket reason to block a PR.
+Steps expected to exceed 15 minutes also need the parallelisation assessment in
+`AGENTS.md` (Conventions).
 
 - Trace the actual consumer: legacy nightly, native nightly/scoring, experiment
   admission/recording/replay, or model fitting. Identify the repeated operation,
