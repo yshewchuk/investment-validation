@@ -11,7 +11,7 @@ import pytest
 
 from engine.evaluate import breakeven_alpha_from_sweep
 from engine.fills import FillModel
-from experiments import size_pnl_readers as readers, size_pnl_receipts as receipts, size_pnl_shortvol as sv, size_width_account as account, size_width_tuning as tuning
+from experiments import size_mw_tuning, size_pnl_readers as readers, size_pnl_receipts as receipts, size_pnl_shortvol as sv, size_width_account as account, size_width_tuning as tuning
 from experiments.size_width_success import LADDER
 from tests.v2.research import test_size_width_f_quotes as qt
 from tests.v2.research.test_size_mw_inner import _chunk_2024, _inner, _narrow, _prepare, _refused, _sha, _world
@@ -391,3 +391,13 @@ def test_each_2025_label_read_follows_the_freeze_of_its_month_and_the_outer_summ
     assert set(body["stats"]) == {"P", "A", "B", "D", "E"} and all(set(v) == {"2025"} for v in body["stats"].values())
     assert body["tunings"] == inner_summary["tunings"]
     assert body["e_choices"] == receipts.load_receipt(mdir / "receipts" / "e_choices_outer.json")["content_hash"]
+
+
+# ---- the bodies argument is validated before any receipt is loaded ---------------------
+
+@pytest.mark.parametrize("bad", ([], {"M0": {}}, "x"))
+def test_frozen_refuses_a_non_dict_or_pre_filled_bodies_before_any_receipt_load(tmp_path, monkeypatch, bad):
+    def no_load(*args, **kwargs): raise AssertionError("a receipt was loaded before the bodies check")
+    monkeypatch.setattr(receipts, "load_receipt", no_load)
+    with pytest.raises(ValueError, match="bodies must be None or an empty dict"):
+        size_mw_tuning.frozen(tmp_path, {"M0": {}}, "M0", bad)

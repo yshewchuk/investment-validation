@@ -16,7 +16,6 @@ from experiments.size_mw_inner import _refuse
 from experiments.size_pnl_shortvol import Refusal
 
 PERIODS, VIEW_ROWS = ("2023H2", "2024"), (("model A", "primary"), ("mid", "mid"), ("harsh", "harsh"))
-KEPT = ("tuning_receipt_missing", "tuning_receipt_unreadable", "tuning_receipt_changed")  # refusals that keep their own reason
 MONEY = ("entry_cost", "exit_value", "entry_cost_mid", "exit_value_mid", "entry_cost_harsh", "exit_value_harsh", "secured_per_contract")
 COLUMNS = ["event_id", "event_date", "structure", "status", "width_arm", "entry_date", "exit_date", *MONEY]
 HEADERS = ["period", "fill view", "trades", "funded", "final equity $", "return %", "max drawdown %"]
@@ -160,7 +159,7 @@ def run(out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
         text = _text(summary, pop, receipt, variant, body, periods, bound, hashlib.sha256(rule_text.encode("utf-8")).hexdigest(), verdict.markdown(pop, table, rec, variant, results, breakevens))
         print(f"[size_mw] report verdict candidates={len(mw.CANDIDATES)} passed={sum(r['passed'] for r in table.values())} recommendation={'no_change' if rec is None else f'{rec[0]}/{rec[1]}'} variant={variant}", file=sys.stderr)
     except Refusal as exc:
-        if exc.details.get("reason") in KEPT: raise
+        if str(exc.details.get("reason")).startswith("tuning_receipt_"): raise  # tuning refusals keep their own reason
         raise _bad(str(exc)) from exc
     except (OSError, ValueError, KeyError, TypeError, AttributeError, pyarrow.ArrowException) as exc: raise _bad(str(exc)) from exc
     _publish(out, rule_text, text)

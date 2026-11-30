@@ -1,4 +1,4 @@
-"""EXP-191 S6a, design sections 5-6: binds every model's inner and outer summary and tuning receipts, builds the pass table, recommendation and proposed rule; writes nothing."""
+"""EXP-191 S6a, design sections 5-6: binds every model's inner and outer summary, builds the pass table, recommendation and proposed rule from them and the tuning bodies size_mw_tuning.frozen bound; writes nothing."""
 from experiments import size_mw_arms as arms, size_mw_success as mw, size_pnl_receipts as receipts, size_width_success as sws, size_width_sweep as sweep, size_width_tuning as tuning
 from experiments.size_mw_inner import _refuse
 from experiments.size_pnl_report import md_table
