@@ -149,6 +149,21 @@ def test_a_period_spanning_several_years_covers_every_year_of_the_window(tmp_pat
     assert summary["coverage"]["2024"]["admitted"] == 1 and body["coverage"]["2024"]["admitted"] == 1  # hand-counted: E2 (2024-08-07) is the fixture's only 2024 admission
 
 
+# ---- prepare with data_start before emit_from: coverage starts at data_start, burn-in years included --------
+
+EARLY = {**SHIFTED, "data_start": "2021-01-01"}
+EARLY_RECEIPT = {**RECEIPT, "periods": NAMES, "windows": EARLY}
+
+
+def test_coverage_starts_at_data_start_when_it_precedes_emit_from(tmp_path, monkeypatch):
+    _set_table(monkeypatch, _table())
+    out = tmp_path / "out"
+    summary = prepare.run(sources(), out, prereg=lambda: EARLY_RECEIPT)
+    body = receipts.load_receipt(out / "receipts" / "population.json")
+    assert list(summary["coverage"]) == ["2021", "2022", "2023", "2024", "2025"] and list(body["coverage"]) == ["2021", "2022", "2023", "2024", "2025"]
+    assert summary["coverage"]["2021"]["admitted"] == 0 and body["coverage"]["2021"]["admitted"] == 0  # hand-counted: the fixture has no 2021 event
+
+
 # ---- E: a late failure under the shifted window leaves no inner summary -------------------
 
 def test_a_late_failure_under_the_shifted_window_leaves_no_inner_summary(tmp_path, monkeypatch, m0, stubbed):
@@ -261,6 +276,9 @@ def test_a_shifted_window_runs_end_to_end_through_prepare_inner_and_outer(tmp_pa
         assert (mdir / "scored" / f"{period}.parquet").is_file() and (mdir / "labels" / f"{period}.parquet").is_file()
     assert not (mdir / "scored" / "2022-03.parquet").exists()
     assert receipts.load_receipt(mdir / "receipts" / "inputs_inner.json")["windows"] == SHIFTED
+    labels = ("P", "A", "B", "D", "E")
+    assert {label: set(inner_body["results"][label]) for label in labels} == {label: {"2022H2", "2023", "2024"} for label in labels}
+    assert receipts.load_receipt(mdir / "receipts" / "tuning_A.json")["window"] == "2022H2-2024"
 
     # the outer stage: exactly the 2025 month, under the 2025 outer period
     outer_body = receipts.load_receipt(mdir / "receipts" / "outer_summary.json")
@@ -268,6 +286,7 @@ def test_a_shifted_window_runs_end_to_end_through_prepare_inner_and_outer(tmp_pa
     assert outer_body["months"]["2025-02"]["pool_rows"] == 4 and outer_body["months"]["2025-02"]["pool_ids"] == content_hash(["E1", "E2", "Y22A", "Y22B"])
     assert (mdir / "scored" / "2025-02.parquet").is_file()
     assert receipts.load_receipt(mdir / "receipts" / "inputs_outer.json")["windows"] == SHIFTED
+    assert {label: set(outer_body["results"][label]) for label in labels} == {label: {"2025"} for label in labels}
 
 
 # ---- G: a windows block that moved after prepare refuses population_changed at inner --------
