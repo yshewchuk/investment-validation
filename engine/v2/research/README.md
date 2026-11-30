@@ -526,6 +526,29 @@ targets. Receipt lookup compares identity in SQL and returns only a bounded nati
 snapshot ID, never unused diagnostics; conflicting evidence is `IDENTITY_CONFLICT`.
 Before object publication, output also obeys the native reader's summed uncompressed
 Parquet row-group cap, alongside compressed-object/total caps; no peak-allocation guarantee.
+
+`materialize(..., workers=N)` is a run-time choice, outside the request, context,
+producer and receipts. `1` (default) is the serial loop and starts no process. `N>1`
+spawns `N` processes (callers need an `if __name__ == "__main__"` guard); each
+re-runs admission on a read-only, snapshot-pinned catalog connection and builds and
+publishes one same-ticker run of targets at a time. Receipt reuse starts none.
+At one commit, ids, fragment objects and receipt fields (timestamps aside) match.
+R1: a non-int, bool or `<1` count refuses `CONTRACT_MISMATCH` before any
+fingerprint or I/O; a catalog with no file refuses likewise before spawning.
+R2: results are taken in target order, so the earliest failing target raises with
+the serial class and message; a dead worker refuses `RESOURCE_UNAVAILABLE`, with
+no retry or serial fallback; workers are joined before raising. R3: no commit
+unless all succeed (more unreferenced objects may remain). R4: a worker whose
+re-derived context (including installed producer) differs refuses `INPUT_CHANGED`.
+R5: stderr gets worker/unit counts, progress with ETA, and parent and worker peak RSS.
+Inside a unit, each worker also ticks its own meter per target, so a long unit
+reports done/total, rate and ETA at the same bounded cadence.
+R6: byte limits are unchanged. Before publishing, a worker reserves the object's
+bytes from one counter shared by all workers, so published bytes never exceed
+`max_total_bytes`. Over budget it stops publishing but keeps building and
+checking, and the parent, applying limits in target order, refuses at the serial
+run's target. Which unreferenced objects exist may differ from a serial run. Each
+worker holds its own admitted inputs: plan memory for `N+1` single-process peaks.
 `experiments.magnitude_eligible_history.build/comparison_inputs` supplies SIZE's
 native folds and one shared clean-history input for challenger and comparator.
 SIZE admits only its frozen 30-day grouped policy on both build and read.
