@@ -9,7 +9,7 @@ import yaml
 from experiments import size_mw_success as mw
 from experiments import size_width_success as sws
 
-MODELS = ["M0", "BC", "M3", "E-log", "N-log"]
+MODELS = ["M0", "BC", "M3", "E-log", "N-log", "Q_raw"]
 WIDTHS = ["P", "A", "D", "B", "E"]
 PERIODS = ["2023H2", "2024", "2025"]
 STRUCTS = ["TWIN-P", "TWIN-P5", "CND-PS", "BFLY-P", "BFLY-P5", "RAMP7", "CTR5"]
@@ -17,7 +17,8 @@ EXPECTED_KEYS = [("M0", "A"), ("M0", "D"), ("M0", "B"), ("M0", "E"),
                  ("BC", "P"), ("BC", "A"), ("BC", "D"), ("BC", "B"), ("BC", "E"),
                  ("M3", "P"), ("M3", "A"), ("M3", "D"), ("M3", "B"), ("M3", "E"),
                  ("E-log", "P"), ("E-log", "A"), ("E-log", "D"), ("E-log", "B"), ("E-log", "E"),
-                 ("N-log", "P"), ("N-log", "A"), ("N-log", "D"), ("N-log", "B"), ("N-log", "E")]
+                 ("N-log", "P"), ("N-log", "A"), ("N-log", "D"), ("N-log", "B"), ("N-log", "E"),
+                 ("Q_raw", "P"), ("Q_raw", "A"), ("Q_raw", "D"), ("Q_raw", "B"), ("Q_raw", "E")]
 SPEC = Path(__file__).resolve().parents[3] / "experiments" / "EXP-191_model_x_width_short_vol" / "spec.yaml"
 
 REF_ACCT = (0.10, 0.10, -0.05)   # account returns for (2023H2, 2024, 2025) of the reference (M0, P)
@@ -264,14 +265,14 @@ def test_same_k_summary_does_not_affect_model_a():
 
 # --- keys and order ---
 
-def test_table_keys_are_the_24_candidates_in_order():
+def test_table_keys_are_the_29_candidates_in_order():
     table = mw.pass_table(_results(), _breakevens(), {})
-    assert list(table) == EXPECTED_KEYS
+    assert list(table) == EXPECTED_KEYS and len(table) == 29
     assert ("M0", "P") not in table
 
 
 def test_constants_are_the_literal_orders():
-    assert mw.MODEL_ORDER == ("M0", "BC", "M3", "E-log", "N-log")
+    assert mw.MODEL_ORDER == ("M0", "BC", "M3", "E-log", "N-log", "Q_raw")
     assert mw.WIDTH_ORDER == ("P", "A", "D", "B", "E")
     assert mw.REFERENCE == ("M0", "P")
 
@@ -350,8 +351,8 @@ BAD_INPUTS = [
     ("unknown e_summaries model", _edit(lambda e: e.update(Q={}), "e_summaries")),
     ("e_summaries entry 3", _edit(lambda e: e.update(M0=3), "e_summaries")),
     ("same_k 'False'", _edit(lambda e: e.update(M0={"TWIN-P": {"same_k": "False"}}), "e_summaries")),
-    ("last model N-log malformed",
-     _edit(lambda r: r["N-log"]["E"]["2025"]["account"].update(total_return=True))),
+    ("last model Q_raw malformed",
+     _edit(lambda r: r["Q_raw"]["E"]["2025"]["account"].update(total_return=True))),
 ]
 
 
@@ -483,8 +484,23 @@ def test_only_e_log_d_passes_in_table():
 
 
 def test_last_candidate_alone_is_recommended():
-    table = mw.pass_table(_results({("N-log", "E"): _passing()}), _breakevens(), {"N-log": _summary(False)})
+    table = mw.pass_table(_results({("Q_raw", "E"): _passing()}), _breakevens(), {"Q_raw": _summary(False)})
+    assert mw.recommend(table) == ("Q_raw", "E")
+
+
+def test_q_raw_ranks_after_every_other_model_even_at_a_preferred_width():
+    # Q10 (2026-11-30): Q_raw is last. A passing Q_raw at P (the first width) loses to a passing N-log at E (the last width).
+    table = mw.pass_table(_results({("Q_raw", "P"): _passing(), ("N-log", "E"): _passing()}), _breakevens(), {"N-log": _summary(False)})
     assert mw.recommend(table) == ("N-log", "E")
+
+
+def test_only_q_raw_passing_recommends_q_raw_at_p():
+    table = mw.pass_table(_results({("Q_raw", "P"): _passing(), ("Q_raw", "A"): _passing()}), _breakevens(), {})
+    assert mw.recommend(table) == ("Q_raw", "P")
+
+
+def test_model_order_is_the_full_spec_yaml_list():
+    assert list(mw.MODEL_ORDER) == yaml.safe_load(SPEC.read_text())["recommendation"]["model_order"]
 
 
 # --- missing structure returns: a missing reference return counts as lost (EXP-189 rule) ---

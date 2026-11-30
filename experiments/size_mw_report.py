@@ -1,6 +1,6 @@
-"""EXP-191 S1a part 2b: the minimal one-table report of M0 at production widths (k = 1), manual-only; the P rows are the taken rows with width_arm '1.0'. Refusal order: the guard, model_stage_missing, then
-population_changed. It reads only the bound receipts and scored files (never a source, the population parquet or an unbound file); REPORT.md is written last, on success only."""
-import os, sys, tempfile, time
+"""EXP-191 report (S1a part 2b, S6a): the one-table report of M0 at production widths (k = 1) and the pass bar over every model (size_mw_verdict), manual-only; the P rows are the taken rows with width_arm '1.0'. Refusal order: the guard, the windows (INVALID_EXPERIMENT_SPEC), model_stage_missing, then
+population_changed (the tuning_receipt_* refusals keep their reason). It reads only the bound receipts and scored files (never a source, the population parquet or an unbound file). Files written: proposed_rule.json, then REPORT.md last; both only on success, and every value is computed before either is written."""
+import hashlib, json, os, sys, tempfile, time
 from pathlib import Path
 
 import numpy as np
@@ -10,11 +10,13 @@ import pyarrow.parquet as pq
 
 from engine.v2.foundation import fsync_directory
 from engine.v2.models import frozen_state_io
-from experiments import size_mw_prereg, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_report as tables, size_pnl_shortvol as sv, size_width_account as account, size_width_diag as diag, size_width_driver as driver, size_width_f_views as views, size_width_sweep as sweep
+from engine.v2.ops.errors import fail
+from experiments import size_mw_arms as arms, size_mw_prereg, size_mw_success as mw, size_mw_tuning as mw_tuning, size_mw_verdict as verdict, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_report as tables, size_pnl_shortvol as sv, size_width_account as account, size_width_diag as diag, size_width_driver as driver, size_width_f_views as views, size_width_sweep as sweep, size_width_success as sws
 from experiments.size_mw_inner import _refuse
 from experiments.size_pnl_shortvol import Refusal
 
 PERIODS, VIEW_ROWS = ("2023H2", "2024"), (("model A", "primary"), ("mid", "mid"), ("harsh", "harsh"))
+KEPT = ("tuning_receipt_missing", "tuning_receipt_unreadable", "tuning_receipt_changed")  # refusals that keep their own reason
 MONEY = ("entry_cost", "exit_value", "entry_cost_mid", "exit_value_mid", "entry_cost_harsh", "exit_value_harsh", "secured_per_contract")
 COLUMNS = ["event_id", "event_date", "structure", "status", "width_arm", "entry_date", "exit_date", *MONEY]
 HEADERS = ["period", "fill view", "trades", "funded", "final equity $", "return %", "max drawdown %"]
@@ -88,40 +90,60 @@ def _table(rows, periods):
     return body
 
 
-def _text(summary, pop, receipt, variant, body, periods, bound):
+def _text(summary, pop, receipt, variant, body, periods, bound, rule_sha, passing):
     unavailable = [f"{p}: not available (no bound output month)." if p not in bound else f"{p}: not available (no reportable trade in its bound months)." for p in PERIODS if p not in periods]
-    blocks = ["# EXP-191 report: M0 at production widths (k = 1)", f"Model A variant `{variant}`; structures {', '.join(sv.NAMES)}; one cash-secured $200,000 account per period, started fresh; a trade counts in a period when its event date is in it and it exits before the period ends; each view funds at its own debit; the taken set is model A's; mid and harsh never decide.",
-              f"Bound: spec hash {receipt['spec_hash']}, population receipt hash {pop['content_hash']}, inner summary content_hash {summary['content_hash']}.", *unavailable,
-              "2025: not available (this report reads the inner stage only).", "## Seven-structure $200,000 accounts, M0 at P", "**POST-HOC (EXP-191, model A)**", tables.md_table(HEADERS, body)]
+    blocks = ["# EXP-191 report", f"Model A variant `{variant}`; structures {', '.join(sv.NAMES)}; one cash-secured $200,000 account per period, started fresh; a trade counts in a period when its event date is in it and it exits before the period ends; each view funds at its own debit; the taken set is model A's; mid and harsh never decide. Every model's inner and outer stages and tuning receipts are bound too.",
+              f"Bound: spec hash {receipt['spec_hash']}, population receipt hash {pop['content_hash']}, inner summary content_hash {summary['content_hash']}.", f"proposed_rule.json sha256 {rule_sha}", *unavailable,
+              "2025: not in this table (it reads M0's inner stage only; per-model accounts are slice S6b).", "## Seven-structure $200,000 accounts, M0 at P", "**POST-HOC (EXP-191, model A)**", tables.md_table(HEADERS, body), passing]
     return "\n\n".join(blocks) + "\n"
 
 
-def _write(out, text):
-    """REPORT.md atomically: a same-directory temporary file, fsynced, then replaced; the temporary file never outlives the call."""
-    name = None
+def _publish(out, rule_text, text):
+    """proposed_rule.json, then REPORT.md last: each from a same-directory temporary file, fsynced before it is replaced. When REPORT.md cannot be replaced,
+    proposed_rule.json is unlinked so no rule outlives its report. No temporary file outlives the call."""
+    names = []
     try:
-        with tempfile.NamedTemporaryFile("w", dir=out, delete=False, suffix=".tmp", encoding="utf-8") as handle:
-            name = handle.name
-            handle.write(text)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(name, out / "REPORT.md")
+        for data in (rule_text, text):
+            with tempfile.NamedTemporaryFile("w", dir=out, delete=False, suffix=".tmp", encoding="utf-8") as handle:
+                names.append(handle.name)
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+        os.replace(names[0], out / "proposed_rule.json")
+        try:
+            os.replace(names[1], out / "REPORT.md")
+        except BaseException:
+            (out / "proposed_rule.json").unlink(missing_ok=True)
+            raise
         fsync_directory(out)
     finally:
-        if name is not None: Path(name).unlink(missing_ok=True)
+        for name in names: Path(name).unlink(missing_ok=True)
 
 
 def run(out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
-    """The M0 report at k = 1 from the bound inner stage only; REPORT.md is written last, and only when every check passed."""
+    """The M0 report at k = 1 and the pass bar over every model's bound stages; proposed_rule.json and REPORT.md are published last, and only when every check passed."""
     receipt = prereg()
+    windows = arms.windows_of(receipt)
+    if set(name for name, _s, _e in windows.periods) != set(sws.PERIODS) or windows.periods[-1][0] != "2025":
+        raise fail("INVALID_EXPERIMENT_SPEC", "the pass bar covers only the registered periods (#3326)", details={"reason": "windows_invalid"})
     out = Path(out_dir)
-    summary_path = out / "models" / "M0" / "receipts" / "inner_summary.json"
-    if not summary_path.is_file(): raise _refuse("model_stage_missing", "the inner stage has not run: models/M0/receipts/inner_summary.json is missing")
+    m0 = out / "models" / "M0" / "receipts"
+    missing = [f"M0/{s}" for s in ("inner", "outer") if not (m0 / f"{s}_summary.json").is_file()]
+    if missing: raise _refuse("model_stage_missing", f"the stages have not run: {', '.join(missing)} missing")
     started = time.monotonic()
     print(f"[size_mw] stage=report start rss={base._rss_mb():.0f}MB", file=sys.stderr)
     try:
-        summary = receipts.load_receipt(summary_path)
+        summary = receipts.load_receipt(m0 / "inner_summary.json")
         pop = receipts.load_receipt(out / "receipts" / "population.json")
+    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
+        raise _bad(str(exc)) from exc
+    missing = [f"{m}/{s}" for m in verdict.run_models(pop) for s in ("inner", "outer") if not (out / "models" / m / "receipts" / f"{s}_summary.json").is_file()]
+    if missing: raise _refuse("model_stage_missing", f"the stages have not run: {', '.join(missing)} missing")
+    try:  # a summary that cannot load is population_changed, not a tuning reason
+        stages = verdict.load_stages(out, pop, summary, windows)
+        print(f"[size_mw] report stages bound models={len(stages)}", file=sys.stderr)
+    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError) as exc: raise _bad(str(exc)) from exc
+    try:
         variant = _bind(summary, pop, receipt)
         months = sorted(m for m, v in summary["months"].items() if v["output"] is True)
         if any(str(pd.Period(m, "M")) != m for m in months): raise _bad("a bound month key is not a YYYY-MM month")
@@ -130,8 +152,17 @@ def run(out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
         body = _table(rows, bound)
         periods = [p for p in PERIODS if any(line[0] == p for line in body)]
         print(f"[size_mw] report decision variant={variant} output_months={len(months)} unavailable={','.join(p for p in PERIODS if p not in periods) or 'none'}", file=sys.stderr)
-    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError, pyarrow.ArrowException) as exc:
+        bodies = {}  # every model's tuning bodies, each bound to its inner summary
+        mw_tuning.frozen(out, {m: s["inner"] for m, s in stages.items()}, None, bodies)
+        table, rec, results, breakevens = verdict.decide(pop, stages, bodies)
+        rule = verdict.proposed(pop, stages, bodies, table, rec, variant, receipt, summary["fill_model"])
+        rule_text = json.dumps(rule, indent=2, sort_keys=True, allow_nan=False) + "\n"
+        text = _text(summary, pop, receipt, variant, body, periods, bound, hashlib.sha256(rule_text.encode("utf-8")).hexdigest(), verdict.markdown(pop, table, rec, variant, results, breakevens))
+        print(f"[size_mw] report verdict candidates={len(mw.CANDIDATES)} passed={sum(r['passed'] for r in table.values())} recommendation={'no_change' if rec is None else f'{rec[0]}/{rec[1]}'} variant={variant}", file=sys.stderr)
+    except Refusal as exc:
+        if exc.details.get("reason") in KEPT: raise
         raise _bad(str(exc)) from exc
-    _write(out, _text(summary, pop, receipt, variant, body, periods, bound))
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, pyarrow.ArrowException) as exc: raise _bad(str(exc)) from exc
+    _publish(out, rule_text, text)
     print(f"[size_mw] stage=report end elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
-    return {"stage": "report", "model": "M0", "months": len(months), "periods": periods}
+    return {"stage": "report", "model": "M0", "months": len(months), "periods": periods, "recommendation": rule["recommendation"], "recommended_model": None if rec is None else rec[0]}
