@@ -5,6 +5,7 @@ import sqlite3
 from collections import Counter
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 
 import pandas as pd
 
@@ -20,24 +21,33 @@ from experiments.size_quantile_stage_a import REPORT, SCHEMA as REPORT_SCHEMA, _
 from experiments.size_quantile_stage_b_receipt import ARMS, _load
 MALFORMED = (KeyError, TypeError, AttributeError, ValueError, IndexError)
 @contextmanager
-def open_sealed(sources_config):
-    """The sealed panel of the configured snapshot; the catalog connection stays open until the block ends."""
-    try:
-        cfg = sources._config(sources_config)
-        conn, store = sources._open(cfg)
-        try:
+def sealed_session(sources_config):
+    """One sealed load per run: yields load(), which opens the panel on its first call and returns that same namespace
+    after. Every connection opened is closed when the block ends, on success or error."""
+    opened, shared = [], []
+
+    def load():
+        if not shared:
+            cfg = sources._config(sources_config)
+            try:
+                spec = experiment_spec_from_document(sources._read_json(cfg["spec"], "input_unreadable"))
+                ref = from_document(ArtifactRef, sources._read_json(cfg["plan_ref"], "input_unreadable"))
+            except (DocumentError, TypeError):
+                raise fail("INVALID_EXPERIMENT_SPEC", "input unreadable", details={"reason": "input_unreadable"})
+            conn, store = sources._open(cfg)
+            opened.append(conn)
             with stage("stage B sealed panel"):
-                try:
-                    spec = experiment_spec_from_document(sources._read_json(cfg["spec"], "input_unreadable"))
-                    ref = from_document(ArtifactRef, sources._read_json(cfg["plan_ref"], "input_unreadable"))
-                except (DocumentError, TypeError):
-                    raise fail("INVALID_EXPERIMENT_SPEC", "input unreadable", details={"reason": "input_unreadable"})
                 sealed = load_sealed_panel(conn, store, spec, ref)
             if sealed["snapshot"].snapshot_id != cfg["snapshot_id"]: raise sources._snapshot_mismatch()
-            yield sealed
-        finally: conn.close()
+            shared.append(SimpleNamespace(cfg=cfg, conn=conn, store=store, sealed=sealed))
+        return shared[0]
+
+    try:
+        yield load
     except sqlite3.Error:
         raise fail("RESOURCE_UNAVAILABLE", "catalog unavailable", details={"reason": "catalog_unavailable"}) from None
+    finally:
+        for conn in opened: conn.close()
 def _receipts(original, base):
     """Steps 2-3: stored paired rows per source, then each fit receipt the report names, bound to its pinned hash."""
     try:
@@ -113,25 +123,25 @@ def _rows(sealed, arms, pools, stored):
                  f"thin_tail={sum(r['thin_tail'] for r in block)}")
         rows += block
     return rows, bad
-def rebuild_quantiles(sources_config, stage_a_dir, out_dir, pins, spec_hash) -> dict:
+def rebuild_quantiles(load, stage_a_dir, out_dir, pins, spec_hash) -> dict:
     """Rebuild and publish stage_b_quantiles.json; returns {"document": the doc, "pools": calibrate's pools}."""
     original = _load(Path(stage_a_dir) / REPORT, REPORT, REPORT_SCHEMA, pins["original_report_content_hash"])
     with stage("stage B fit receipts"):
         stored, predictions = _receipts(original, Path(stage_a_dir))
-    with open_sealed(sources_config) as sealed:
-        with stage("stage B labels"):
-            arms, pools, hashes = _bind(sealed, predictions, original["inputs"])
-        with stage("stage B rebuild"):
-            rows, bad = _rows(sealed, arms, pools, stored)
-            if bad: raise _refuse("quantile_rebuild_mismatch", f"{len(bad)} stored row(s) differ; first {bad[0]}")
-            events = sorted([x["event_id"], x["event_date"], x["label_end"]] for x in sealed["events"])
-            body = {"schema_version": "stage_b_quantiles.v1", "spec_hash": spec_hash, "level_columns": QCOLS,
-                    "inputs": {"original_report_content_hash": pins["original_report_content_hash"],
-                               "fit_receipt_hashes": original["inputs"]["fit_receipt_hashes"], "sealed_binding":
-                               sealed["binding"], "evaluation_labels_before": sealed["evaluation_labels_before"],
-                               **hashes, "events_hash": content_hash(events)},
-                    "tail_pools_hash": content_hash([[a, f"{m:%Y-%m}", lo.tolist(), hi.tolist()]
-                                                     for (a, m), (lo, hi) in sorted(pools.items())]),
-                    "rows": rows}
-            document = _publish(Path(out_dir), body, "stage_b_quantiles.json", "quantiles_changed")
+    sealed = load().sealed
+    with stage("stage B labels"):
+        arms, pools, hashes = _bind(sealed, predictions, original["inputs"])
+    with stage("stage B rebuild"):
+        rows, bad = _rows(sealed, arms, pools, stored)
+        if bad: raise _refuse("quantile_rebuild_mismatch", f"{len(bad)} stored row(s) differ; first {bad[0]}")
+        events = sorted([x["event_id"], x["event_date"], x["label_end"]] for x in sealed["events"])
+        body = {"schema_version": "stage_b_quantiles.v1", "spec_hash": spec_hash, "level_columns": QCOLS,
+                "inputs": {"original_report_content_hash": pins["original_report_content_hash"],
+                           "fit_receipt_hashes": original["inputs"]["fit_receipt_hashes"], "sealed_binding":
+                           sealed["binding"], "evaluation_labels_before": sealed["evaluation_labels_before"],
+                           **hashes, "events_hash": content_hash(events)},
+                "tail_pools_hash": content_hash([[a, f"{m:%Y-%m}", lo.tolist(), hi.tolist()]
+                                                 for (a, m), (lo, hi) in sorted(pools.items())]),
+                "rows": rows}
+        document = _publish(Path(out_dir), body, "stage_b_quantiles.json", "quantiles_changed")
     return {"document": document, "pools": pools}

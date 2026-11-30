@@ -27,12 +27,12 @@ EVENTS = sbd._history() + sbd.TARGETS
 AAA_EVENTS = sum(1 for e in EVENTS if e[1] == "AAA")
 
 
-def _world(tmp_path, monkeypatch):
+def _world(tmp_path, monkeypatch, events=EVENTS):
     """The decide fixtures with the real exit, exit_scope and report put back. The February AAA exit chain is
     replaced so the exit prices differ from the entry prices."""
-    frames = sbd._frames(EVENTS)
+    frames = sbd._frames(events)
     frames[("AAA", pd.Timestamp(EXIT_DAY))] = sbx._exit_chain()[("AAA", pd.Timestamp(EXIT_DAY))].assign(dte=0)
-    w = sbd._world(tmp_path, monkeypatch, EVENTS, frames=frames)
+    w = sbd._world(tmp_path, monkeypatch, events, frames=frames)
     monkeypatch.setattr(run_module, "exit_scope", report.exit_scope)
     monkeypatch.setattr(run_module, "exit_twin_p", stage_b_exit.exit_twin_p)
     monkeypatch.setattr(run_module, "score_and_report", report.score_and_report)
@@ -120,6 +120,28 @@ def test_the_walking_skeleton_publishes_the_outcomes_then_the_report(tmp_path, m
 # ---------------------------------------------------------------------------
 # b. replay; c. and d. a changed outcomes file or a changed report refuses by reason
 # ---------------------------------------------------------------------------
+
+
+def test_a_pre_window_plan_event_reaches_no_decision_outcome_chain_or_quote(tmp_path, monkeypatch, capsys):
+    pre = ("P19", "CCC", "2019-01-08", "2019-01-11")  # dated 2019-01-09, before the walk-forward years 2023 to 2025
+    w = _world(tmp_path, monkeypatch, EVENTS + [pre])
+    out = tmp_path / "out"
+    sbf._drive(w, out, w.f_pins)
+    dec, outcomes = _doc(out, "stage_b_decisions.json"), _doc(out, "stage_b_outcomes.json")
+    assert len(dec["rows"]) == 405  # three arms, each deciding the 135 in-window events
+    assert sorted({r["event_id"] for r in dec["rows"]}) == sorted(e for e, *_ in EVENTS)
+    assert sorted(r["event_id"] for r in outcomes["rows"]) == ["T_AAA", "T_AAA"]
+    chain_keys = [key for keys in w.index_calls for key in keys]
+    assert ("CCC", pd.Timestamp("2019-01-08")) not in chain_keys
+    asked = [(c["ticker"], pd.Timestamp(c["obs_date"])) for batch in w.calls for _, c in batch.iterrows()]
+    assert ("CCC", pd.Timestamp("2019-01-08")) not in asked
+    # A literal in-window key from EVENTS (T_AAA's entry) is read, so the two "not requested" checks above are not vacuous.
+    assert ("AAA", pd.Timestamp("2024-02-05")) in chain_keys
+    assert ("AAA", pd.Timestamp("2024-02-05")) in asked
+    # Label reads are not asserted: they are the full admitted history (the residual-pool donors), deliberately not narrowed.
+    lines = [line for line in capsys.readouterr().err.splitlines() if "stage B window" in line]
+    assert lines == ["  [stage B window] years=2023..2025 kept=135 excluded=1 reason=outside_walk_forward_years "
+                     "by_year={'2019': 1}"]
 
 
 def test_a_replay_into_the_same_out_dir_keeps_every_file_byte_for_byte(tmp_path, monkeypatch):

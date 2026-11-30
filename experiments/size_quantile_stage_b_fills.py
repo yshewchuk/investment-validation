@@ -1,8 +1,9 @@
 """EXP-190 Stage B slice K3a: binds the model A fill inputs for the driver's fill stage. Order: fill_spec, load_pins,
 load_sources, size_width_f_select.open_run (A1b model A load order, then manifest and snapshot), all before any quote
-read; publishes stage_b_fill_inputs.json (stage_b_fill_inputs.v1). Prices nothing: TWIN-P entry is in
+read; publishes stage_b_fill_inputs.json (stage_b_fill_inputs.v2). The plan is first kept to the walk-forward years
+(reason outside_walk_forward_years, before any quote read). Prices nothing: TWIN-P entry is in
 size_quantile_stage_b_entry and its exit and worst-case marking in size_quantile_stage_b_exit. Refusals:
-f_inputs_missing, f_pins_unreadable, input_too_large, fill_model_invalid, fill_model_id, input_unreadable, pins_invalid,
+f_inputs_missing, f_pins_unreadable, input_too_large, fill_model_invalid, fill_model_id, pins_invalid,
 constants_id_mismatch, variant_unknown, manifest_binding, snapshot_binding, fill_inputs_changed, plus the
 upstream sources refusals (unchanged codes); no fill_inputs file on a refusal.
 The ladder's option_chains reads are decode-capped like the F reader's (_chain_loader)."""
@@ -16,10 +17,8 @@ import types
 
 import pandas as pd
 
-from engine.v2.contracts import ArtifactRef
-from engine.v2.foundation import DocumentError, content_hash, from_document
+from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import fail
-from engine.v2.ops.experiments import experiment_spec_from_document
 from engine.v2.research.progress import decision, stage
 from experiments import fair_value_inputs as fvi
 from experiments import fair_value_legs as fvl
@@ -27,7 +26,6 @@ from experiments import (
     size_pnl_ladder,
     size_pnl_readers,
     size_pnl_tables,
-    size_quantile_sources,
     size_width_f_chains,
     size_width_f_select,
 )
@@ -35,7 +33,8 @@ from experiments import size_pnl_shortvol as sv
 from experiments import size_pnl_sources as sources
 from experiments import size_quantile_stage_a as qa
 
-NAME, SCHEMA, MAX_PINS_BYTES = "stage_b_fill_inputs.json", "stage_b_fill_inputs.v1", 1 << 20
+NAME, SCHEMA, MAX_PINS_BYTES = "stage_b_fill_inputs.json", "stage_b_fill_inputs.v2", 1 << 20
+OUTSIDE = "outside_walk_forward_years"
 
 
 @contextlib.contextmanager
@@ -116,19 +115,29 @@ def _panel_plan(plan, targets):
     return plan[inside].reset_index(drop=True)
 
 
-def load_sources(sources_config):
-    cfg = sources._config(sources_config)
-    try:
-        spec = experiment_spec_from_document(sources._read_json(cfg["spec"], "input_unreadable"))
-        ref = from_document(ArtifactRef, sources._read_json(cfg["plan_ref"], "input_unreadable"))
-    except (DocumentError, TypeError):
-        raise fail("INVALID_EXPERIMENT_SPEC", "a SIZE input document is invalid",
-                   details={"reason": "input_unreadable"}) from None
-    conn, store = sources._open(cfg)
+def _window_plan(plan, years):
+    """Keeps the plan rows whose event date (not entry) is in the walk-forward years, in plan order. Whole calendar
+    years, so the kept quarters' ladder chunks are unchanged. One stderr line counts the excluded rows."""
+    first, last = min(int(y) for y in years), max(int(y) for y in years)
+    year = pd.to_datetime(plan["event_date"]).dt.year
+    inside = year.between(first, last).to_numpy()
+    by_year = {str(int(y)): int(n) for y, n in sorted(year[~inside].value_counts().items())}
+    kept, gone = plan[inside].reset_index(drop=True), int((~inside).sum())
+    decision("stage B window", f"years={first}..{last} kept={len(kept)} excluded={gone} reason={OUTSIDE} "
+             f"by_year={by_year}")
+    if kept.empty:
+        raise fail("EXPERIMENT_IDENTITY_CONFLICT", "empty_population: no plan event is dated in the walk-forward years",
+                   details={"reason": "empty_population"})
+    return kept, {"first_year": first, "last_year": last, "excluded_reason": OUTSIDE, "excluded_events": gone,
+                  "excluded_by_year": by_year}
+
+
+def load_sources(load):
+    shared = load()
+    cfg, conn, sealed = shared.cfg, shared.conn, shared.sealed
     try:
         # The quote snapshot read below is sealed["snapshot"]: load_sealed_panel applies sources._bound_snapshot to
         # its pinned id before resolving it. cfg["snapshot_id"] is only compared (snapshot_binding), never read.
-        sealed = size_quantile_sources.load_sealed_panel(conn, store, spec, ref)
         repo, snap, cap = sealed["repository"], sealed["snapshot"], sources.MAX_OBJECT_BYTES
         sources._bound_snapshot(conn, cfg["crush_snapshot_id"])
         crush = sources._snapshot(repo, cfg["crush_snapshot_id"])
@@ -141,6 +150,7 @@ def load_sources(sources_config):
     except BaseException:
         conn.close()
         raise
+    sealed.pop("rows", None)  # load_sources is the last reader of the shared load: the panel rows go before pricing
     return types.SimpleNamespace(plan=plan, read_quotes=read, snapshot_id=cfg["snapshot_id"],
                                  expected_snapshot_id=snap.snapshot_id, sealed_binding=sealed["binding"],
                                  close=conn.close, admitted=admitted, load_index=index, fetch=tables.fetch,
@@ -149,19 +159,20 @@ def load_sources(sources_config):
                                  crush_snapshot_id=cfg["crush_snapshot_id"])
 
 
-def open_fill_stage(spec, spec_hash, run_inputs_hash, sources_config, f_pins, out_dir):
+def open_fill_stage(spec, spec_hash, run_inputs_hash, load, f_pins, out_dir, years):
     with _typed(), stage("stage B fill inputs"):
         fill, variant = fill_spec(spec)
         pins = load_pins(f_pins)
-        src = load_sources(sources_config)
+        src = load_sources(load)
         try:
+            src.plan, window = _window_plan(src.plan, years)
             inputs = size_width_f_select.FInputs(pins, src.read_quotes, src.snapshot_id, variant)
             run = size_width_f_select.open_run(fill, inputs, src.plan, src.expected_snapshot_id)
             plan = sorted([str(r["event_id"]), str(r["ticker"]), pd.Timestamp(r["entry_date"]).strftime("%Y-%m-%d"),
                            pd.Timestamp(r["exit_date"]).strftime("%Y-%m-%d")] for r in src.plan.to_dict("records"))
             body = {"schema_version": SCHEMA, "spec_hash": spec_hash, "run_inputs_hash": run_inputs_hash,
                     "plan_hash": content_hash(plan), "sealed_binding": src.sealed_binding,
-                    "plan_events": len(src.plan), "fill_model": run.binding, **run.recorded}
+                    "plan_events": len(src.plan), "plan_window": window, "fill_model": run.binding, **run.recorded}
             doc = qa._publish(pathlib.Path(out_dir), body, NAME, "fill_inputs_changed")
         except BaseException:
             src.close()

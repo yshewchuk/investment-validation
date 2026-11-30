@@ -32,6 +32,8 @@ REPORT_SCHEMA = "size_quantile_stage_a.v4"
 AMEND_SCHEMA = "size_quantile_stage_a_amendment.v1"
 RUN_BODY = {"schema_version": RUN_SCHEMA, "mode": "full", "spec_hash": ORIG, "years": ["2023", "2024", "2025"]}
 FILES = (RUN, REPORT, AMENDED)
+# What a stubbed rebuild_quantiles returns: the fit receipt hashes by year, which the driver hands to the fill stage.
+QUANTILES = {"document": {"inputs": {"fit_receipt_hashes": {"2023": "a" * 64, "2024": "b" * 64, "2025": "c" * 64}}}}
 
 
 def _with(**kw):
@@ -126,7 +128,7 @@ def _snapshot(folder):
 
 def _gate_open(monkeypatch):
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
-    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: QUANTILES)
     monkeypatch.setattr(run_module, "open_fill_stage",
                         lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
@@ -355,7 +357,7 @@ def test_the_committed_spec_passes_the_real_f6_gate_and_stops_at_the_pass_receip
 
 
 def test_a_sealed_f6_amendment_opens_the_real_gate(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: QUANTILES)
     monkeypatch.setattr(run_module, "open_fill_stage",
                         lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
@@ -370,7 +372,7 @@ def test_a_sealed_f6_amendment_opens_the_real_gate(tmp_path, monkeypatch):
 
 
 def test_the_f6_gate_ignores_a_non_mapping_amendment_entry(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: QUANTILES)
     monkeypatch.setattr(run_module, "open_fill_stage",
                         lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
