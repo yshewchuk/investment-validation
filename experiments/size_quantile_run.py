@@ -2,10 +2,11 @@
 [--spec-path SPEC]`. Writes run_inputs.json (size_quantile_run_inputs.v2, which also binds the panel, snapshot ids
 and the windows block) before any fit, then fits/ and stage_a_report.json; a smoke writes fits/ and smoke_record.json
 (size_quantile_smoke.v1: timing, no verdict, score or ledger row). Years run from Y0 through the last sealed year. The
-spec's windows block (stage_a_windows) gives Y0 and outer_year: a computed Y0 that differs from its emit_from year
-refuses, and the full run refuses unless the last sealed year is outer_year. A spec declaring
-`selection_binding: pre_selection` runs on a sealed, unrun search and refuses seal_unavailable unless the driver
-seal is recorded: B3 is not_testable (selection_absent) and the selection record is never read. Manual-only."""
+spec's windows block (stage_a_windows) gives outer_year, and the walk-forward's first year is walk_forward.y0 when the
+spec pins it (A1d), else the emit_from year: a computed Y0 that differs from that refuses, and the full run refuses
+unless the last sealed year is outer_year. A spec declaring `selection_binding: pre_selection` runs on a sealed,
+unrun search and refuses seal_unavailable unless the driver seal is recorded: B3 is not_testable (selection_absent)
+and the selection record is never read. Manual-only."""
 import argparse
 import functools
 import hashlib
@@ -68,6 +69,20 @@ def load_inputs(cfg, conn, store, binding_mode=None):
             "table_hash": tables.table_hash, "b3": b3, "b3_read": read, "b3_admit": admit}
 
 
+def walk_start(spec, windows) -> int:
+    """The walk-forward's first year: walk_forward.y0 when the spec pins it (A1d), else the emit_from year. A pinned
+    value must be an int (not a bool) from 1900 to the emit_from year; refused windows_invalid otherwise."""
+    first = int(windows.emit_from[:4])
+    walk = spec.get("walk_forward")
+    if isinstance(walk, dict) and "y0" in walk:
+        value = walk["y0"]
+        if not (type(value) is int and 1900 <= value <= first):
+            raise fail("INVALID_EXPERIMENT_SPEC", f"windows invalid: walk_forward.y0 must be an int from 1900 to {first}",
+                       details={"reason": "windows_invalid"})
+        return value
+    return first
+
+
 def smoke_subset(sealed, count):
     ranked = sorted({e["ticker"] for e in sealed["events"]},
                     key=lambda t: (hashlib.sha256(f"{t}|{SMOKE_SALT}".encode()).hexdigest(), t))
@@ -92,6 +107,8 @@ def _run(sources_config, out_dir, tickers, **paths):
     if digest != guard["spec_hash"]:
         raise fail("EXPERIMENT_IDENTITY_CONFLICT", "spec changed", details={"reason": "spec_changed"})
     windows = stage_a_windows(spec)
+    start = walk_start(spec, windows)
+    decision("quantile walk start", f"y0={start} first_period={windows.periods[0][0]}")
     mode = size_pnl_inputs.selection_binding(spec)
     if mode:
         decision("quantile B3",
@@ -103,9 +120,9 @@ def _run(sources_config, out_dir, tickers, **paths):
     try:
         inputs = load_inputs(cfg, conn, store, binding_mode=mode)
         y0 = y0_report(inputs["sealed"], spec)
-        if int(y0["y0"]) != int(windows.emit_from[:4]):  # refuse before any artifact, for full and smoke alike
-            raise fail("INVALID_EXPERIMENT_SPEC", f"windows invalid: computed Y0 {y0['y0']} differs from the spec's "
-                       f"emit_from year {windows.emit_from[:4]}", details={"reason": "windows_invalid"})
+        if int(y0["y0"]) != start:  # refuse before any artifact, for full and smoke alike
+            raise fail("INVALID_EXPERIMENT_SPEC", f"windows invalid: computed Y0 {y0['y0']} differs from the spec's Y0 "
+                       f"{start}", details={"reason": "windows_invalid"})
         years = [str(y) for y in range(int(y0["y0"]), int(y0["sealed_years"][-1]) + 1)]
         # the full run's periods end in the spec's outer_year; refuse before any artifact
         if tickers is None and y0["sealed_years"][-1] != str(windows.outer_year):
