@@ -296,6 +296,15 @@ def test_production_absent_and_nan_forecasts_are_excluded_not_refused(capsys):
     assert "[pnl_tables] excluded production_forecast_missing=2 of 3" in capsys.readouterr().err
 
 
+def test_production_finite_move_with_nan_crush_is_excluded_and_counted(capsys):
+    fc = pd.DataFrame({"ticker": ["AAA", "CCC"], "event_date": [D1, D1], "pred_abs_move": [4.0, 6.0],
+                       "pred_iv_crush_30": [-1.0, np.nan]})  # e1 both finite; e3 finite move, NaN crush
+    ns, _ = _build(_frames(earnings_events=E3, tier4_forecasts=fc), admitted=ADMITTED3)
+    out = ns.fetch(PROD, ["e1", "e3"])
+    assert out.to_dict("list") == {"event_id": ["e1"], "pred_abs_move": [4.0], "pred_iv_crush_30": [-1.0], "horizon_sessions": [1]}
+    assert "[pnl_tables] excluded production_forecast_missing=1 of 2" in capsys.readouterr().err
+
+
 def test_production_no_requested_event_with_a_forecast_refuses_empty_population():
     ns, _ = _build(_frames(earnings_events=E3, tier4_forecasts=FC3), admitted=ADMITTED3)
     with pytest.raises(OpsError) as exc:

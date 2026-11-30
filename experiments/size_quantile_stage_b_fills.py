@@ -104,6 +104,18 @@ def _chain_loader(repo, snap):
     return load_index
 
 
+def _panel_plan(plan, targets):
+    """The plan rows whose event_id is a sealed-panel target, in plan order; one stderr line counts the others."""
+    inside = plan["event_id"].astype(str).isin({str(t["event_id"]) for t in targets}).to_numpy()
+    gone = plan.loc[~inside, "event_date"]
+    by_year = {int(y): int(n) for y, n in sorted(pd.to_datetime(gone).dt.year.value_counts().items())}
+    decision("stage B plan", f"plan={len(plan)} kept={int(inside.sum())} excluded={len(gone)} by_year={by_year}")
+    if not inside.any():
+        raise fail("EXPERIMENT_IDENTITY_CONFLICT", "empty_population: no plan event is a sealed-panel target",
+                   details={"reason": "empty_population"})
+    return plan[inside].reset_index(drop=True)
+
+
 def load_sources(sources_config):
     cfg = sources._config(sources_config)
     try:
@@ -125,12 +137,15 @@ def load_sources(sources_config):
                                         expected_hash=cfg["production_hash"])
         read = size_width_f_chains.option_chain_reader(repo, snap, max_object_bytes=size_width_f_chains.MAX_OBJECT_BYTES)
         index = _chain_loader(repo, snap)
+        plan = _panel_plan(tables.plan_frame, sealed["context"]["target_events"])
     except BaseException:
         conn.close()
         raise
-    return types.SimpleNamespace(plan=tables.plan_frame, read_quotes=read, snapshot_id=cfg["snapshot_id"],
+    return types.SimpleNamespace(plan=plan, read_quotes=read, snapshot_id=cfg["snapshot_id"],
                                  expected_snapshot_id=snap.snapshot_id, sealed_binding=sealed["binding"],
-                                 close=conn.close, admitted=admitted, load_index=index, fetch=tables.fetch)
+                                 close=conn.close, admitted=admitted, load_index=index, fetch=tables.fetch,
+                                 facts=tables.facts, target_events=sealed["context"]["target_events"],
+                                 production_hash=cfg["production_hash"], production_table_hash=tables.table_hash)
 
 
 def open_fill_stage(spec, spec_hash, run_inputs_hash, sources_config, f_pins, out_dir):
