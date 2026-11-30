@@ -1,8 +1,8 @@
 """EXP-190 Stage B slice K3b (entry half): TWIN-P model A entry, guard and entry coverage, through the
 driver's fill stage.
 
-Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Stores no artifact: K4b stores
-decisions with the debit and must bind the M0 table hash. After the coverage print it keeps ``fill.entry_state`` =
+Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Stores no artifact; size_quantile_stage_b_decide
+stores the decisions with the debit and the M0 table hash. After the coverage print it keeps ``fill.entry_state`` =
 (rows, events) for the exit half (size_quantile_stage_b_exit); the attribute is None until then. No exit price of the ladder chunk is used and no
 exit-side F table is built. The ladder loader (EXP-188's, unchanged) loads both the entry-date and exit-date chains
 into the chunk; entry statuses and debit read no exit field of it. Row statuses: entered; non_trade (width_declined, ladder_too_coarse, or a fill skip

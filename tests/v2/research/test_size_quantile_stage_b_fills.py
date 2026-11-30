@@ -445,6 +445,7 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     assert chain_reads["max_object_bytes"] == 805306368
     assert list(out.plan["event_id"]) == ["E1"] and out.read_quotes == "READ"
     assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-sealed"
+    assert out.crush_snapshot_id == "crush"
     assert out.sealed_binding == "sealed-hash"
     assert out.admitted == "ADMITTED" and out.fetch is fetch
     assert out.facts is facts and out.target_events is targets

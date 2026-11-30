@@ -2,8 +2,8 @@
 --stage-a-dir DIR --out-dir DIR [--tickers N] [--f-pins PINS] [--no-ledger]`. K1 (once F6 is complete) binds the pass
 receipt and publishes stage_b_run_inputs.json; K2 rebuilds quantiles (stage_b_quantiles.json); K3 opens the model A
 fill inputs (sources_config and --f-pins, no quote) and publishes stage_b_fill_inputs.json; K3b runs the TWIN-P entry and
-exit on those inputs (no artifact); K4a decides P0 on TWIN-P (no artifact; the exit gets an empty taken set until K5);
-then refuses stage_b_stage_not_built; no
+exit on those inputs (no artifact); K4b decides P0 and TF_s on TWIN-P and publishes stage_b_tf_ratio.json and
+stage_b_decisions.json (the exit gets an empty taken set until K5); then refuses stage_b_stage_not_built; no
 report yet. After the argument and
 pre-registration checks and before Stage A I/O, require_f6_complete refuses stage_b_amendment_pending unless the spec's
 F6 amendment is complete and seals the A1b model A."""
@@ -76,19 +76,20 @@ def run(sources_config, stage_a_dir, out_dir, tickers=None, *, f_pins=None, cap_
             except OSError:
                 raise fail("WORKSPACE_REFUSED", "run_inputs_publish_failed: publishing stage_b_run_inputs.json did not complete",
                            details={"reason": "run_inputs_publish_failed"}) from None
-            with stage("stage B quantiles"): rebuild_quantiles(sources_config, stage_a_dir, out, receipt["pins"], digest)
-            # K3a: model A fill inputs; K3b: TWIN-P entry on them, then the sources are closed
+            with stage("stage B quantiles"):
+                quantiles = rebuild_quantiles(sources_config, stage_a_dir, out, receipt["pins"], digest)
+            # K3a: model A fill inputs; K3b: TWIN-P entry on them, then K4b decisions, then the sources are closed
             fill = open_fill_stage(spec, digest, record["content_hash"], sources_config, f_pins, out)
             try:
                 enter_twin_p(fill)
-                decide_twin_p(fill)
-                # R6: no exit before its decision is written; K4b writes them, K5 passes the taken set
+                decide_twin_p(fill, quantiles, spec, digest, record["content_hash"], out)
+                # R6: no exit before its decisions are stored (K4b); K5 passes the taken set
                 exit_twin_p(fill, ())
             finally:
                 fill.close()
-            decision("stage B run", "published stage_b_run_inputs.json, stage_b_quantiles.json and "
-                     "stage_b_fill_inputs.json; TWIN-P entry ran (no artifact); TWIN-P exit ran with an empty taken set "
-                     "(P0 decided, not stored); the first unbuilt stage is K4b (TF_s and stored decisions)")
+            decision("stage B run", "published stage_b_run_inputs.json, stage_b_quantiles.json, "
+                     "stage_b_fill_inputs.json, stage_b_tf_ratio.json and stage_b_decisions.json (P0 and TF_s stored); "
+                     "TWIN-P exit ran with an empty taken set; the first unbuilt stage is K5 (outcomes and report)")
             raise _refuse("stage_b_stage_not_built", "no report is written yet; the driver ends at the first unbuilt stage")
     except MemoryError:
         raise fail("RESOURCE_LIMIT_EXCEEDED", "stage B ran out of memory") from None
