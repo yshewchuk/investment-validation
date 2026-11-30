@@ -127,10 +127,13 @@ def _snapshot(folder):
 def _gate_open(monkeypatch):
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
-    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
-    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: None)  # K4 has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
 
 
 def _a1c(constants_id):
@@ -142,7 +145,8 @@ def _a1c(constants_id):
 
 def _seal(spec):
     """The A1b model A fill pin and one complete A1c entry whose gate names the same constants_id."""
-    spec["amendments"][0]["f6_fill"] = {"model": {"id": "A", "constants_id": "c" * 64}}
+    spec["amendments"][0]["f6_fill"] = {"model": {"id": "A", "constants_id": "c" * 64},
+                                        "fit_disclosure": {"causality_limit": "limit (test)"}}
     spec["amendments"].append(_a1c("c" * 64))
 
 
@@ -228,13 +232,13 @@ DAMAGE = {
 # --------------------------------------------------------------------------
 
 
-def test_happy_path_publishes_only_the_run_inputs_then_refuses_not_built(tmp_path, monkeypatch):
+def test_happy_path_publishes_only_the_run_inputs_then_completes(tmp_path, monkeypatch):
     _gate_open(monkeypatch)
     fx = _build(tmp_path)
     before = _snapshot(fx["stage"])
     ledger_before = fx["paths"]["ledger_path"].read_bytes()
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    assert _drive(fx, out)["report"] == str(out / "stage_b_report.json")
     assert sorted(p.name for p in out.iterdir()) == ["stage_b_run_inputs.json"]
     assert fx["paths"]["ledger_path"].read_bytes() == ledger_before
     doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
@@ -255,7 +259,7 @@ def test_an_amended_fail_verdict_makes_that_source_not_deciding(tmp_path, monkey
     _gate_open(monkeypatch)
     fx = _build(tmp_path, edits={"amended": _with(arm_verdicts=verdicts)})
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
     assert doc["sources"] == sources
 
@@ -266,9 +270,9 @@ def test_replay_keeps_the_bytes_and_a_changed_tickers_value_refuses(tmp_path, mo
     stage_before = _snapshot(fx["stage"])
     ledger_before = fx["paths"]["ledger_path"].read_bytes()
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     first = (out / "stage_b_run_inputs.json").read_bytes()
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     assert (out / "stage_b_run_inputs.json").read_bytes() == first
     assert _reason(_refusal(lambda: _drive(fx, out, tickers=51))) == "run_inputs_changed"
     assert (out / "stage_b_run_inputs.json").read_bytes() == first
@@ -308,7 +312,7 @@ def test_a_failure_after_the_link_leaves_the_complete_file_and_replays_by_reason
     doc = json.loads(kept.decode("utf-8"))
     body = {k: v for k, v in doc.items() if k != "content_hash"}
     assert doc["content_hash"] == content_hash(body)
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     assert (out / "stage_b_run_inputs.json").read_bytes() == kept
 
 
@@ -352,25 +356,31 @@ def test_the_committed_spec_passes_the_real_f6_gate_and_stops_at_the_pass_receip
 
 def test_a_sealed_f6_amendment_opens_the_real_gate(tmp_path, monkeypatch):
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
-    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
-    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: None)  # K4 has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
     fx = _build(tmp_path, spec_edit=_seal)
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     assert (out / "stage_b_run_inputs.json").is_file()
 
 
 def test_the_f6_gate_ignores_a_non_mapping_amendment_entry(tmp_path, monkeypatch):
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
-    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
-    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: None)  # K4 has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
     fx = _build(tmp_path, spec_edit=_seal_then(lambda s: s["amendments"].append("stray")))
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     assert (out / "stage_b_run_inputs.json").is_file()
 
 
@@ -463,8 +473,7 @@ def test_tickers_none_publishes_null(tmp_path, monkeypatch):
     _gate_open(monkeypatch)
     fx = _build(tmp_path)
     out = tmp_path / "out"
-    err = _refusal(lambda: run_module.run(CFG, fx["stage"], out, None, **fx["paths"]))
-    assert _reason(err) == "stage_b_stage_not_built"
+    run_module.run(CFG, fx["stage"], out, None, **fx["paths"])
     doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
     assert doc["tickers"] is None
 
@@ -616,7 +625,7 @@ def test_a_stored_file_at_the_size_limit_passes_and_one_byte_more_is_a_resource_
     limit = max((fx["stage"] / f).stat().st_size for f in FILES) + 100
     monkeypatch.setattr(receipt_module, "MAX_REPORT_BYTES", limit)
     _pad(fx["stage"] / name, limit)
-    assert _reason(_refusal(lambda: _drive(fx, tmp_path / "out"))) == "stage_b_stage_not_built"
+    _drive(fx, tmp_path / "out")
     _pad(fx["stage"] / name, limit + 1)
     out = tmp_path / "out_over"
     err = _refusal(lambda: _drive(fx, out))

@@ -66,7 +66,8 @@ def _spec_edit(pins, *, constants_id=aa.DOC["constants_id"], variant="primary", 
             del spec["stage_b"]["fill_model"]["reingest"]
         if amend_fill:
             spec["amendments"][0]["f6_fill"] = {"model": {"id": model_id, "constants_id": constants_id,
-                                                          "fvf_id": fvr.fvf_id(), "variant": variant}}
+                                                          "fvf_id": fvr.fvf_id(), "variant": variant},
+                                                "fit_disclosure": {"causality_limit": "limit (test)"}}
         if a1c:
             assert amend_fill, "an A1c answer seals the A1b model A fill pin, so it needs one"
             spec["amendments"].append(k1._a1c(constants_id))
@@ -101,8 +102,10 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", real_gate=F
         monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *a, **k: w.order.append("rebuild_quantiles"))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: w.entered.append(fill))  # K3b has its own tests
-    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: None)  # K4 has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
     return w
 
 
@@ -120,7 +123,7 @@ def test_the_driver_fill_stage_publishes_the_model_a_receipt_and_reads_no_quote(
 
     monkeypatch.setattr(run_module, "open_fill_stage", recording_open_fill_stage)
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "stage_b_stage_not_built"
+    _drive(w, out, w.f_pins)
     assert w.order == ["rebuild_quantiles", "open_fill_stage"]
     assert sorted(p.name for p in out.iterdir()) == [NAME, "stage_b_run_inputs.json"]
     run_doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
@@ -148,9 +151,9 @@ def test_the_driver_fill_stage_publishes_the_model_a_receipt_and_reads_no_quote(
 def test_a_replay_keeps_the_bytes_and_a_changed_plan_or_pinned_table_refuses(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch)
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "stage_b_stage_not_built"
+    _drive(w, out, w.f_pins)
     first = (out / NAME).read_bytes()
-    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "stage_b_stage_not_built"
+    _drive(w, out, w.f_pins)
     assert (out / NAME).read_bytes() == first
     w.sealed = "sealed-2"
     assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "fill_inputs_changed"
@@ -224,7 +227,7 @@ def test_a_bad_constants_id_outranks_a_bad_manifest(tmp_path, monkeypatch):
 def test_the_real_f6_gate_opens_the_model_a_fill_stage(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch, real_gate=True)
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(w, out, w.f_pins))) == "stage_b_stage_not_built"
+    _drive(w, out, w.f_pins)
     assert (out / NAME).is_file()
     body = json.loads((out / NAME).read_text(encoding="utf-8"))
     fill = body["fill_model"]

@@ -5,7 +5,7 @@ Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). 
 row, unknown ids included), both before any chain load. taken_not_entered is also raised when a reloaded quarter chunk
 lacks a taken id, after that quarter's chain load and before any of its events is priced. Taken events are priced
 quarter by quarter from the WHOLE quarter of plan events, so each chunk is the entry chunk. Stores no artifact. R6: only
-decided trades are passed in; the driver passes none until K5 wires the taken set.
+decided trades are passed in: the driver passes the stored decisions' taken ids.
 """
 from collections import Counter
 

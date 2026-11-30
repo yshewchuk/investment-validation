@@ -196,7 +196,7 @@ def test_the_walking_skeleton_decides_every_event_in_one_frame_and_publishes_eve
     events = _history() + TARGETS
     w = _world(tmp_path, monkeypatch, events)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert sorted(p.name for p in out.iterdir()) == [
         "stage_b_decisions.json", sbf.NAME, "stage_b_run_inputs.json", "stage_b_tf_ratio.json"]
     assert len(w.frames) == 1
@@ -232,7 +232,7 @@ def test_the_walking_skeleton_decides_every_event_in_one_frame_and_publishes_eve
 def test_a_99_event_universe_history_is_thin_for_the_target(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch, _history(drop={"B00"}) + TARGETS)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _pick(_only(w), "T_AAA") == ("undetermined", "thin_history", None)
 
 
@@ -249,7 +249,7 @@ def test_a_missing_p0_fact_is_undetermined_and_only_a_missing_pre_iv30_empties_t
         tmp_path, monkeypatch, column, reason, score):
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, facts={"T_AAA": {column: float("nan")}})
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     row = _only(w).loc["T_AAA"]
     assert (row["status"], row["reason"], row["take"]) == ("undetermined", reason, None)
     if score is None:
@@ -272,7 +272,7 @@ def test_the_250th_donor_counts_only_when_available_on_the_decision_date(tmp_pat
     donors = [(DONOR_DAY, 6.0)] * 249 + [(last_day, 6.0)]
     w = _world(tmp_path, monkeypatch, TARGETS[:1], donors=donors)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     row = _only(w).loc["T_AAA"]
     assert (row["status"], row["reason"]) == (status, reason)
     if score is None:
@@ -285,7 +285,7 @@ def test_donors_available_after_the_decision_date_leave_the_score_at_s_a(tmp_pat
     donors = DEFAULT_DONORS + [("2024-03-01", 60.0)] * 2
     w = _world(tmp_path, monkeypatch, TARGETS[:1], donors=donors)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _only(w).loc["T_AAA", "score"] == pytest.approx(S_A, abs=1e-9)
 
 
@@ -305,7 +305,7 @@ def test_a_bad_lead_1_forecast_on_a_non_entered_event_is_not_refused(tmp_path, m
     # T_W05 is declined by the entry (width_declined), so it is not a lead-1 decision date; the run goes on.
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, bad_lead={"T_W05"})
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert w.label_reads != [] and len(w.frames) == 1
     rows = _only(w)
     assert _pick(rows, "T_W05") == ("non_trade", "width_declined", False)
@@ -339,7 +339,7 @@ def test_a_missing_exit_chain_falls_back_to_expiry_minus_exit_date_and_keeps_s_a
     frames = {("AAA", pd.Timestamp(FEB[0])): qt._listing("AAA", FEB[0], expiry=FEB[1], strikes=SEVEN, quotes=quotes)}
     w = _world(tmp_path, monkeypatch, TARGETS[:1], frames=frames)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     row = _only(w).loc["T_AAA"]
     assert (row["status"], row["reason"]) == ("undetermined", "thin_history")
     assert row["score"] == pytest.approx(S_A, abs=1e-9)
@@ -367,7 +367,7 @@ def test_another_structures_universe_scores_do_not_move_the_twin_p_cutoff(tmp_pa
 
     monkeypatch.setattr(run_module, "decide_twin_p", relabel)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     rows = _only(w)
     assert _pick(rows, "T_AAA") == ("taken", None, True)
     assert rows.loc["T_AAA", "cutoff"] == pytest.approx(S_A, abs=1e-9)
@@ -395,7 +395,7 @@ def test_the_monthly_cutoff_counts_only_the_six_months_before_the_first_of_the_t
     w = _world(tmp_path, monkeypatch, _history() + feb_prior + old + TARGETS, donors=OLD_DONORS,
                donor_day=OLD_DONOR_DAY)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     rows = _only(w)
     assert rows.loc["F00", "score"] == pytest.approx(S_C, abs=1e-9)
     assert _pick(rows, "T_AAA") == ("taken", None, True)
@@ -439,7 +439,7 @@ def test_a_wide_spread_event_above_the_bar_is_universe_filtered_and_its_score_st
     frames = {**_frames(TARGETS), **_shaped_frames(shaped, SPREAD_HALVES)}
     w = _world(tmp_path, monkeypatch, shaped + TARGETS, frames=frames)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     rows = _only(w)
     assert _pick(rows, "WF00") == ("non_trade", "universe_filter", False)
     assert rows.loc["WF00", "score"] == pytest.approx(S_WIDE, abs=1e-9)
@@ -490,7 +490,7 @@ def test_a_missing_exit_chain_with_expiry_after_the_exit_scores_at_the_seven_day
                                                          strikes=SEVEN, quotes=quotes)}
     w = _world(tmp_path, monkeypatch, TARGETS[:1], frames=frames)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     row = _only(w).loc["T_AAA"]
     assert (row["status"], row["reason"]) == ("undetermined", "thin_history")
     assert row["score"] is not None
@@ -523,7 +523,7 @@ def test_nonzero_residuals_at_zero_days_score_the_intrinsic_at_spots_97_and_103(
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, donors=[(DONOR_DAY, E_M_DONOR)] * 300,
                crush=CRUSH_DONOR)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     score = _only(w).loc["T_AAA", "score"]
     assert score == pytest.approx(7 / DEBIT["AAA"] - 1, abs=1e-9)
     assert abs(score - (8 / DEBIT["AAA"] - 1)) > 1e-2   # move residual dropped
@@ -548,7 +548,7 @@ def test_nonzero_residuals_at_seven_days_score_inside_the_oracle_interval_and_ea
     w = _world(tmp_path, monkeypatch, TARGETS[:1], frames=frames, donors=[(DONOR_DAY, E_M_DONOR)] * 300,
                crush=CRUSH_DONOR_7)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     row = _only(w).loc["T_AAA"]
     assert (row["status"], row["reason"]) == ("undetermined", "thin_history")
     assert row["score"] is not None
@@ -581,7 +581,7 @@ def test_the_sixth_month_before_the_targets_month_is_inside_the_cutoff_window(tm
     aug = [(f"G{i:02d}", "CCC", "2023-08-08", JAN[1]) for i in range(30)]
     w = _world(tmp_path, monkeypatch, _history() + aug + TARGETS, donors=OLD_DONORS, donor_day=OLD_DONOR_DAY)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     rows = _only(w)
     assert rows.loc["G00", "score"] == pytest.approx(S_C, abs=1e-9)
     assert rows.loc["T_AAA", "cutoff"] == pytest.approx(S_C, abs=1e-9)
@@ -605,7 +605,7 @@ def test_a_missing_spread_is_undetermined_even_when_the_score_is_below_the_bar(t
 
     monkeypatch.setattr(run_module, "decide_twin_p", unspread)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     rows = _only(w)
     assert rows.loc["T_BBB", "score"] == pytest.approx(S_B, abs=1e-9)
     assert rows.loc["T_BBB", "cutoff"] == pytest.approx(S_A, abs=1e-9)
@@ -632,7 +632,7 @@ def test_the_draw_key_is_the_entered_event_id_once_per_scored_event(tmp_path, mo
     monkeypatch.setattr(decide_mod, "expected_pnl", spy)
     w = _world(tmp_path, monkeypatch, TARGETS[:3])
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert sorted(keys) == ["T_AAA", "T_BBB", "T_CCC"]
     assert _only(w).loc["T_AAA", "score"] == pytest.approx(S_A, abs=1e-9)
 
@@ -647,7 +647,7 @@ def test_an_event_the_simulator_declines_with_a_full_pool_is_undetermined_unsimu
     monkeypatch.setattr(decide_mod, "expected_pnl", declined)
     w = _world(tmp_path, monkeypatch, _history() + TARGETS)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     row = _only(w).loc["T_AAA"]
     assert (row["status"], row["reason"], row["take"]) == ("undetermined", "unsimulable", None)
     assert row["score"] is None and row["cutoff"] is None
@@ -674,7 +674,7 @@ def test_a_known_outside_universe_candidate_is_a_counted_non_trade_before_any_ot
     frames = {**_frames(base), **_shaped_frames(list(extra), SPREAD_HALVES)}
     w = _world(tmp_path, monkeypatch, base + list(extra), facts=facts, frames=frames)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _pick(_only(w), target) == ("non_trade", "universe_filter", False)
 
 
@@ -701,7 +701,7 @@ def test_universe_boundaries_are_inclusive_and_exact_boundary_history_counts(tmp
 
     monkeypatch.setattr(run_module, "decide_twin_p", edge_spread)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     rows = _only(w)
     assert _pick(rows, "T_EDGE_M") == ("taken", None, True)   # mcap exactly MCAP_FLOOR
     assert _pick(rows, "T_EDGE_R") == ("taken", None, True)   # rel_spread exactly MAX_REL_SPREAD
@@ -722,7 +722,7 @@ def test_the_walking_skeleton_publishes_both_documents_with_consistent_hashes_fo
     events = _history() + TARGETS
     w = _world(tmp_path, monkeypatch, events)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     tf = json.loads((out / "stage_b_tf_ratio.json").read_text(encoding="utf-8"))
     dec = json.loads((out / "stage_b_decisions.json").read_text(encoding="utf-8"))
     fill = json.loads((out / sbf.NAME).read_text(encoding="utf-8"))
@@ -776,7 +776,7 @@ def test_the_walking_skeleton_publishes_both_documents_with_consistent_hashes_fo
 def test_a_99_event_universe_history_is_thin_for_every_arm(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch, _history(drop={"B00"}) + TARGETS)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     for arm, source in ALL_ARMS:
         assert _pick(_rows_of(w, arm, source), "T_AAA") == ("undetermined", "thin_history", None)
 
@@ -791,7 +791,7 @@ def test_an_unusable_r_leaves_tf_q_undetermined_while_p0_takes_and_tf_q_raw_take
     over = {("T_AAA", "Q"): damage, ("T_AAA", "Q_raw"): ("ok", _lv(R_HIST))}
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over=over)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _pick(_rows_of(w, "P0"), "T_AAA") == ("taken", None, True)
     assert _pick(_rows_of(w, "TF", "Q"), "T_AAA") == ("undetermined", reason, None)
     assert _pick(_rows_of(w, "TF", "Q_raw"), "T_AAA") == ("taken", None, True)
@@ -801,7 +801,7 @@ def test_an_unusable_r_leaves_tf_q_undetermined_while_p0_takes_and_tf_q_raw_take
 def test_fewer_than_100_usable_r_history_events_is_thin_for_that_source_only(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over={("B00", "Q"): ("calibration_burn_in", None)})
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _pick(_rows_of(w, "P0"), "T_AAA") == ("taken", None, True)
     assert _pick(_rows_of(w, "TF", "Q"), "T_AAA") == ("undetermined", "thin_r_history", None)
     assert _pick(_rows_of(w, "TF", "Q_raw"), "T_AAA") == ("non_trade", "r_above_median", False)
@@ -811,7 +811,7 @@ def test_fewer_than_100_usable_r_history_events_is_thin_for_that_source_only(tmp
 def test_an_undetermined_tf_wins_over_a_p0_below_cutoff(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over={("T_BBB", "Q"): ("calibration_burn_in", None)})
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _pick(_rows_of(w, "P0"), "T_BBB") == ("non_trade", "below_cutoff", False)
     assert _pick(_rows_of(w, "TF", "Q"), "T_BBB") == ("undetermined", "quantile_calibration_burn_in", None)
     assert _pick(_rows_of(w, "TF", "Q_raw"), "T_BBB") == ("non_trade", "below_cutoff", False)
@@ -821,7 +821,7 @@ def test_a_known_outside_universe_target_with_no_quantile_row_is_still_universe_
     over = {("T_CCC", "Q"): None, ("T_CCC", "Q_raw"): None}
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over=over)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     for arm, source in ALL_ARMS:
         assert _pick(_rows_of(w, arm, source), "T_CCC") == ("non_trade", "universe_filter", False)
 
@@ -843,7 +843,7 @@ def test_the_r_median_is_causal_and_universe_only(tmp_path, monkeypatch):
     over[("T_AAA", "Q_raw")] = ("ok", _lv(0.51))
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over=over)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     for s in SOURCES:
         assert _tf_row(w, "T_AAA", s)["median"] == pytest.approx(0.50, abs=1e-9)
     assert _tf_row(w, "T_AAA", "Q")["r"] == pytest.approx(0.50, abs=1e-9)
@@ -872,7 +872,7 @@ def test_the_r_median_is_the_0_5_quantile_on_both_splits(tmp_path, monkeypatch, 
     # min or a lower quantile would give 0.50 here.
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over=_universe_split(n_low))
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     for s in SOURCES:
         assert _tf_row(w, "T_AAA", s)["median"] == pytest.approx(median, abs=1e-9)
 
@@ -900,7 +900,7 @@ def test_extra_universe_events_move_the_r_median_only_inside_the_six_month_windo
 
     monkeypatch.setattr(run_module, "decide_twin_p", moved)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _only(w).loc["X0", "month"] == event_date[:7]
     for s in SOURCES:
         assert _tf_row(w, "T_AAA", s)["median"] == pytest.approx(median, abs=1e-9)
@@ -932,7 +932,7 @@ def test_history_events_the_universe_gate_or_entry_leaves_out_do_not_move_the_r_
 
     monkeypatch.setattr(run_module, "decide_twin_p", excluded)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _pick(_only(w), "S0") == expected
     for s in SOURCES:
         assert _tf_row(w, "T_AAA", s)["median"] == pytest.approx(0.50, abs=1e-9)
@@ -946,7 +946,7 @@ def test_tf_copies_a_p0_thin_row_and_the_stored_median_is_independent_of_scores(
     assert len(universe_only) == 100
     w = _world(tmp_path, monkeypatch, universe_only + TARGETS, facts={"B00": {"pre_iv30": math.nan}})
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _pick(_rows_of(w, "P0"), "T_AAA") == ("undetermined", "thin_history", None)
     assert _pick(_rows_of(w, "TF", "Q"), "T_AAA") == ("undetermined", "thin_history", None)
     assert _pick(_rows_of(w, "TF", "Q_raw"), "T_AAA") == ("undetermined", "thin_history", None)
@@ -958,7 +958,7 @@ def test_tf_copies_a_p0_thin_row_and_the_stored_median_is_independent_of_scores(
 def test_a_p0_undetermined_copies_into_both_tf_arms(tmp_path, monkeypatch, column, reason):
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, facts={"T_AAA": {column: float("nan")}})
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     for arm, source in ALL_ARMS:
         assert _pick(_rows_of(w, arm, source), "T_AAA") == ("undetermined", reason, None)
 
@@ -985,9 +985,9 @@ def test_sealed_binding_changed_wins_over_a_bad_lead_1_decision_date(tmp_path, m
 def test_a_replay_keeps_the_bytes_and_a_changed_donor_label_refuses_tf_ratio_changed(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch, _history() + TARGETS)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     before = _files(out)
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     assert _files(out) == before
     w.labels.loc[w.labels["event_id"] == "D000", "abs_move"] = 7.0
     assert _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins))) == "tf_ratio_changed"
@@ -997,7 +997,7 @@ def test_a_replay_keeps_the_bytes_and_a_changed_donor_label_refuses_tf_ratio_cha
 def test_a_changed_decisions_file_refuses_decisions_changed_and_leaves_the_tf_ratio_bytes(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch, _history() + TARGETS)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     tf_bytes = (out / "stage_b_tf_ratio.json").read_bytes()
     (out / "stage_b_decisions.json").write_bytes(b"{}")
     assert _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins))) == "decisions_changed"
@@ -1008,7 +1008,7 @@ def test_a_changed_decisions_file_refuses_decisions_changed_and_leaves_the_tf_ra
 def test_the_receipts_bind_the_loaded_values_and_a_changed_fact_moves_only_the_facts_hash(tmp_path, monkeypatch):
     w = _world(tmp_path, monkeypatch, TARGETS[:1])
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     inputs = w.docs[-1]["decisions"]["inputs"]
     assert inputs["decision_dates_hash"] == content_hash([["T_AAA", "2024-02-05"]])
     assert inputs["facts_hash"] == content_hash([["T_AAA", 30.0, 5e10]])
@@ -1021,7 +1021,7 @@ def test_the_receipts_bind_the_loaded_values_and_a_changed_fact_moves_only_the_f
         return decide(fill, *args)
 
     monkeypatch.setattr(run_module, "decide_twin_p", shifted_mcap)
-    assert sbe._drive_to_refusal(w, tmp_path / "out2") == "stage_b_stage_not_built"
+    sbe._drive_ok(w, tmp_path / "out2")
     moved = w.docs[-1]["decisions"]["inputs"]
     assert moved["facts_hash"] != inputs["facts_hash"]
     assert moved["labels_hash"] == inputs["labels_hash"]
@@ -1034,7 +1034,7 @@ def test_each_receipt_binds_what_it_hashes_and_no_other_input(tmp_path, monkeypa
 
     def run_into(name):
         out = tmp_path / name
-        assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+        sbe._drive_ok(w, out)
         return w.docs[-1]["decisions"]["inputs"]
 
     base = run_into("out")
@@ -1080,7 +1080,7 @@ def test_each_arm_id_is_the_content_hash_of_its_stored_descriptor(tmp_path, monk
     events = _history() + TARGETS
     w = _world(tmp_path, monkeypatch, events)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     dec = w.docs[-1]["decisions"]
     arms = dec["arms"]
     assert len(arms) == 3
@@ -1120,7 +1120,7 @@ def test_the_cutoff_is_the_0_8_quantile_of_the_history(tmp_path, monkeypatch):
               + [(f"K{i:02d}", "CCC", *JAN) for i in range(15)] + TARGETS)
     w = _world(tmp_path, monkeypatch, events)
     out = tmp_path / "out"
-    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    sbe._drive_ok(w, out)
     rows = _only(w)
     assert _pick(rows, "T_AAA") == ("taken", None, True)
     assert rows.loc["T_AAA", "cutoff"] == pytest.approx(S_A, abs=1e-9)
