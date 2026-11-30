@@ -322,8 +322,8 @@ pytest and a nonzero result fails the `plan` job, and so the required `test` che
 
 CI runs the suite as shards declared in `tests/shards.toml`. `tools/ci_shards.py matrix`
 prints the shard names: `research-a` through `research-c` split the magnitude-search
-tests. For `test_size_*`, `research-h` through `research-k` claim named files first
-(`research-i` takes `test_size_quantile_stage_a.py`); then `research-l` takes
+tests. For `test_size_*`, `research-h` to `research-k` and `research-n` claim named files
+(`research-i` takes `test_size_quantile_stage_a.py`); `research-l` takes
 `test_size_mw_*`, `research-m` the other `test_size_quantile_*` files, and
 `research-d` the rest. `research-e` and `research-f` split IV tests; `research-g`
 holds distribution and other heavy tests; and `research` covers the remaining
