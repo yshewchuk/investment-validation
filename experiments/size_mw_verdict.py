@@ -1,11 +1,13 @@
 """EXP-191 S6a, design sections 5-6: binds every model's inner and outer summary, builds the pass table, recommendation and proposed rule from them and the tuning bodies size_mw_tuning.frozen bound; writes nothing."""
-from experiments import size_mw_arms as arms, size_mw_success as mw, size_pnl_receipts as receipts, size_width_success as sws, size_width_sweep as sweep, size_width_tuning as tuning
+from experiments import size_mw_arms as arms, size_mw_success as mw, size_pnl_receipts as receipts, size_width_report as width_report, size_width_success as sws, size_width_sweep as sweep, size_width_tuning as tuning
 from experiments.size_mw_inner import _refuse
 from experiments.size_pnl_report import md_table
 from experiments.size_pnl_shortvol import NAMES
 
 LABEL, LABEL_2025, ORDER, LABELS = "POST-HOC (EXP-191, model A)", "2025 NOT blind for widths or models", ("2023H2", "2024", "2025"), ("P", "A", "B", "D", "E")
 QRAW_NOTE = "added post-hoc (2026-11-28); median below a mean forecast is likely (not measured): k = 1 widths may be narrower"
+FLATNESS_NOTE = ("flatness_se is (best - return at k = 1.0) / se on arm B's per-structure 2023H2-2024 curve, whichever width is recommended; it is not measured at the proposed k. "
+                 "declined_share is the 2025 share of the structure's candidate rows not taken at its k.")
 LIMITS = ("Limits: no multiplicity correction over 29 candidates (24 before Q_raw); 2023H2 and 2024 are in-sample for A, B and D; 2025 selects the recommendation, which biases its return upward. "
           "Order among passers: M0, BC, M3, E-log, N-log, Q_raw, then P, A, D, B, E. Mid and harsh never decide. A recommendation only informs a separate board decision; a model change also needs EXP-188's chooser and gate follow-up.")
 
@@ -52,22 +54,25 @@ def decide(pop, stages, bodies):
     table = mw.pass_table(results, breakevens, e_summaries)
     return table, mw.recommend(table), results, breakevens
 
-def width_rule(pop, bodies, rec):
-    """The board rule: no change or E's rule (no rows), else A, B, D or P's divisor rows (k from the run model's tuning; P: 1)."""
-    if rec is None or rec[1] == "E": return sws.board_rule(None if rec is None else "E", None, {}, {})
-    run, w = pop["arms"][rec[0]]["run_as"], rec[1]
-    factors = {n: 1.0 for n in NAMES} if w == "P" else tuning.factors(w, bodies[run][w])
-    return {"recommendation": w, "rows": [{"structure": n, "k": factors[n], "divisor": f"divisor / {factors[n]}"} for n in NAMES]}
+def factors(pop, bodies, rec):
+    """structure -> k of the recommended width ``rec`` (model, width in P, A, B, D): 1.0 for every structure at P, else the run model's tuned factors."""
+    return {n: 1.0 for n in NAMES} if rec[1] == "P" else tuning.factors(rec[1], bodies[pop["arms"][rec[0]]["run_as"]][rec[1]])
 
-def proposed(pop, stages, bodies, table, rec, variant, receipt, fill):
+def width_rule(pop, bodies, rec, declined):
+    """The board rule: no change or E's rule (no rows), else divisor rows with arm B's flatness_se (k = 1.0) and the 2025 declined share."""
+    if rec is None or rec[1] == "E": return sws.board_rule(None if rec is None else "E", None, {}, {})
+    run, w, fac = pop["arms"][rec[0]]["run_as"], rec[1], factors(pop, bodies, rec)
+    return {"recommendation": w, "rows": [{"structure": n, "k": fac[n], "divisor": f"divisor / {fac[n]}", "flatness_se": width_report._flatness(bodies[run]["B"][n]["scores"])[1], "declined_share": declined[n]} for n in NAMES]}
+
+def proposed(pop, stages, bodies, table, rec, variant, receipt, fill, declined):
     """The proposed rule (JSON-safe): the verdict, the width rule, each candidate's pass row in CANDIDATES order, and the bound hashes."""
     model = None if rec is None else rec[0]
     bound = {"spec_hash": receipt["spec_hash"], "population_receipt": pop["content_hash"], "fill_model": fill, "inner_summaries": {m: s["inner"]["content_hash"] for m, s in stages.items()}, "outer_summaries": {m: s["outer"]["content_hash"] for m, s in stages.items()}}
     return {"experiment": "EXP-191", "label": LABEL, "label_2025": LABEL_2025, "variant": variant, "deciding": variant == "primary", "model": model, "model_id": None if model is None else pop["arms"][model]["model_id"],
-            "model_arms": [] if model is None else pop["arms"][model]["names"], **width_rule(pop, bodies, rec), "pass_rows": [{"model": m, "width": w, **table[(m, w)]} for m, w in mw.CANDIDATES], "bound": bound}
+            "model_arms": [] if model is None else pop["arms"][model]["names"], **width_rule(pop, bodies, rec, declined), "pass_rows": [{"model": m, "width": w, **table[(m, w)]} for m, w in mw.CANDIDATES], "bound": bound}
 
-def markdown(pop, table, rec, variant, results, breakevens):
-    """The pass section: shared runs, the pass table under its label, the recommendation, the variant or spread050 line, the limits, and a pointer to the rule."""
+def markdown(pop, table, rec, variant, results, breakevens, rule):
+    """The pass section: shared runs, the pass table under its label, the recommendation, the variant or spread050 line, the limits, and the proposed width rule."""
     def ret(m, w, p):
         v = sws._num(sws._get(results[m][w], p, "account", "total_return"))
         return "n/a" if v is None else f"{100 * v:.2f}"
@@ -85,5 +90,9 @@ def markdown(pop, table, rec, variant, results, breakevens):
     if variant != "primary": parts.append(f"Variant {variant} is the sensitivity run: the verdict is read on the primary run; this recommendation is not the verdict.")
     elif any(row["passed"] for row in table.values()): parts.append("A candidate passes, so a spread050 run is required; any pass/fail or recommendation difference is reported as sensitive to wide-leg cost (compared by hand).")
     parts.append(LIMITS)
-    parts.append("The proposed width rule is in proposed_rule.json (its rows' flatness_se and declined_share, and the rule table, are added in slice S6b).")
+    parts += ["### Proposed width rule", f"**{LABEL}**. {LABEL_2025}."]
+    if rule["rows"]: parts += [md_table(sws.RULE_HEADERS, [[r["structure"], str(r["k"]), r["divisor"], fmt(r["flatness_se"]), fmt(r["declined_share"])] for r in rule["rows"]]), FLATNESS_NOTE]
+    elif rule["recommendation"] == "E": parts.append(rule["rule"])
+    else: parts.append("No change recommended.")
+    parts.append("The same rule is in proposed_rule.json.")
     return "\n\n".join(parts)

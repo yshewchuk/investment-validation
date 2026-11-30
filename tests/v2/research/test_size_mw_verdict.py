@@ -13,7 +13,7 @@ from engine.v2.ops.errors import OpsError
 from experiments import experiment_windows, size_mw_report as report, size_pnl_receipts as receipts
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from tests.v2.research.test_size_mw_prepare import RECEIPT
-from tests.v2.research.test_size_mw_report import FILL_BINDING, PASS_ACCT, _out, _refused_as, _rewrite
+from tests.v2.research.test_size_mw_report import DECLINED_M3, FILL_BINDING, PASS_ACCT, _out, _refused_as, _rewrite, full_scores, m3_b
 
 ARMS = ("M0", "BC", "M3", "E-log", "N-log", "Q_raw")
 LABEL = "POST-HOC (EXP-191, model A)"
@@ -26,9 +26,9 @@ CANDIDATES = [("M0", "A"), ("M0", "D"), ("M0", "B"), ("M0", "E"),
               ("E-log", "P"), ("E-log", "A"), ("E-log", "D"), ("E-log", "B"), ("E-log", "E"),
               ("N-log", "P"), ("N-log", "A"), ("N-log", "D"), ("N-log", "B"), ("N-log", "E"),
               ("Q_raw", "P"), ("Q_raw", "A"), ("Q_raw", "D"), ("Q_raw", "B"), ("Q_raw", "E")]
-RULE_SENTENCE = "The proposed width rule is in proposed_rule.json (its rows' flatness_se and declined_share, and the rule table, are added in slice S6b)."
+RULE_SENTENCE = "The same rule is in proposed_rule.json."
 DEFAULT_FAILS = ["not_beat_2025", "not_beat_2023H2", "not_beat_2024", "guard", "not_positive_2025", "positive_periods"]
-REFERENCE_ROW = "| M0 | P | 10.00 | 10.00 | -5.00 | - | - | - | 0.250 | 0.250 | - | - | - | reference |"
+REFERENCE_ROW = "| M0 | P | 10.00 | 20.00 | -5.00 | - | - | - | 0.250 | 0.250 | - | - | - | reference |"
 FAILING_ROW = ("| M0 | A | -100.00 | -100.00 | -100.00 | False | False | False | 0.250 | 0.250 | 7 | False | "
                "not_beat_2025;not_beat_2023H2;not_beat_2024;guard;not_positive_2025;positive_periods | - |")
 
@@ -57,24 +57,24 @@ def _pick(rule):
 
 
 def _unit(members, k):
-    """A tuning unit: ``members`` at ``k``, with one score at that k (not scored out)."""
-    return {"k": k, "flags": [], "members": list(members), "scores": {str(k): {"ret": 0.1, "se": 0.05, "trades": 300, "not_scored": False}}}
+    """A tuning unit: ``members`` at ``k``, with every grid score (flat, k = 0.67 not scored)."""
+    return {"k": k, "flags": [], "members": list(members), "scores": full_scores()}
 
 
 def _m3_b():
-    """M3's tuned B body, hand-written: NAMES[0] at k 1.5 (scores 0.10 at k 1.0 and 0.30 at k 1.5, each se 0.10), every other structure at k 1.0."""
-    flat = {"1.0": {"ret": 0.1, "se": 0.05, "trades": 300, "not_scored": False}}
-    peak = {"1.0": {"ret": 0.10, "se": 0.10, "trades": 300, "not_scored": False}, "1.5": {"ret": 0.30, "se": 0.10, "trades": 300, "not_scored": False}}
-    return {n: {"k": 1.5 if n == NAMES[0] else 1.0, "flags": [], "members": [n], "scores": peak if n == NAMES[0] else flat} for n in NAMES}
+    """M3's tuned B body (report tests' m3_b): BFLY-P at k 1.5 with flatness 2.0, RAMP7's k 1.0 not scored, the other structures flat at k 1.0."""
+    return m3_b()
 
 
 def _assert_m3_b_rows(rows):
-    """The rule rows of M3's B body (_m3_b): the seven structures in SEVEN order, BFLY-P at k 1.5 and the other six at k 1.0."""
+    """The rule rows of M3's B body (_m3_b): the seven structures in SEVEN order; BFLY-P at k 1.5 (flatness 2.0), the other six at k 1.0 (RAMP7's flatness None);
+    no declined share, as M3's 2025 file holds no row at these widths."""
     assert [r["structure"] for r in rows] == list(SEVEN)
-    assert all(set(r) == {"structure", "k", "divisor"} for r in rows)  # flatness_se and declined_share are slice S6b's
-    assert rows[0] == {"structure": "BFLY-P", "k": 1.5, "divisor": "divisor / 1.5"}  # k 1.5 is non-default
-    assert rows[1] == {"structure": "BFLY-P5", "k": 1.0, "divisor": "divisor / 1.0"}
-    assert all(r["k"] == 1.0 and r["divisor"] == "divisor / 1.0" for r in rows[2:])
+    assert all(set(r) == {"structure", "k", "divisor", "flatness_se", "declined_share"} for r in rows)
+    assert rows[0]["k"] == 1.5 and rows[0]["divisor"] == "divisor / 1.5" and rows[0]["flatness_se"] == pytest.approx(2.0)  # k 1.5 is non-default
+    assert [r["k"] for r in rows[1:]] == [1.0] * 6 and [r["divisor"] for r in rows[1:]] == ["divisor / 1.0"] * 6
+    assert [r["flatness_se"] for r in rows[1:]] == [0.0, 0.0, 0.0, None, 0.0, 0.0]
+    assert all(r["declined_share"] is None for r in rows)
 
 
 # ---- the default world: nothing passes -------------------------------------------------------
@@ -101,7 +101,7 @@ def test_the_default_world_passes_nothing_and_writes_the_literal_rule_summary_an
     assert "Recommendation: no change." in text and f"**{LABEL}**. {LABEL_2025}." in text
     assert RULE_SENTENCE in text
     labels = _label_above_each_table(text)
-    assert len(labels) == 2 and labels[0] == f"**{LABEL}**" and all(line.startswith(f"**{LABEL}**") for line in labels)
+    assert len(labels) == 28 and all(line.startswith(f"**{LABEL}**") for line in labels)  # M0 table, 26 per-model tables, the pass table
     q_raw = [line for line in text.splitlines() if line.startswith("| Q_raw |")]
     assert len(q_raw) == 5 and all(line.endswith(f"| {QRAW_NOTE} |") for line in q_raw)
     assert all(line.endswith("| - |") for line in text.splitlines() if line.startswith(("| BC |", "| M0 |")) and "reference" not in line)
@@ -121,7 +121,7 @@ def test_m3_b_and_q_raw_p_pass_so_m3_b_is_recommended_with_the_hand_counted_rows
     assert RULE_SENTENCE in text
     assert "A candidate passes, so a spread050 run is required; any pass/fail or recommendation difference is reported as sensitive to wide-leg cost (compared by hand)." in text
     labels = _label_above_each_table(text)
-    assert len(labels) == 2 and all(line.startswith(f"**{LABEL}**") for line in labels)
+    assert len(labels) == 29 and all(line.startswith(f"**{LABEL}**") for line in labels)  # as above, and the proposed rule's table
 
 
 def test_a_planted_k_change_in_the_m3_b_rule_is_caught_by_the_row_check(tmp_path):
@@ -142,7 +142,9 @@ def test_only_q_raw_passing_at_p_recommends_p_with_k_one_everywhere(tmp_path):
     assert rule["recommendation"] == "P" and rule["model"] == "Q_raw" and rule["model_arms"] == ["Q_raw"]
     assert _pick(rule) == ["Q_raw/P"]
     assert [r["structure"] for r in rule["rows"]] == list(SEVEN)
-    assert rule["rows"] == [{"structure": s, "k": 1.0, "divisor": "divisor / 1.0"} for s in SEVEN]
+    # Q_raw's default 2025 file holds one taken BFLY-P row at width 1.0: its declined share is 0 of 1; the other structures have no row
+    assert len(rule["rows"]) == 7 and rule["rows"][0] == {"structure": "BFLY-P", "k": 1.0, "divisor": "divisor / 1.0", "flatness_se": 0.0, "declined_share": 0.0}
+    assert all(r == {"structure": s, "k": 1.0, "divisor": "divisor / 1.0", "flatness_se": 0.0, "declined_share": None} for r, s in zip(rule["rows"][1:], SEVEN[1:]))
     assert "Recommendation: model Q_raw (Q_raw), width P." in text and RULE_SENTENCE in text
     assert "A candidate passes, so a spread050 run is required" in text
     assert all(line.endswith(f"| {QRAW_NOTE} |") for line in text.splitlines() if line.startswith("| Q_raw |"))
@@ -162,14 +164,15 @@ def test_a_b_body_with_a_distinct_k_per_structure_gives_seven_distinct_rows(tmp_
     out = _out(tmp_path, over={("M3", "B"): PASS_ACCT}, b_bodies={"M3": body})
     summary, rule, text = _run(out)
     assert summary == {"stage": "report", "model": "M0", "months": 5, "periods": ["2023H2", "2024"], "recommendation": "B", "recommended_model": "M3"}
+    flat = {"flatness_se": 0.0, "declined_share": None}  # every unit's B curve is flat at k 1.0; M3's 2025 file has no row at these widths
     assert rule["rows"] == [
-        {"structure": "BFLY-P", "k": 0.5, "divisor": "divisor / 0.5"},
-        {"structure": "BFLY-P5", "k": 0.67, "divisor": "divisor / 0.67"},
-        {"structure": "CND-PS", "k": 0.75, "divisor": "divisor / 0.75"},
-        {"structure": "CTR5", "k": 1.0, "divisor": "divisor / 1.0"},
-        {"structure": "RAMP7", "k": 1.25, "divisor": "divisor / 1.25"},
-        {"structure": "TWIN-P", "k": 1.5, "divisor": "divisor / 1.5"},
-        {"structure": "TWIN-P5", "k": 1.75, "divisor": "divisor / 1.75"}]
+        {"structure": "BFLY-P", "k": 0.5, "divisor": "divisor / 0.5", **flat},
+        {"structure": "BFLY-P5", "k": 0.67, "divisor": "divisor / 0.67", **flat},
+        {"structure": "CND-PS", "k": 0.75, "divisor": "divisor / 0.75", **flat},
+        {"structure": "CTR5", "k": 1.0, "divisor": "divisor / 1.0", **flat},
+        {"structure": "RAMP7", "k": 1.25, "divisor": "divisor / 1.25", **flat},
+        {"structure": "TWIN-P", "k": 1.5, "divisor": "divisor / 1.5", **flat},
+        {"structure": "TWIN-P5", "k": 1.75, "divisor": "divisor / 1.75", **flat}]
     assert "Recommendation: model M3 (M3), width B." in text
 
 
@@ -179,14 +182,15 @@ def test_a_d_body_with_two_units_gives_each_unit_its_k_and_the_literal_rule(tmp_
     summary, rule, text = _run(out)
     assert summary == {"stage": "report", "model": "M0", "months": 5, "periods": ["2023H2", "2024"], "recommendation": "D", "recommended_model": "M3"}
     assert rule["model"] == "M3" and rule["recommendation"] == "D" and _pick(rule) == ["M3/D"]
+    flat = {"flatness_se": 0.0, "declined_share": None}  # the default B curves are flat; M3's 2025 file has no row at these widths
     assert rule["rows"] == [
-        {"structure": "BFLY-P", "k": 0.75, "divisor": "divisor / 0.75"},
-        {"structure": "BFLY-P5", "k": 0.75, "divisor": "divisor / 0.75"},
-        {"structure": "CND-PS", "k": 0.75, "divisor": "divisor / 0.75"},
-        {"structure": "CTR5", "k": 0.75, "divisor": "divisor / 0.75"},
-        {"structure": "RAMP7", "k": 0.75, "divisor": "divisor / 0.75"},
-        {"structure": "TWIN-P", "k": 1.5, "divisor": "divisor / 1.5"},
-        {"structure": "TWIN-P5", "k": 1.5, "divisor": "divisor / 1.5"}]
+        {"structure": "BFLY-P", "k": 0.75, "divisor": "divisor / 0.75", **flat},
+        {"structure": "BFLY-P5", "k": 0.75, "divisor": "divisor / 0.75", **flat},
+        {"structure": "CND-PS", "k": 0.75, "divisor": "divisor / 0.75", **flat},
+        {"structure": "CTR5", "k": 0.75, "divisor": "divisor / 0.75", **flat},
+        {"structure": "RAMP7", "k": 0.75, "divisor": "divisor / 0.75", **flat},
+        {"structure": "TWIN-P", "k": 1.5, "divisor": "divisor / 1.5", **flat},
+        {"structure": "TWIN-P5", "k": 1.5, "divisor": "divisor / 1.5", **flat}]
     assert "Recommendation: model M3 (M3), width D." in text
 
 
@@ -203,7 +207,7 @@ def test_the_pass_rows_and_the_table_read_each_breakeven_from_its_own_2025_stat(
     # the table's two breakeven columns: the row's own 2025 x, then the production x
     assert "| M0 | A | -100.00 | -100.00 | -100.00 | False | False | False | 0.330 | 0.300 | 7 | False | not_beat_2025;not_beat_2023H2;not_beat_2024;guard;not_positive_2025;positive_periods | - |" in text
     # the reference line: both breakeven columns are (M0, P)'s 2025 x, so they are equal here
-    assert "| M0 | P | 10.00 | 10.00 | -5.00 | - | - | - | 0.300 | 0.300 | - | - | - | reference |" in text
+    assert "| M0 | P | 10.00 | 20.00 | -5.00 | - | - | - | 0.300 | 0.300 | - | - | - | reference |" in text
 
 
 def test_a_shared_run_takes_its_stages_from_the_run_model_and_writes_no_m3_directory(tmp_path):
@@ -288,14 +292,16 @@ def test_a_missing_tuning_receipt_keeps_its_own_reason(tmp_path):
     _refused_as(out, "tuning_receipt_missing", text="tuning_D.json is missing")
 
 
-def test_the_report_reads_no_outer_scored_file_and_no_other_models_scored_directory(tmp_path):
-    """The report reads no outer scored file: with every other model's scored directory gone and M0's 2025-02 outer file gone (M0's inner month files kept), the rule is still written, with rows."""
-    out = _out(tmp_path, over={("M3", "B"): PASS_ACCT}, b_bodies={"M3": _m3_b()})
-    for m in ("BC", "M3", "E-log", "N-log", "Q_raw"): shutil.rmtree(out / "models" / m / "scored")
+def test_the_rule_reads_only_the_recommended_models_outer_files(tmp_path):
+    """Only the recommended run model's 2025 files are read: with every other model's 2025 files gone and M0's 2025-02 file gone (its inner month files
+    kept), the rule is still written, with M3's declined shares (BFLY-P 1 of 4; BFLY-P5 4 of 6)."""
+    out = _out(tmp_path, over={("M3", "B"): PASS_ACCT}, b_bodies={"M3": _m3_b()}, outer={"M3": DECLINED_M3})
+    for m in ("BC", "E-log", "N-log", "Q_raw"): shutil.rmtree(out / "models" / m / "scored")
     (out / "models" / "M0" / "scored" / "2025-02.parquet").unlink()
     summary, rule, text = _run(out)
     assert summary["recommendation"] == "B" and summary["recommended_model"] == "M3"
-    assert _pick(rule) == ["M3/B"] and rule["rows"][0] == {"structure": "BFLY-P", "k": 1.5, "divisor": "divisor / 1.5"}
+    assert _pick(rule) == ["M3/B"] and rule["rows"][0]["declined_share"] == 0.25
+    assert rule["rows"][1]["declined_share"] == pytest.approx(0.6667, abs=1e-4)
     assert RULE_SENTENCE in text
 
 
