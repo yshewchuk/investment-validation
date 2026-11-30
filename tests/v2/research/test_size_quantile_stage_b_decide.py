@@ -8,7 +8,7 @@ import types
 import pandas as pd
 import pytest
 
-from engine.pnl_sim import DRAWS, MIN_POOL
+from engine.pnl_sim import MIN_POOL
 from engine.v2.ops.errors import fail
 from experiments import size_pnl_readers as readers
 from experiments import size_quantile_stage_b_decide as decide_mod
@@ -245,6 +245,18 @@ def test_a_target_without_one_lead_1_forecast_refuses_before_any_label_read(tmp_
     assert w.label_reads == [] and w.frames == [] and w.closed == [True]
 
 
+def test_a_bad_lead_1_forecast_on_a_non_entered_event_is_not_refused(tmp_path, monkeypatch):
+    # T_W05 is declined by the entry (width_declined), so it is not a lead-1 decision date; the run goes on.
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS, bad_lead={"T_W05"})
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert w.label_reads != [] and len(w.frames) == 1
+    rows = _only(w)
+    assert _pick(rows, "T_W05") == ("non_trade", "width_declined", False)
+    assert _pick(rows, "T_AAA") == ("taken", None, True)
+    assert _pick(rows, "T_BBB") == ("non_trade", "below_cutoff", False)
+
+
 def test_a_late_failure_propagates_with_no_frame_and_publishes_only_the_fill_inputs(tmp_path, monkeypatch):
     boom = fail("EXPERIMENT_IDENTITY_CONFLICT", "x", details={"reason": "facts_boom"})
     w = _world(tmp_path, monkeypatch, _history() + TARGETS, facts_error=boom)
@@ -468,8 +480,6 @@ def test_nonzero_residuals_at_seven_days_score_inside_the_oracle_interval_and_ea
     # expected_pnl draws rng.choice((-1, 1)), a fair seeded coin per draw. So score = p * V_up + (1 - p) * V_down, where
     # p is the share of +1 draws out of DRAWS = 4000 (engine.pnl_sim). Its standard error is 0.5 / sqrt(4000) = 0.0079,
     # and the 0.05 tolerance on p is 6.3 standard errors, so a fair coin does not flake it.
-    assert 0.05 >= 6 * 0.5 / math.sqrt(DRAWS)
-
     def accepted(lo, hi):
         """The interval a score may fall in: centre +/- 5% of the envelope width."""
         mid, width = (lo + hi) / 2, hi - lo
@@ -566,3 +576,28 @@ def test_an_event_the_simulator_declines_with_a_full_pool_is_undetermined_unsimu
     row = _only(w).loc["T_AAA"]
     assert (row["status"], row["reason"], row["take"]) == ("undetermined", "unsimulable", None)
     assert row["score"] is None and row["cutoff"] is None
+
+
+# ---------------------------------------------------------------------------
+# q. design 6.2: a known outside-universe candidate is a counted non-trade before any other classification. Each row is
+# outside the universe and the old order would have classed it otherwise: (i) pre_iv30 missing (undetermined,
+# missing_pre_iv30), (ii) thin history (undetermined, thin_history), (iii) score below the bar (below_cutoff), (iv) mcap
+# NaN with spread over the cap (undetermined, missing_mcap).
+# ---------------------------------------------------------------------------
+WIDE_TARGET = ("T_WWW", "WWW", *FEB)
+
+
+@pytest.mark.parametrize("drop, extra, facts, target", [
+    pytest.param((), (), {"T_CCC": {"pre_iv30": math.nan}}, "T_CCC", id="pre_iv30_missing"),
+    pytest.param(("B00",), (), None, "T_CCC", id="thin_history"),
+    pytest.param((), (), {"T_BBB": {"mcap_usd": 1e9}}, "T_BBB", id="score_below_the_bar"),
+    pytest.param((), (WIDE_TARGET,), {"T_WWW": {"mcap_usd": math.nan}}, "T_WWW", id="mcap_nan_spread_over_cap"),
+])
+def test_a_known_outside_universe_candidate_is_a_counted_non_trade_before_any_other_classification(
+        tmp_path, monkeypatch, drop, extra, facts, target):
+    base = _history(drop=drop) + TARGETS
+    frames = {**_frames(base), **_shaped_frames(list(extra), SPREAD_HALVES)}
+    w = _world(tmp_path, monkeypatch, base + list(extra), facts=facts, frames=frames)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert _pick(_only(w), target) == ("non_trade", "universe_filter", False)

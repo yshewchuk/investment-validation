@@ -33,6 +33,8 @@ def _p0(rec, score, cutoff, mcap, rel):
     """(status, reason) of the P0 rule; ``score`` is (exp_pnl_sim or None, the reason it is None)."""
     if rec["status"] != "entered":
         return rec["status"], rec["reason"]
+    if mcap < MCAP_FLOOR or rel > MAX_REL_SPREAD:   # a NaN fact compares False: one known failing term is enough
+        return "non_trade", "universe_filter"
     value, why = score
     if value is None:
         return "undetermined", why
@@ -44,8 +46,6 @@ def _p0(rec, score, cutoff, mcap, rel):
         return "undetermined", "missing_mcap"
     if value < cutoff:
         return "non_trade", "below_cutoff"
-    if not (mcap >= MCAP_FLOOR and rel <= MAX_REL_SPREAD):
-        return "non_trade", "universe_filter"
     return "taken", None
 
 
