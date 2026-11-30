@@ -433,6 +433,8 @@ committed by `engine.v2.ops.computed_moves_store.py`/
 path or row value — not fully enforced today (Invariants). Strict document
 decoding can instead raise `DocumentError` directly.
 
+`price_history` capture keeps a Tier-1 bar only when `fetched_at` is strictly after 16:30 ET on its date; an unreadable stamp is `CONTRACT_MISMATCH` for that retrieval.
+
 Native `computed_moves` uses singleton event objects with inspected key/time bounds and streamed logical hashes; old pins and row contracts stay unchanged.
 `computed_move_bounds.v1` is a separate metadata-only ticker-partitioned table: actual pre/post source dates, session, capture/source hashes and exact outcome object/hash.
 Its `source_bounds` shares native `source_session_indices`; finalized unavailable labels have null dates, never guessed calendar intervals.

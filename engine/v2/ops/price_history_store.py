@@ -146,6 +146,16 @@ fragment rows alongside the new ones -- never referenced by the new dataset
 version's own manifest) already compose correctly for a table whose contract
 changed between generations. The OLD snapshot is never touched: it still
 resolves through its own, unchanged ``price_history.v1`` dataset version.
+
+**Bar finality (#1491).** A Tier-1 bar dated D is stored only when its
+retrieval's own ``fetched_at`` is strictly after D's 16:00 America/New_York
+close plus the coverage buffer; a bar fetched before that is an unfinished
+session and is omitted from the stored rows. Omitting the bar is not itself a
+refusal, but a filtered retrieval that thereby omits an already-stored live
+date is refused by the existing omitted-date rule (``price_history.diff_retrieval``).
+The raw cache is never rewritten, and an unreadable ``fetched_at`` refuses that
+retrieval as ``CONTRACT_MISMATCH``. A missing metadata stamp is refused the same
+way: the file-mtime fallback is used only for ordering and never decides finality.
 """
 from __future__ import annotations
 
@@ -154,6 +164,7 @@ import io
 import os
 import sqlite3
 import stat
+import sys
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -168,6 +179,7 @@ from engine.v2.data import catalog as data_catalog
 from engine.v2.data import manifests, objects, price_history, reference_catalog
 from engine.v2.data import price_download_sources as sources
 from engine.v2.data.errors import DataError
+from engine.v2.data.errors import fail as data_fail
 from engine.v2.data.price_history_table import (
     PRICE_HISTORY_CONTRACT,
     PRICE_HISTORY_TABLE_NAME,
@@ -388,7 +400,33 @@ def _tier1_meta_bytes(entry) -> bytes:
     return json.dumps(entry.meta, sort_keys=True).encode("utf-8")
 
 
+#: The regular 16:00 ET close plus the 30-minute coverage buffer. Same rule as
+#: the refresh planner's coverage test (engine/data/pulls/price_refresh.py
+#: ``_regular_market_close`` + ``COVERAGE_CLOSE_BUFFER``), restated here rather
+#: than widening the legacy adapter's declared imports. No early-close rules:
+#: half days stay conservative. Comparing New York wall-clock times carries DST.
+_FINAL_CLOSE_WALL_TIME = pd.Timedelta(hours=16, minutes=30)
+
+
+def _last_final_bar_date(stamp: pd.Timestamp) -> str:
+    """Latest bar date (YYYY-MM-DD) whose session close is final at tz-aware ``stamp``."""
+    local = stamp.tz_convert("America/New_York").tz_localize(None)
+    day = local.normalize()
+    if local <= day + _FINAL_CLOSE_WALL_TIME:
+        day -= pd.Timedelta(days=1)
+    return day.strftime("%Y-%m-%d")
+
+
 def _parse_tier1(entry: dict) -> tuple[pd.DataFrame, bytes, str]:
+    """One Tier-1 body into the normalized frame, keeping only bars whose
+    session close was final at this retrieval's ``fetched_at`` (#1491; see the
+    module docstring). Finality is judged ONLY from the raw cache metadata's
+    own ``fetched_at``: the file-mtime fallback used for ordering in
+    :func:`_tier1_retrievals` never decides finality, so a missing, empty or
+    unreadable stamp refuses the retrieval as ``CONTRACT_MISMATCH`` (checked
+    after the body parse). The number omitted is stored in
+    ``entry["unfinal_bars"]``. The returned bytes and ``retrieved_at`` are the
+    raw body's and the stamp exactly as cached."""
     body = entry["entry"].body()
     meta_bytes = _tier1_meta_bytes(entry["entry"])
     # ``read_tier1_body`` now parses real close_raw/high_raw values (Close/
@@ -398,6 +436,20 @@ def _parse_tier1(entry: dict) -> tuple[pd.DataFrame, bytes, str]:
     frame = sources.read_tier1_body(body)
     frame = _stringify_dates(frame)
     retrieved_at = entry["fetched_at"]
+    meta_stamp = entry["entry"].meta.get("fetched_at")
+    try:
+        stamp = pd.Timestamp(meta_stamp) if isinstance(meta_stamp, str) else pd.NaT
+    except (ValueError, TypeError, OverflowError):
+        stamp = pd.NaT
+    if pd.isna(stamp):
+        raise data_fail("CONTRACT_MISMATCH",
+                        "Tier-1 retrieval has no readable fetched_at; "
+                        "bar finality cannot be established")
+    if stamp.tzinfo is None:
+        stamp = stamp.tz_localize("UTC")
+    final = frame["date"] <= _last_final_bar_date(stamp)
+    entry["unfinal_bars"] = int((~final).sum())
+    frame = frame[final]
     combined = body + b"\x00" + meta_bytes
     return frame, combined, retrieved_at
 
@@ -850,6 +902,14 @@ def _usable_tickers(required_tickers: frozenset[str], listed: list[str],
     return usable
 
 
+def _log_unfinal(tier1: dict) -> None:
+    """Aggregate stderr summary of Tier-1 bars omitted as unfinished sessions (#1491)."""
+    omitted = {t: sum(e.get("unfinal_bars", 0) for e in items) for t, items in tier1.items()}
+    if sum(omitted.values()):
+        print(f"[price-history] omitted {sum(omitted.values())} unfinished-session bars from "
+              f"Tier-1 retrievals of {sum(1 for n in omitted.values() if n)} tickers", file=sys.stderr)
+
+
 def _capture(conn: sqlite3.Connection, store: ArtifactStore, source_root: Path, *, scope: str,
             dry_run: bool, clock: Clock | None, required_tickers: Iterable[str],
             expected_snapshot_id: str | None = None) -> dict:
@@ -915,6 +975,7 @@ def _capture(conn: sqlite3.Connection, store: ArtifactStore, source_root: Path, 
                 disagreements[ticker] = _overlap_disagreement(px[ticker], tier1[ticker][-1])
             except Exception:  # noqa: BLE001 -- best-effort reporting only.
                 pass
+    _log_unfinal(tier1)
 
     report = _summarize(results, disagreements, dry_run=dry_run)
     if dry_run:
