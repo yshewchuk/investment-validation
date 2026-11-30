@@ -316,7 +316,7 @@ All must be done before the pinned commit, in this order:
 - [ ] **`windows` block** ([#3395](https://github.com/yshewchuk/investment-validation/issues/3395)). `spec.yaml` has none, so every stage refuses `windows_invalid`. The report requires exactly the registered periods (it does not check `data_start`). Registered: `data_start: "2023-01-01"`, `emit_from: "2023-07-01"`, `inner_end: "2025-01-01"`, `outer_year: 2025`, and `periods` (`name`, `start`, `end`) `2023H2` 2023-07-01 to 2024-01-01, `2024` to 2025-01-01, `2025` to 2026-01-01. **Supervisor decision:** the [widening design](../guides/experiment_widening_design.md) instead puts EXP-191's first PLANNED row on a widened spec (P4, v15). That also needs [#3326](https://github.com/yshewchuk/investment-validation/issues/3326) (report periods; its `Q_raw` fit-year question, which the widening design does not list as open) and [#3279](https://github.com/yshewchuk/investment-validation/issues/3279). This runbook's dates and month counts are for the registered periods.
 - [ ] **Smoke support** ([#3424](https://github.com/yshewchuk/investment-validation/issues/3424)): build it, or the user amends the design.
 - [ ] **Stage resume, `model_stage_partial`, T1** ([#3245](https://github.com/yshewchuk/investment-validation/issues/3245), needed before the full run): none is built.
-- [ ] **Memory:** the eleven-arm sweep is unmeasured against the 8 GB cap ([#3301](https://github.com/yshewchuk/investment-validation/issues/3301) G12).
+- [ ] **Memory:** each model's sweep of eleven width arms (ten widths and E) is unmeasured against the 8 GB cap ([#3301](https://github.com/yshewchuk/investment-validation/issues/3301) G12).
 - [ ] **F pins:** EXP-191 has no pin preflight ([#3285](https://github.com/yshewchuk/investment-validation/issues/3285)): a missing table can refuse mid-stage, after writes. Check that the pins list every quote and rate month that 2023-01 to 2025-12 entries and exits read.
 - [ ] **Q10 wording** in `spec.yaml` and the design ([#3177](https://github.com/yshewchuk/investment-validation/issues/3177), [#3399](https://github.com/yshewchuk/investment-validation/issues/3399)): both still say open; the user settled `Q_raw` last (2026-11-30, comment on #3177).
 - [ ] **Spec PR** with the above and `preregistered_at`; then the supervisor appends one PLANNED row with its hash. Check: `python3 -c "from experiments import size_mw_prereg as p; print(p.require_preregistration())"`.
@@ -344,7 +344,7 @@ Set `OUT`, `LOGS`, `EXPECTED`, `CFG`, `F_PINS`; run from the repository root:
 
 Then list the arms to run. Arms sharing a `model_id` run once: run only names that equal their `run_as` (an alias would recompute it).
 
-    python3 -c "import json,sys; print({a: v['run_as'] for a, v in json.load(open(sys.argv[1]))['arms'].items()})" "$OUT/receipts/population.json"
+    python3 -c "import sys; from experiments import size_pnl_receipts as r; print({a: v['run_as'] for a, v in r.load_receipt(sys.argv[1])['arms'].items()})" "$OUT/receipts/population.json"
 
 Run all inners, then all outers, M0 first, one stage at a time. Remove any alias from `ARMS`. The loop stops at the first nonzero exit; check M0's inner log and receipts while it runs.
 
