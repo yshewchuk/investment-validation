@@ -1,4 +1,5 @@
 """Complete immutable qualified SIZE panel; private installed-wrapper backend."""
+import contextlib
 import json
 from bisect import bisect_right
 from collections import Counter
@@ -252,17 +253,32 @@ def _market_x(inputs, ceiling, anchor_for, ticker):
     return {**iv, **own}, {"ivdyn": iv_block, "ownvol": own_block}
 
 
-def _rows(repository, source, price_snapshot, prepared):
+def _row_inputs(repository, source, price_snapshot, prepared):
     context, admitted, daily_records, price_records, roster, sessions = prepared
-    daily_anchors = sources.anchor_lookup(daily_records,
-        daily_contract=repository.table_contract(source, "daily_market"))
-    price_anchors = sources.anchor_lookup(price_records)
-    gspc_anchors = sources.anchor_lookup(price_records)  # regime dates only; survives ticker changes
     request = context["request"]
     population = load_population(repository, source, as_of_month=request["as_of_month"])
     moves = sources.signed_moves(repository, source, admitted, population)
     targets = context["target_events"]
     heat, season_receipt_id = _season_heat(repository, source, context, roster, sessions, targets)
+    ceiling = max(c["source_session_ceiling"] for t in targets for c in t["forecasts"])
+    regime = daily._read_regime_series(repository, price_snapshot, request["source_start"], ceiling,
+        request["limits"]["max_source_rows"], request["limits"]["max_object_bytes"])
+    spy = daily._spy_blocks(targets, regime)
+    gspc_versions = _versions(repository, price_snapshot, context, "^GSPC")
+    return {"daily_records": daily_records, "price_records": price_records, "moves": moves,
+        "history_context_id": admitted["context"]["context_id"],
+        "heat": heat, "season_receipt_id": season_receipt_id, "spy": spy, "gspc_versions": gspc_versions}
+
+
+def _row_builder(repository, source, price_snapshot, context, inputs):
+    daily_anchors = sources.anchor_lookup(inputs["daily_records"],
+        daily_contract=repository.table_contract(source, "daily_market"))
+    price_anchors = sources.anchor_lookup(inputs["price_records"])
+    gspc_anchors = sources.anchor_lookup(inputs["price_records"])  # regime dates only; survives ticker changes
+    request = context["request"]
+    moves, heat, spy = inputs["moves"], inputs["heat"], inputs["spy"]
+    gspc_versions, season_receipt_id = inputs["gspc_versions"], inputs["season_receipt_id"]
+    targets = context["target_events"]
     targets_by_id = {target["event_id"]: target for target in targets}
     cutoffs = {(target["event_id"], cutoff["horizon_sessions"]): cutoff
         for target in targets for cutoff in target["forecasts"]}
@@ -271,18 +287,12 @@ def _rows(repository, source, price_snapshot, prepared):
         selected_by_ticker.setdefault(target["ticker"], []).append(target)
     sequences = {sequence["ticker"]: sequence
         for sequence in context["confirmed_metadata"]["sequences"]}
-    ceiling = max(c["source_session_ceiling"] for t in targets for c in t["forecasts"])
-    regime = daily._read_regime_series(repository, price_snapshot, request["source_start"], ceiling,
-        request["limits"]["max_source_rows"], request["limits"]["max_object_bytes"])
-    spy = daily._spy_blocks(targets, regime)
-    gspc_versions = _versions(repository, price_snapshot, context, "^GSPC")
     versions = {}
     retained = set(context["quote_eligibility_plan"]["retained_event_ids"])
-    meter = Progress("qualified panel events", len(targets))
-    history_rows = iter(admitted["rows"])
-    current_ticker = None
-    nulls = _NullCounts()
-    for stored in history_rows:
+    current_ticker = sequence = runup = surface = dates = prices = market_inputs = None
+
+    def build(stored):
+        nonlocal current_ticker, sequence, runup, surface, dates, prices, market_inputs, versions
         key = stored["event_id"], stored["horizon_sessions"]
         target = targets_by_id[key[0]]
         cutoff = cutoffs[key]
@@ -293,7 +303,7 @@ def _rows(repository, source, price_snapshot, prepared):
             sequence, runup, surface, dates, prices = _ticker_inputs(repository, source, price_snapshot,
                 context, ticker, sequences, selected_by_ticker, request)
             price_dates = [row.date for row in prices]
-            inputs = (surface, dates, prices, price_dates)
+            market_inputs = (surface, dates, prices, price_dates)
             versions = _versions(repository, price_snapshot, context, ticker)
             current_ticker = ticker
         history = json.loads(stored["history_json"])
@@ -301,7 +311,7 @@ def _rows(repository, source, price_snapshot, prepared):
         prior = _prior_events(history, moves, stored)
         runvalues, rundates = runup[key]
         market = daily._daily(surface, dates, cutoff["source_session_ceiling"])
-        xm, xm_blocks = _market_x(inputs, cutoff["source_session_ceiling"], daily_anchors, ticker)
+        xm, xm_blocks = _market_x(market_inputs, cutoff["source_session_ceiling"], daily_anchors, ticker)
         implied, implied_lineage = sources.implied_history(sequence, target,
             cutoff["source_session_ceiling"], retained, surface, daily_anchors, request["history_start"])
         history_values = {name: stored[name] for name in HISTORY}
@@ -315,7 +325,7 @@ def _rows(repository, source, price_snapshot, prepared):
             "season_heat": {"receipt_id": season_receipt_id},
             **xm_blocks}
         row = {"schema_version": table.CONTRACT.contract_id, "event_id": key[0],
-            "context_id": context["context_id"], "history_context_id": admitted["context"]["context_id"],
+            "context_id": context["context_id"], "history_context_id": inputs["history_context_id"],
             "horizon_sessions": key[1], "event_date": target["event_date"],
             "cutoff_id": cutoff["cutoff_id"], "source_session_ceiling": cutoff["source_session_ceiling"],
             "lineage": canonical_json(blocks), "current_quote_status": market["quote_status"],
@@ -324,14 +334,31 @@ def _rows(repository, source, price_snapshot, prepared):
             "mean_prior_or_implied": implied,
             **_season_record(heat[key[0], cutoff["source_session_ceiling"]]),
             **hx, **xm}
-        nulls.add(row)
-        yield {**row, "row_id": content_hash(row)}
-        if key[1] == target["forecasts"][-1]["horizon_sessions"]:
-            meter.tick()
+        return {**row, "row_id": content_hash(row)}
+    return build
+
+
+def _serial_rows(repository, source, price_snapshot, context, inputs, history_rows):
+    yield from map(_row_builder(repository, source, price_snapshot, context, inputs), history_rows)
+
+
+def _rows(repository, source, price_snapshot, prepared, build_rows=None):
+    context, admitted = prepared[0], prepared[1]
+    inputs = _row_inputs(repository, source, price_snapshot, prepared)
+    meter = Progress("qualified panel events", len(context["target_events"]))
+    last = {t["event_id"]: t["forecasts"][-1]["horizon_sessions"] for t in context["target_events"]}
+    nulls = _NullCounts()
+    with contextlib.closing((build_rows or _serial_rows)(repository, source, price_snapshot, context,
+            inputs, iter(admitted["rows"]))) as rows:
+        for row in rows:
+            nulls.add(row)
+            yield row
+            if row["horizon_sessions"] == last[row["event_id"]]:
+                meter.tick()
     nulls.log()
 
 
-def _materialize(repository, source, **request):
+def _materialize(repository, source, *, build_rows=None, **request):
     from engine.v2.research import _magnitude_panel_store as store
 
     with stage("qualified panel admission", report_refusals=True):
@@ -346,8 +373,9 @@ def _materialize(repository, source, **request):
                 meter.tick()
         return {"context": prepared[0], "feature_snapshot": existing}
     with stage("qualified panel values", report_refusals=True):
-        rows = _rows(repository, source, request["price_history_snapshot"], prepared)
-        snapshot = store.publish(repository, source, prepared[0], rows)
+        with contextlib.closing(_rows(repository, source, request["price_history_snapshot"], prepared,
+                                      build_rows)) as rows:
+            snapshot = store.publish(repository, source, prepared[0], rows)
     return {"context": prepared[0], "feature_snapshot": snapshot}
 
 

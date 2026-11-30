@@ -679,7 +679,7 @@ CLI data-flow diagram: `guides/research_architecture_design_notes.md`.
 
 ### Qualified SIZE panel composition
 
-`experiments.size_panel` is the installed public boundary over internal composition/storage helpers. Its v3 dictionary binds eligible history without changing v1/v2 identities. Complete metadata, independent quote groups and daily/runup/^GSPC inputs preserve projection-independent source admission. Native clocks/outcome guards, exact versioned anchors and ticker/year/date fragment membership bind lineage; date-only quote windows do not attest computed-outcome capture. Native immutable catalog/Parquet storage enforces physical/expanded limits and exact bounded receipt/context replay. Fitting authority belongs to the execution/fold consumer. Quote eligibility records forecast clocks only for the horizon subset selected in the panel request.
+`experiments.size_panel` is the installed public boundary. Its v3 dictionary binds eligible history, keeping v1/v2 identities. `workers>1`: spawned `magnitude_panel_pool` builds rows; parent-only commit; equals `workers=1` (README). Complete metadata, independent quote groups and daily/runup/^GSPC inputs preserve projection-independent source admission. Native clocks/outcome guards, exact versioned anchors and ticker/year/date fragment membership bind lineage; date-only quote windows do not attest computed-outcome capture. Native immutable catalog/Parquet storage enforces physical/expanded limits and exact bounded receipt/context replay. Execution/fold consumers own fitting authority. Quote eligibility records forecast clocks only for requested horizons.
 
 | Qualified panel admission condition | Outcome before dependent reads |
 | --- | --- |
