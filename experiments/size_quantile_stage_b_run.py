@@ -6,7 +6,8 @@ exit on those inputs (no artifact); K4b decides P0 and TF_s on TWIN-P and publis
 stage_b_decisions.json; K5 exits the taken set and publishes stage_b_outcomes.json, then stage_b_report.json.
 After the argument and
 pre-registration checks and before Stage A I/O, require_f6_complete refuses stage_b_amendment_pending unless the spec's
-F6 amendment is complete and seals the A1b model A."""
+F6 amendment is complete and seals the A1b model A. One sealed-panel load (sealed_session) is shared by the quantile and
+fill stages; the fill stage keeps the plan to the walk-forward years."""
 import argparse
 import json
 import os
@@ -26,7 +27,7 @@ from experiments.size_quantile_stage_b_decide import decide_twin_p
 from experiments.size_quantile_stage_b_entry import enter_twin_p
 from experiments.size_quantile_stage_b_exit import exit_twin_p
 from experiments.size_quantile_stage_b_fills import open_fill_stage
-from experiments.size_quantile_stage_b_quantiles import rebuild_quantiles
+from experiments.size_quantile_stage_b_quantiles import rebuild_quantiles, sealed_session
 from experiments.size_quantile_stage_b_receipt import bind_pass_receipt
 from experiments.size_quantile_stage_b_report import REPORT_NAME, exit_scope, score_and_report
 
@@ -79,22 +80,24 @@ def run(sources_config, stage_a_dir, out_dir, tickers=None, *, f_pins=None, cap_
             except OSError:
                 raise fail("WORKSPACE_REFUSED", "run_inputs_publish_failed: publishing stage_b_run_inputs.json did not complete",
                            details={"reason": "run_inputs_publish_failed"}) from None
-            with stage("stage B quantiles"):
-                quantiles = rebuild_quantiles(sources_config, stage_a_dir, out, receipt["pins"], digest)
-            # K3a fill inputs; K3b TWIN-P entry; K4 decisions; K5 exits, outcomes, report; then the sources are closed
-            fill = open_fill_stage(spec, digest, record["content_hash"], sources_config, f_pins, out)
-            try:
-                enter_twin_p(fill)
-                decisions = decide_twin_p(fill, quantiles, spec, digest, record["content_hash"], out)["decisions"]
-                scope = exit_scope(fill.sources.plan, decisions, spec, tickers)
-                # R6: the taken set comes from the stored decisions, so no exit is read before they are written
-                exits = exit_twin_p(fill, scope["taken"])
-                report = score_and_report(scope, exits, decisions, receipt, tickers, out)
-            finally:
-                fill.close()
-            decision("stage B run", f"complete: tickers={tickers} "
-                     f"peak_rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}MiB")
-            return {"report": str(out / REPORT_NAME), "content_hash": report["content_hash"]}
+            with sealed_session(sources_config) as load:
+                with stage("stage B quantiles"):
+                    quantiles = rebuild_quantiles(load, stage_a_dir, out, receipt["pins"], digest)
+                # K3a fill inputs; K3b entry; K4 decisions; K5 exits, outcomes, report; then the sources are closed
+                fill = open_fill_stage(spec, digest, record["content_hash"], load, f_pins, out,
+                                       quantiles["document"]["inputs"]["fit_receipt_hashes"])
+                try:
+                    enter_twin_p(fill)
+                    decisions = decide_twin_p(fill, quantiles, spec, digest, record["content_hash"], out)["decisions"]
+                    scope = exit_scope(fill.sources.plan, decisions, spec, tickers)
+                    # R6: the taken set comes from the stored decisions, so no exit is read before they are written
+                    exits = exit_twin_p(fill, scope["taken"])
+                    report = score_and_report(scope, exits, decisions, receipt, tickers, out)
+                finally:
+                    fill.close()
+                decision("stage B run", f"complete: tickers={tickers} "
+                         f"peak_rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}MiB")
+                return {"report": str(out / REPORT_NAME), "content_hash": report["content_hash"]}
     except MemoryError:
         raise fail("RESOURCE_LIMIT_EXCEEDED", "stage B ran out of memory") from None
 

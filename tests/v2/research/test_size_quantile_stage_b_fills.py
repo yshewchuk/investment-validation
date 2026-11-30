@@ -32,7 +32,9 @@ from experiments import (
 )
 from experiments import size_quantile_prereg as prereg
 from experiments import size_quantile_stage_b_fills as fills
+from experiments import size_quantile_stage_b_quantiles as quantiles_module
 from experiments import size_quantile_stage_b_run as run_module
+from experiments.size_quantile_stage_b_quantiles import sealed_session
 from tests.v2.research import test_size_quantile_stage_b_run as k1
 from tests.v2.research import test_size_width_a_run as aa
 from tests.v2.research import test_size_width_f_chains as fch
@@ -47,6 +49,14 @@ BINDINGS = ["fill_model_id", "fvf_id", "reingest_manifest_sha256", "every_table_
 RECEIPT_KEYS = {*BINDINGS, "constants_id", "variant", "model_a_source_sha256"}
 PLAN_ROWS = [["E1", "AAA", "2024-02-05", "2024-02-08"], ["E2", "BBB", "2024-02-05", "2024-02-08"],
              ["E3", "AAA", "2025-02-05", "2025-02-08"], ["E4", "BBB", "2025-02-05", "2025-02-08"]]
+# The four PLAN_ROWS plus E5 (entered 2023-12-31, dated 2024-01-01: kept) and X2023 (dated 2023-12-31: excluded).
+# X2010, X2019, X2022 and X2026 are dated outside the years.
+WINDOW_PLAN = qt._plan(
+    ("E1", "AAA", "2024-02-05", "2024-02-08"), ("E2", "BBB", "2024-02-05", "2024-02-08"),
+    ("E3", "AAA", "2025-02-05", "2025-02-08"), ("E4", "BBB", "2025-02-05", "2025-02-08"),
+    ("X2010", "AAA", "2010-02-05", "2010-02-08"), ("X2019", "BBB", "2019-02-05", "2019-02-08"),
+    ("X2022", "AAA", "2022-02-05", "2022-02-08"), ("E5", "CCC", "2023-12-31", "2024-01-03"),
+    ("X2023", "BBB", "2023-12-30", "2023-12-31"), ("X2026", "CCC", "2026-02-05", "2026-02-08"))
 
 
 def _sha(path):
@@ -89,7 +99,8 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", real_gate=F
     calls = []
     reader = qt._reader(qt._base(frames), calls)
     w = types.SimpleNamespace(fx=fx, root=root, pins=pins, f_pins=f_pins, constants=constants, calls=calls, closed=[],
-                              opened=[], plan=tfr.PLAN, reader=reader, sealed="sealed-1", order=[], entered=[])
+                              opened=[], plan=tfr.PLAN, reader=reader, sealed="sealed-1", order=[], entered=[],
+                              years={"2023": "a" * 64, "2024": "b" * 64, "2025": "c" * 64}, loads=[])
 
     def load_sources(config):
         w.opened.append(config)
@@ -100,7 +111,12 @@ def _world(tmp_path, monkeypatch, frames=None, *, expected="snap-1", real_gate=F
     monkeypatch.setattr(fills, "load_sources", load_sources)
     if not real_gate:
         monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
-    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *a, **k: w.order.append("rebuild_quantiles"))
+    def rebuild(*a, **k):
+        w.loads.append(a[0])
+        w.order.append("rebuild_quantiles")
+        return {"document": {"inputs": {"fit_receipt_hashes": w.years}}}
+
+    monkeypatch.setattr(run_module, "rebuild_quantiles", rebuild)
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: w.entered.append(fill))  # K3b has its own tests
     monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
@@ -125,16 +141,19 @@ def test_the_driver_fill_stage_publishes_the_model_a_receipt_and_reads_no_quote(
     out = tmp_path / "out"
     _drive(w, out, w.f_pins)
     assert w.order == ["rebuild_quantiles", "open_fill_stage"]
+    assert len(w.loads) == 1 and w.opened == w.loads and w.opened[0] is w.loads[0] and callable(w.loads[0])
     assert sorted(p.name for p in out.iterdir()) == [NAME, "stage_b_run_inputs.json"]
     run_doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
     doc = json.loads((out / NAME).read_text(encoding="utf-8"))
     body = {k: v for k, v in doc.items() if k != "content_hash"}
     assert doc["content_hash"] == content_hash(body)
-    assert body["schema_version"] == "stage_b_fill_inputs.v1" and body["spec_hash"] == w.fx["digest"]
+    assert body["schema_version"] == "stage_b_fill_inputs.v2" and body["spec_hash"] == w.fx["digest"]
     assert body["run_inputs_hash"] == run_doc["content_hash"]
     assert body["plan_hash"] == content_hash(PLAN_ROWS) and body["plan_events"] == 4
+    assert body["plan_window"] == {"first_year": 2023, "last_year": 2025, "excluded_reason": "outside_walk_forward_years",
+                                   "excluded_events": 0, "excluded_by_year": {}}
     assert body["sealed_binding"] == "sealed-1"
-    assert set(body) == {"schema_version", "spec_hash", "run_inputs_hash", "plan_hash", "plan_events",
+    assert set(body) == {"schema_version", "spec_hash", "run_inputs_hash", "plan_hash", "plan_events", "plan_window",
                          "sealed_binding", "fill_model", "constants_file_sha256"}
     assert body["constants_file_sha256"] == _sha(w.constants)
     fill = body["fill_model"]
@@ -146,6 +165,51 @@ def test_the_driver_fill_stage_publishes_the_model_a_receipt_and_reads_no_quote(
     assert fill["every_table_file_sha256"] == {rel: _sha(w.root / rel) for rel in w.pins["files"]}
     assert fill["model_a_source_sha256"] == {n: _sha(aa.EXPERIMENTS / n) for n in aa.A_SOURCES}
     assert w.calls == [] and w.closed == [True]
+
+
+def test_the_plan_is_kept_to_the_walk_forward_years_by_event_date_before_any_quote_read(tmp_path, monkeypatch, capsys):
+    w = _world(tmp_path, monkeypatch)
+    w.plan, w.years = WINDOW_PLAN, {"2024": "a" * 64, "2025": "b" * 64}
+    out = tmp_path / "out"
+    _drive(w, out, w.f_pins)
+    body = json.loads((out / NAME).read_text(encoding="utf-8"))
+    assert body["plan_events"] == 5
+    assert body["plan_hash"] == content_hash(PLAN_ROWS + [["E5", "CCC", "2023-12-31", "2024-01-03"]])
+    assert body["plan_window"] == {"first_year": 2024, "last_year": 2025,
+                                   "excluded_reason": "outside_walk_forward_years", "excluded_events": 5,
+                                   "excluded_by_year": {"2010": 1, "2019": 1, "2022": 1, "2023": 1, "2026": 1}}
+    lines = [line for line in capsys.readouterr().err.splitlines() if "stage B window" in line]
+    assert lines == ["  [stage B window] years=2024..2025 kept=5 excluded=5 reason=outside_walk_forward_years "
+                     "by_year={'2010': 1, '2019': 1, '2022': 1, '2023': 1, '2026': 1}"]
+    assert [list(fill.sources.plan["event_id"]) for fill in w.entered] == [["E1", "E2", "E3", "E4", "E5"]]
+    assert w.calls == []
+
+
+def test_no_plan_event_dated_in_the_years_refuses_empty_population_and_reads_nothing(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch)
+    w.plan = qt._plan(("X2010", "AAA", "2010-02-05", "2010-02-08"), ("X2019", "BBB", "2019-02-05", "2019-02-08"))
+    w.years = {"2024": "a" * 64, "2025": "b" * 64}
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(w, out, w.f_pins))
+    assert err.code == "EXPERIMENT_IDENTITY_CONFLICT" and _reason(err) == "empty_population"
+    assert (out / "stage_b_run_inputs.json").is_file() and not (out / NAME).exists()
+    assert w.calls == [] and w.entered == [] and w.closed == [True]
+
+
+def test_the_first_year_follows_the_years_given(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch)
+    w.plan, w.years = WINDOW_PLAN, {"2025": "c" * 64}
+    out = tmp_path / "out"
+    _drive(w, out, w.f_pins)
+    body = json.loads((out / NAME).read_text(encoding="utf-8"))
+    assert body["plan_events"] == 2
+    assert body["plan_hash"] == content_hash([["E3", "AAA", "2025-02-05", "2025-02-08"],
+                                              ["E4", "BBB", "2025-02-05", "2025-02-08"]])
+    assert body["plan_window"] == {"first_year": 2025, "last_year": 2025,
+                                   "excluded_reason": "outside_walk_forward_years", "excluded_events": 8,
+                                   "excluded_by_year": {"2010": 1, "2019": 1, "2022": 1, "2023": 1, "2024": 3,
+                                                        "2026": 1}}
+    assert [list(fill.sources.plan["event_id"]) for fill in w.entered] == [["E3", "E4"]]
 
 
 def test_a_replay_keeps_the_bytes_and_a_changed_plan_or_pinned_table_refuses(tmp_path, monkeypatch):
@@ -352,7 +416,7 @@ def test_main_returns_1_and_names_a_data_error_code_on_stderr_with_empty_stdout(
 def test_a_refused_source_document_is_an_invalid_spec_and_opens_no_catalog(monkeypatch):
     monkeypatch.setattr(size_pnl_sources, "_config", lambda path: {"spec": "s", "plan_ref": "r"})
     monkeypatch.setattr(size_pnl_sources, "_read_json", lambda path, reason: {})
-    monkeypatch.setattr(fills, "experiment_spec_from_document", lambda doc: "SPEC")
+    monkeypatch.setattr(quantiles_module, "experiment_spec_from_document", lambda doc: "SPEC")
 
     def refuse_document(cls, doc):
         raise DocumentError("BAD_TYPE", "$", "not a plan reference")
@@ -360,9 +424,14 @@ def test_a_refused_source_document_is_an_invalid_spec_and_opens_no_catalog(monke
     def must_not_open(cfg):
         raise AssertionError("sources._open must not run after a refused source document")
 
-    monkeypatch.setattr(fills, "from_document", refuse_document)
+    monkeypatch.setattr(quantiles_module, "from_document", refuse_document)
     monkeypatch.setattr(size_pnl_sources, "_open", must_not_open)
-    err = _refusal(lambda: fills.load_sources("cfg"))
+
+    def load_it():
+        with sealed_session("cfg") as load:
+            fills.load_sources(load)
+
+    err = _refusal(load_it)
     assert err.code == "INVALID_EXPERIMENT_SPEC" and err.problem.details["reason"] == "input_unreadable"
 
 
@@ -412,17 +481,18 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     conn = types.SimpleNamespace(close=lambda: closed.append("conn"))
     cfg = {"spec": "s", "plan_ref": "r", "snapshot_id": "snap-cfg", "crush_snapshot_id": "crush",
            "production_hash": "h"}
-    sealed_snap = types.SimpleNamespace(snapshot_id="snap-sealed")
+    # The session checks the panel's snapshot against cfg["snapshot_id"], so the sealed snapshot is the same id here.
+    sealed_snap = types.SimpleNamespace(snapshot_id="snap-cfg")
     monkeypatch.setattr(size_pnl_sources, "_config", lambda path: cfg)
     monkeypatch.setattr(size_pnl_sources, "_read_json", lambda path, reason: {})
-    monkeypatch.setattr(fills, "experiment_spec_from_document", lambda doc: "SPEC")
-    monkeypatch.setattr(fills, "from_document", lambda cls, doc: "REF")
+    monkeypatch.setattr(quantiles_module, "experiment_spec_from_document", lambda doc: "SPEC")
+    monkeypatch.setattr(quantiles_module, "from_document", lambda cls, doc: "REF")
     monkeypatch.setattr(size_pnl_sources, "_open", lambda c: (conn, "STORE"))
     monkeypatch.setattr(size_pnl_sources, "_bound_snapshot", lambda c, sid: None)
     monkeypatch.setattr(size_pnl_sources, "_snapshot", lambda repo, sid: "CRUSH")
     targets = [{"event_id": "E1", "event_date": "2024-02-06", "forecasts": []}]
-    monkeypatch.setattr(fills.size_quantile_sources, "load_sealed_panel",
-                        lambda c, store, spec, ref: {"repository": "REPO", "snapshot": sealed_snap,
+    monkeypatch.setattr(quantiles_module, "load_sealed_panel",
+                        lambda c, store, spec, ref: {"repository": "REPO", "snapshot": sealed_snap, "rows": ["R"],
                                                      "as_of_month": "2025-01", "binding": "sealed-hash",
                                                      "context": {"target_events": targets}})
     monkeypatch.setattr(size_pnl_readers, "admit_events", lambda repo, snap, month, **kw: "ADMITTED")
@@ -444,20 +514,22 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
         return "READ"
 
     monkeypatch.setattr(size_width_f_chains, "option_chain_reader", chain_reader)
-    out = fills.load_sources("cfg")
-    assert chain_reads["max_object_bytes"] == 805306368
-    assert list(out.plan["event_id"]) == ["E1"] and out.read_quotes == "READ"
-    assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-sealed"
-    assert out.crush_snapshot_id == "crush"
-    assert out.sealed_binding == "sealed-hash"
-    assert out.admitted == "ADMITTED" and out.fetch is fetch
-    assert out.facts is facts and out.target_events is targets
-    assert out.production_hash == "h" and out.production_table_hash == "m0-table"
-    assert out.load_index(set()) == ("INDEX", set())
-    assert len(index_calls) == 1 and index_calls[0][1] is sealed_snap
-    assert isinstance(index_calls[0][0], fills._CappedScans) and index_calls[0][0]._repository == "REPO"
-    out.close()
-    assert closed == ["conn"]
+    with sealed_session("cfg") as load:
+        out = fills.load_sources(load)
+        assert chain_reads["max_object_bytes"] == 805306368
+        assert list(out.plan["event_id"]) == ["E1"] and out.read_quotes == "READ"
+        assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-cfg"
+        assert out.crush_snapshot_id == "crush"
+        assert out.sealed_binding == "sealed-hash"
+        assert out.admitted == "ADMITTED" and out.fetch is fetch
+        assert out.facts is facts and out.target_events is targets
+        assert out.production_hash == "h" and out.production_table_hash == "m0-table"
+        assert out.load_index(set()) == ("INDEX", set())
+        assert len(index_calls) == 1 and index_calls[0][1] is sealed_snap
+        assert isinstance(index_calls[0][0], fills._CappedScans) and index_calls[0][0]._repository == "REPO"
+        assert "rows" not in load().sealed
+        out.close()
+        assert closed == ["conn"]
 
     def boom(*a, **k):
         raise RuntimeError("boom")
@@ -465,8 +537,9 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     monkeypatch.setattr(size_pnl_tables, "tables", boom)
     closed.clear()
     with pytest.raises(RuntimeError):
-        fills.load_sources("cfg")
-    assert closed == ["conn"]
+        with sealed_session("cfg") as load:
+            fills.load_sources(load)
+    assert set(closed) == {"conn"}  # the failure closes it, and the session closes it again: harmless
 
 
 def _wire_plan(monkeypatch, plan, targets):
@@ -478,13 +551,13 @@ def _wire_plan(monkeypatch, plan, targets):
            "production_hash": "h"}
     monkeypatch.setattr(size_pnl_sources, "_config", lambda path: cfg)
     monkeypatch.setattr(size_pnl_sources, "_read_json", lambda path, reason: {})
-    monkeypatch.setattr(fills, "experiment_spec_from_document", lambda doc: "SPEC")
-    monkeypatch.setattr(fills, "from_document", lambda cls, doc: "REF")
+    monkeypatch.setattr(quantiles_module, "experiment_spec_from_document", lambda doc: "SPEC")
+    monkeypatch.setattr(quantiles_module, "from_document", lambda cls, doc: "REF")
     monkeypatch.setattr(size_pnl_sources, "_open", lambda c: (conn, "STORE"))
     monkeypatch.setattr(size_pnl_sources, "_bound_snapshot", lambda c, sid: None)
     monkeypatch.setattr(size_pnl_sources, "_snapshot", lambda repo, sid: "CRUSH")
-    snap = types.SimpleNamespace(snapshot_id="snap-sealed")
-    monkeypatch.setattr(fills.size_quantile_sources, "load_sealed_panel",
+    snap = types.SimpleNamespace(snapshot_id="snap-cfg")
+    monkeypatch.setattr(quantiles_module, "load_sealed_panel",
                         lambda c, store, spec, ref: {"repository": "REPO", "snapshot": snap, "as_of_month": "2025-01",
                                                      "binding": "sealed-hash", "context": {"target_events": targets}})
     monkeypatch.setattr(size_pnl_readers, "admit_events", lambda repo, snap, month, **kw: "ADMITTED")
@@ -505,24 +578,30 @@ PANEL_TARGETS = [{"event_id": e, "event_date": "2000-01-01", "forecasts": []} fo
 
 def test_load_sources_keeps_only_the_plan_rows_that_are_sealed_panel_targets_and_logs_the_counts(monkeypatch, capsys):
     _wire_plan(monkeypatch, PANEL_PLAN, PANEL_TARGETS)
-    out = fills.load_sources("cfg")
-    assert list(out.plan.columns) == ["event_id", "ticker", "event_date", "session", "entry_date", "exit_date"]
-    assert list(out.plan.index) == [0, 1]
-    assert list(out.plan["event_id"]) == ["P2", "P4"] and list(out.plan["ticker"]) == ["BBB", "DDD"]
-    assert list(out.plan["event_date"]) == [pd.Timestamp("2024-02-06"), pd.Timestamp("2025-02-06")]
-    assert list(out.plan["entry_date"]) == [pd.Timestamp("2024-02-05"), pd.Timestamp("2025-02-05")]
-    assert list(out.plan["exit_date"]) == [pd.Timestamp("2024-02-08"), pd.Timestamp("2025-02-08")]
-    assert out.target_events is PANEL_TARGETS
-    out.close()
+    with sealed_session("cfg") as load:
+        out = fills.load_sources(load)
+        assert list(out.plan.columns) == ["event_id", "ticker", "event_date", "session", "entry_date", "exit_date"]
+        assert list(out.plan.index) == [0, 1]
+        assert list(out.plan["event_id"]) == ["P2", "P4"] and list(out.plan["ticker"]) == ["BBB", "DDD"]
+        assert list(out.plan["event_date"]) == [pd.Timestamp("2024-02-06"), pd.Timestamp("2025-02-06")]
+        assert list(out.plan["entry_date"]) == [pd.Timestamp("2024-02-05"), pd.Timestamp("2025-02-05")]
+        assert list(out.plan["exit_date"]) == [pd.Timestamp("2024-02-08"), pd.Timestamp("2025-02-08")]
+        assert out.target_events is PANEL_TARGETS
+        out.close()
     err = capsys.readouterr().err.splitlines()
     assert "  [stage B plan] plan=5 kept=2 excluded=3 by_year={2023: 1, 2024: 2}" in err
 
 
 def test_load_sources_refuses_an_empty_panel_intersection_and_closes_the_catalog(monkeypatch):
     closed = _wire_plan(monkeypatch, PANEL_PLAN, [{"event_id": "ZZ", "event_date": "2000-01-01", "forecasts": []}])
-    err = _refusal(lambda: fills.load_sources("cfg"))
+
+    def load_it():
+        with sealed_session("cfg") as load:
+            fills.load_sources(load)
+
+    err = _refusal(load_it)
     assert err.code == "EXPERIMENT_IDENTITY_CONFLICT" and err.problem.details["reason"] == "empty_population"
-    assert closed == ["conn"]
+    assert set(closed) == {"conn"}  # the refusal and the session's close both name the one connection
 
 
 def test_the_ladder_chain_loader_bounds_every_option_chains_scan_on_a_real_repository(tmp_path, monkeypatch):
