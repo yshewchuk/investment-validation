@@ -38,6 +38,8 @@ def main(argv=None) -> int:
     try:
         with contextlib.redirect_stdout(sys.stderr):  # library prints go to stderr; stdout is one JSON document
             receipt = size_mw_prereg.require_preregistration()  # refuses first, with or without --no-ledger
+            from experiments import size_mw_arms  # the spec's windows refuse before the bounded check
+            size_mw_arms.windows_of(receipt)
             print(json.dumps(receipt), file=sys.stderr)
             if args.stage != "report" and os.environ.get("BOUNDED_RUN_NESTED") != "1":  # report reads only bound receipts and files
                 raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})

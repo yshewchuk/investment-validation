@@ -17,13 +17,13 @@ def new_sweep(pricing):
     return sweep_mod.Sweep(pricing=pricing, ladder=True, choices=True)
 
 
-def account_tables(sweep, by, windows):
-    """(results, stats): {label: {window: evaluate}} and {label: {window: _stats}} for each label of ``by`` (label -> structure -> k or E) over ``windows``."""
-    t0, results, stats = time.monotonic(), {}, {}
-    print(f"[size_mw] account tables start labels={','.join(by)} windows={','.join(windows)}", file=sys.stderr)
+def account_tables(sweep, by, names, windows):
+    """(results, stats): {label: {window: evaluate}} and {label: {window: _stats}} for each label of ``by`` (label -> structure -> k or E) over the period names ``names`` of the spec's ``windows``."""
+    t0, results, stats, spans = time.monotonic(), {}, {}, sweep_mod.period_spans(windows)
+    print(f"[size_mw] account tables start labels={','.join(by)} windows={','.join(names)}", file=sys.stderr)
     for i, label in enumerate(by, 1):
-        results[label] = {w: tuning.evaluate(sweep, by[label], sweep_mod.WINDOWS[w]) for w in windows}
-        stats[label] = {w: driver._stats(sweep, by[label], sweep_mod.WINDOWS[w]) for w in windows}
+        results[label] = {w: tuning.evaluate(sweep, by[label], spans[w]) for w in names}
+        stats[label] = {w: driver._stats(sweep, by[label], spans[w]) for w in names}
         el = time.monotonic() - t0
         print(f"[size_mw] account tables {i}/{len(by)} labels elapsed={el:.1f}s eta={el / i * (len(by) - i):.1f}s", file=sys.stderr)
     print(f"[size_mw] account tables end elapsed={time.monotonic() - t0:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
@@ -40,16 +40,16 @@ def _decisions(body):
     return " ".join(f"{u}=k{t['k']:g}/{','.join(t['flags']) or '-'}" for u, t in body.items())
 
 
-def tune_inner(sweep, mdir, model, inputs_hash):
-    """Tunes A, B, D and summarises E on 2023-24, writes one tuning receipt per WIDTH_ARMS arm under ``mdir/receipts`` (only after every body and table is computed), logs the decisions.
+def tune_inner(sweep, mdir, model, inputs_hash, windows):
+    """Tunes A, B, D and summarises E on the inner window (the spec's inner_span), writes one tuning receipt per WIDTH_ARMS arm under ``mdir/receipts`` (only after every body and table is computed), logs the decisions.
     Returns {"tunings": {arm: content_hash}, "results", "stats"}."""
     print(f"[size_mw] tuning start model={model} rss={base._rss_mb():.0f}MB", file=sys.stderr)
-    t0 = time.monotonic()
-    tuned = {a: tuning.tune(sweep, a) for a in ("A", "B", "D")}
-    tuned["E"] = tuning.e_summary(sweep)
+    t0, span = time.monotonic(), sweep_mod.inner_span(windows)
+    tuned = {a: tuning.tune(sweep, a, span) for a in ("A", "B", "D")}
+    tuned["E"] = tuning.e_summary(sweep, span)
     factors = {a: tuning.factors(a, tuned[a]) for a in WIDTH_ARMS}
-    results, stats = account_tables(sweep, with_p(factors), ("2023H2", "2024"))  # P, A, B, D, E: with_p adds P
-    tunings = {a: receipts.write_receipt(mdir / "receipts" / f"tuning_{a}.json", {"experiment": "EXP-191", "model": model, "arm": a, "inputs_hash": inputs_hash, "window": "2023H2-2024", "body": tuned[a]})["content_hash"] for a in WIDTH_ARMS}
+    results, stats = account_tables(sweep, with_p(factors), sweep_mod.inner_names(windows), windows)  # P, A, B, D, E: with_p adds P
+    tunings = {a: receipts.write_receipt(mdir / "receipts" / f"tuning_{a}.json", {"experiment": "EXP-191", "model": model, "arm": a, "inputs_hash": inputs_hash, "window": sweep_mod.tuning_label(windows), "body": tuned[a]})["content_hash"] for a in WIDTH_ARMS}
     same = [n for n, s in tuned["E"].items() if s["same_k"]]
     print(f"[size_mw] tuning model={model} A={_decisions(tuned['A'])} B={_decisions(tuned['B'])} D={_decisions(tuned['D'])} E same_k={','.join(same) or '-'} elapsed={time.monotonic() - t0:.1f}s rss={base._rss_mb():.0f}MB", file=sys.stderr)
     return {"tunings": tunings, "results": results, "stats": stats}

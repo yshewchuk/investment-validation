@@ -50,4 +50,4 @@ def require_preregistration(spec_path=SPEC_PATH, ledger_path=None, run_log_path=
     if planned[-1] != digest: raise _refuse("spec_hash_mismatch", "spec differs from its PLANNED row")
     prereg, first_ts = _chronology(spec, spec_path, spec_path.parent / "results" / "run_log.jsonl" if run_log_path is None else Path(run_log_path))
     return {"spec_hash": digest, "spec_hash_checked": True, "preregistered_at": str(prereg),
-            "first_run_ts": None if first_ts is None else str(first_ts), "fill_model": fill, "periods": spec.get("periods"), "q_raw": spec.get("exp190_q_raw")}
+            "first_run_ts": None if first_ts is None else str(first_ts), "fill_model": fill, "periods": spec.get("periods"), "q_raw": spec.get("exp190_q_raw"), "windows": spec.get("windows")}
