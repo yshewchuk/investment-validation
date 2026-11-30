@@ -4,6 +4,7 @@ import contextlib
 import io
 import json
 import math
+import shutil
 import statistics
 from datetime import date, timedelta
 
@@ -528,13 +529,26 @@ def test_an_invalid_lead1_decision_date_refuses_before_any_fit_or_label_read(mon
     assert not out.exists()  # no report, no *.tmp, no fit receipt
 
 
-def test_replay_is_identical_and_a_changed_binding_refuses_without_touching_the_report(monkeypatch, tmp_path):
-    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
+def _seeded_replay(monkeypatch, tmp_path, full_run):
+    # The first run is the module's full_run (setup phase); each check is its own test so each call phase holds one run (#3281).
+    world, guard = full_run["world"], full_run["guard"]
+    out = tmp_path / "out"
+    shutil.copytree(full_run["out"], out)
     _install(monkeypatch, world)
-    first = _run(world, out, guard)
+    return world, guard, out
+
+
+def test_replay_is_identical_and_leaves_the_report_unchanged(monkeypatch, tmp_path, full_run):
+    world, guard, out = _seeded_replay(monkeypatch, tmp_path, full_run)
     before = (out / REPORT).read_bytes()
-    assert _run(world, out, guard) == first
+    assert _run(world, out, guard) == full_run["doc"]
     assert (out / REPORT).read_bytes() == before
+    assert not list(out.glob("*.tmp"))
+
+
+def test_a_changed_binding_refuses_without_touching_the_report(monkeypatch, tmp_path, full_run):
+    world, guard, out = _seeded_replay(monkeypatch, tmp_path, full_run)
+    before = (out / REPORT).read_bytes()
     with pytest.raises(OpsError) as exc:
         _run(world, out, guard, production_hash=ALT_TABLE, table_hash=ALT_TABLE)
     assert _refusal(exc) == ("EXPERIMENT_IDENTITY_CONFLICT", "stage_a_report_changed")
