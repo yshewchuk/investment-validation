@@ -66,7 +66,9 @@ def _rows(events, over):
 
 def _quant_doc(events, over, sealed):
     """A hand-built stage_b_quantiles document, bound to ``sealed``, with its content hash."""
-    body = {"schema_version": "stage_b_quantiles.v1", "inputs": {"sealed_binding": sealed}, "rows": _rows(events, over)}
+    fits = {"2023": "a" * 64, "2024": "b" * 64, "2025": "c" * 64}  # the walk-forward years the driver windows the plan to
+    body = {"schema_version": "stage_b_quantiles.v1", "rows": _rows(events, over),
+            "inputs": {"sealed_binding": sealed, "fit_receipt_hashes": fits}}
     return {**body, "content_hash": content_hash(body)}
 
 
