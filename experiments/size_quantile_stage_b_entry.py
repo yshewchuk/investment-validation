@@ -1,12 +1,14 @@
 """EXP-190 Stage B slice K3b (entry half): TWIN-P model A entry, guard and entry coverage, through the
 driver's fill stage.
 
-Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Stores no artifact: K4 stores
+Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Stores no artifact: K4b stores
 decisions with the debit and must bind the M0 table hash. After the coverage print it keeps ``fill.entry_state`` =
-(rows, events) for the exit half (size_quantile_stage_b_exit); the attribute is None until then. No exit field of the ladder chunk is used and no
+(rows, events) for the exit half (size_quantile_stage_b_exit); the attribute is None until then. No exit price of the ladder chunk is used and no
 exit-side F table is built. The ladder loader (EXP-188's, unchanged) loads both the entry-date and exit-date chains
-into the chunk; entry reads no exit field of it. Row statuses: entered; non_trade (width_declined, ladder_too_coarse, or a fill skip
+into the chunk; entry statuses and debit read no exit field of it. Row statuses: entered; non_trade (width_declined, ladder_too_coarse, or a fill skip
 reason); undetermined (event_not_in_ladder, forecast_missing, structure_unresolved, entry_quote_unusable).
+fill.entry_sim keeps, per entered event, the legs, spot, expiry and dte_exit (a day count, no exit price)
+for size_quantile_stage_b_decide.
 """
 import math
 import sys
@@ -39,7 +41,7 @@ def _finite(value):
         return False
 
 
-def _outcome(run, chunk, pos, eid, pred):
+def _outcome(run, chunk, pos, eid, pred, sims):
     """(status, reason, debit, rel_spread) of one event; the checks run in the order of the design."""
     if eid not in pos:
         return "undetermined", "event_not_in_ladder", _NAN, _NAN
@@ -56,17 +58,18 @@ def _outcome(run, chunk, pos, eid, pred):
     # f_rate_unknown, f_no_fair_value) or a guard failure is a counted non-trade, never "undetermined".
     if isinstance(got, size_width_fills.Skip):
         return "non_trade", got.reason, _NAN, _NAN
+    sims[eid] = (legs, float(chunk["spot_entry"][i]), pd.Timestamp(chunk["expiry"][i]), int(chunk["dte_exit"][i]))
     return "entered", None, got[0], got[1]
 
 
-def enter_chunk(run, chunk, events):
+def enter_chunk(run, chunk, events, sims):
     """One ENTRY_COLS row per row of ``events`` (event_id, event_date, pred_move), in the same order."""
     pos = {str(e): i for i, e in enumerate(chunk["event_id"])}
     rows = []
     tick = Progress("stage B TWIN-P entry events", len(events))
     for ev in events.to_dict("records"):
         eid = str(ev["event_id"])
-        status, reason, debit, rel = _outcome(run, chunk, pos, eid, ev["pred_move"])
+        status, reason, debit, rel = _outcome(run, chunk, pos, eid, ev["pred_move"], sims)
         rows.append([eid, ev["event_date"], STRUCTURE, status, reason, debit, rel])
         tick.tick()
     return pd.DataFrame(rows, columns=ENTRY_COLS)
@@ -75,12 +78,13 @@ def enter_chunk(run, chunk, events):
 def enter_twin_p(fill):
     """TWIN-P entry for every plan event of ``fill`` (open_fill_stage's namespace); returns the ENTRY_COLS frame."""
     with _typed(), stage("stage B TWIN-P entry"):
-        fill.entry_state = None
+        fill.entry_state, fill.entry_sim = None, {}
         src, plan = fill.sources, fill.sources.plan
         ids = [str(e) for e in plan["event_id"]]
         m0 = src.fetch(size_pnl_readers.PRODUCTION_COLUMNS, ids).assign(event_id=lambda f: f["event_id"].astype(str))
         events = plan[["event_id", "event_date"]].assign(event_id=ids).merge(
-            m0[["event_id", "pred_abs_move"]].rename(columns={"pred_abs_move": "pred_move"}), on="event_id", how="left")
+            m0[["event_id", "pred_abs_move", "pred_iv_crush_30"]].rename(
+                columns={"pred_abs_move": "pred_move", "pred_iv_crush_30": "pred_crush"}), on="event_id", how="left")
         quarters = pd.to_datetime(events["event_date"]).dt.to_period("Q").astype(str)
         total = quarters.nunique()
         tick = Progress("stage B TWIN-P entry quarters", total)
@@ -88,7 +92,7 @@ def enter_twin_p(fill):
         for number, (label, chunk) in enumerate(size_pnl_ladder.ladder_chunks(src.admitted, plan, src.load_index), 1):
             part = events[quarters == label].sort_values("event_id", kind="mergesort")
             with stage(f"stage B TWIN-P entry quarter {label} {number}/{total} events={len(part)}"):
-                parts.append(enter_chunk(fill.run, chunk, part))
+                parts.append(enter_chunk(fill.run, chunk, part, fill.entry_sim))
             tick.tick()
         rows = pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=ENTRY_COLS)
         coverage = fill.run.pricing.fills.quotes.coverage
