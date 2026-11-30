@@ -86,6 +86,21 @@ def test_the_window_includes_s_minus_twelve_months_and_excludes_the_day_before_a
     assert entry["n"] == 2 and entry["sum_y"] == 50.0 and entry["sum_f"] == 5.0 and entry["r"] == pytest.approx(10.0)
 
 
+def test_the_window_is_clamped_to_the_read_start_so_a_month_before_it_is_empty_and_a_later_month_keeps_twelve(min_n_one):
+    plan_mar22 = pd.DataFrame({"event_date": pd.to_datetime(["2022-03-14"]), "entry_date": pd.to_datetime(["2022-03-14"])})  # C = 2022-03-01
+    entry = bias.ratio(_prod([("J", "2022-02-10", 2.0)]), _lab([("J", 3.0, "2022-02-11")]), plan_mar22, pd.Period("2022-03", "M"))
+    assert entry["window_start"] == "2022-01-01" and entry["window_end"] == "2022-03-01" and entry["label_cutoff"] == "2022-03-01"
+    assert entry["n"] == 1 and entry["sum_y"] == 3.0 and entry["sum_f"] == 2.0 and entry["r"] == pytest.approx(1.5) and entry["bias_fallback"] is False
+    plan_jun21 = pd.DataFrame({"event_date": pd.to_datetime(["2021-06-14"]), "entry_date": pd.to_datetime(["2021-06-14"])})  # C = 2021-06-01
+    before = bias.ratio(_prod([]).astype({"pred_move": float}), _lab([]).astype({"available": object}), plan_jun21, pd.Period("2021-06", "M"))
+    assert before["window_start"] == before["window_end"] == "2021-06-01" and before["n"] == 0 and before["r"] == 1.0 and before["bias_fallback"] is True
+    plan_mar23 = pd.DataFrame({"event_date": pd.to_datetime(["2023-03-14"]), "entry_date": pd.to_datetime(["2023-03-14"])})  # C = 2023-03-01
+    later = bias.ratio(_prod([]).astype({"pred_move": float}), _lab([]).astype({"available": object}), plan_mar23, pd.Period("2023-03", "M"))
+    assert later["window_start"] == "2022-03-01" and later["window_end"] == "2023-03-01"
+
+
+
+
 def test_a_label_available_on_the_cutoff_is_excluded_and_the_day_before_is_included(min_n_one):
     prod = _prod([("X", "2025-02-20", 2.0), ("Y", "2025-02-21", 3.0)])
     entry = bias.ratio(prod, _lab([("X", 8.0, "2025-03-01"), ("Y", 6.0, "2025-02-28")]), PLAN_MAR, MAR)  # X is available on C = 2025-03-01

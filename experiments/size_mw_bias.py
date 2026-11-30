@@ -27,9 +27,9 @@ def forecasts(src, end):
     return readers.read_production(src.fetch, src.admitted, expected_hash=src.production_hash, table_hash=src.production_table_hash, start=READ_FROM, end=end)["frame"]
 
 def ratio(production, labels, plan_frame, period):
-    """The JSON-safe receipt entry of month ``period`` (a pd.Period M): its window, cutoff C, rows n, sum_y, sum_f, r, fallback flag and the rows hash."""
+    """The JSON-safe receipt entry of month ``period`` (a pd.Period M): its window (window_start clamped to READ_FROM, the range actually read), cutoff C, rows n, sum_y, sum_f, r, fallback flag and the rows hash."""
     cut = label_cutoff(plan_frame, period)
-    start = period.start_time - pd.DateOffset(months=WINDOW_MONTHS)
+    start = min(max(period.start_time - pd.DateOffset(months=WINDOW_MONTHS), pd.Timestamp(READ_FROM)), period.start_time)
     printed = base._printed(labels, cut.date().isoformat())[["abs_move", "available"]]
     rows = production[["event_date", "pred_move"]].join(printed, how="inner")
     dates = pd.to_datetime(rows["event_date"])

@@ -43,7 +43,7 @@ def _check_forecasts(table, stored, arm, cut=None):
     if not pd.DataFrame(built.values.tolist()).equals(pd.DataFrame(stored.reset_index(drop=True).values.tolist())): raise _refuse("population_changed", f"the {arm} forecasts differ from the prepared population")
 
 def _population(out, receipt, max_rows):
-    """The prepared population bound to this run: its fill model, its parquet's sha256, every source file's sha256, and receipts/bias_ratio.json (missing -> population_missing) bound by population.json's "bias_ratio" hash (else population_changed); for BC the rows and ratios are recomputed (bias_entries) and must hash to it. The parquet is decoded only after these bind, and its footer bounds the decode."""
+    """The prepared population bound to this run: its fill model, its parquet's sha256, every source file's sha256, and receipts/bias_ratio.json (missing -> population_missing) bound by population.json's "bias_ratio" hash (else population_changed); for BC the rows and ratios are recomputed in bias_entries (called by the inner and outer run functions), not here. The parquet is decoded only after these bind, and its footer bounds the decode."""
     if not ((out / "receipts" / "population.json").is_file() and (out / "population.parquet").is_file() and (out / "receipts" / "bias_ratio.json").is_file()): raise _refuse("population_missing", "run the prepare stage first")
     try:
         pop = receipts.load_receipt(out / "receipts" / "population.json")
