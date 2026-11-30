@@ -541,6 +541,8 @@ no retry or serial fallback; workers are joined before raising. R3: no commit
 unless all succeed (more unreferenced objects may remain). R4: a worker whose
 re-derived context (including installed producer) differs refuses `INPUT_CHANGED`.
 R5: stderr gets worker/unit counts, progress with ETA, and parent and worker peak RSS.
+Inside a unit, each worker also ticks its own meter per target, so a long unit
+reports done/total, rate and ETA at the same bounded cadence.
 R6: byte limits are unchanged. Before publishing, a worker reserves the object's
 bytes from one counter shared by all workers, so published bytes never exceed
 `max_total_bytes`. Over budget it stops publishing but keeps building and

@@ -46,6 +46,7 @@ def _run_unit(start, stop):
     records, sizes, failure = [], [], None
     try:
         store, build, targets, context_id, limits, published = _worker()
+        meter = Progress(f"eligible history worker {os.getpid()} unit", stop - start)
         # A skipped publication (None record) means the whole output exceeds the cap; the parent's
         # ordered admission refuses before `records` could be returned.
         def admit(size):
@@ -56,6 +57,7 @@ def _run_unit(start, stop):
                 return published.value <= limits["max_total_bytes"]
         for target in targets[start:stop]:
             records.append(history._target_record(store, build(target), context_id, limits, admit))
+            meter.tick()
     except Exception as error:
         failure = _pack(error)
     return records, sizes, failure, os.getpid(), _peak_rss_mb()

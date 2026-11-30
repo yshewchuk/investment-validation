@@ -338,6 +338,40 @@ def test_units_split_on_every_ticker_change():
     assert pool._units([{"ticker": t} for t in "AABA"]) == [(0, 2), (2, 3), (3, 4)]
 
 
+def test_run_unit_ticks_worker_meter_after_every_target(monkeypatch):
+    from engine.v2.research.progress import Progress
+
+    events = []
+
+    def build(target):
+        events.append(("build", target))
+        return target
+
+    class RecordingMeter:
+        def __init__(self, name, total):
+            events.append(("meter", name, total))
+
+        def tick(self):
+            events.append(("tick",))
+
+    monkeypatch.setattr(pool, "_worker", lambda: (None, build, ["t0", "t1", "t2", "t3"], "sha256:ctx",
+                                                  {"max_object_bytes": 100, "max_total_bytes": 1000}, None))
+    monkeypatch.setattr(internal, "_target_record", lambda store, rows, context_id, limits, admit: rows)
+    monkeypatch.setattr(pool, "Progress", RecordingMeter)
+    result = pool._run_unit(1, 4)
+    assert result[0] == ["t1", "t2", "t3"]
+    assert result[2] is None
+    name = f"eligible history worker {os.getpid()} unit"
+    assert events == [("meter", name, 3),
+                      ("build", "t1"), ("tick",), ("build", "t2"), ("tick",), ("build", "t3"), ("tick",)]
+
+    lines = []
+    monkeypatch.setattr(pool, "Progress", partial(Progress, min_interval=0.0, emit=lines.append))
+    pool._run_unit(1, 4)
+    assert len(lines) == 3
+    assert "3/3" in lines[-1] and "ETA" in lines[-1]
+
+
 def test_non_file_catalog_refuses_before_any_pool(tmp_path, monkeypatch):
     def boom(*args, **kwargs):
         raise AssertionError("pool built for a non-file catalog")
