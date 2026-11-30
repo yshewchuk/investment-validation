@@ -2,8 +2,8 @@
 
 Manual-only; the only caller is the Stage B driver (size_quantile_stage_b_run). Refusal order: entry_coverage_unprinted,
 decision_date_invalid (before any label read), then the upstream M0, label and facts reader refusals. Stores no artifact:
-K4b stores decisions with TF_s and the receipt (M0 binding included). Cutoff history = universe candidates' scores only
-(design 6.2 "that arm's own earlier universe scores"; size_pnl_shortvol.decide keeps every score).
+K4b stores decisions with TF_s and the receipt (M0 binding included). Cutoff history = universe candidates' scores only,
+as pre-registered: spec take_rule and design 6.2 "own earlier universe scores" (universe: mcap, spread; NOT every score).
 """
 import math
 from collections import Counter
