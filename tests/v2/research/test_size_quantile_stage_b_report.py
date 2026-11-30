@@ -137,7 +137,9 @@ def test_a_changed_outcomes_file_refuses_outcomes_changed_and_publishes_no_repor
     sbf._drive(w, out, w.f_pins)
     (out / "stage_b_report.json").unlink()
     (out / "stage_b_outcomes.json").write_text("{}", encoding="utf-8")
-    assert _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins))) == "outcomes_changed"
+    err = _refusal(lambda: sbf._drive(w, out, w.f_pins))
+    assert _reason(err) == "outcomes_changed"
+    assert "stage_b_outcomes.json exists and does not match this run" in str(err)
     assert not (out / "stage_b_report.json").exists()
     assert (out / "stage_b_outcomes.json").read_text(encoding="utf-8") == "{}"
 
@@ -148,7 +150,9 @@ def test_a_changed_report_refuses_report_changed_and_keeps_the_outcomes_bytes(tm
     sbf._drive(w, out, w.f_pins)
     outcomes_before = (out / "stage_b_outcomes.json").read_bytes()
     (out / "stage_b_report.json").write_text("{}", encoding="utf-8")
-    assert _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins))) == "report_changed"
+    err = _refusal(lambda: sbf._drive(w, out, w.f_pins))
+    assert _reason(err) == "report_changed"
+    assert "stage_b_report.json exists and does not match this run" in str(err)
     assert (out / "stage_b_outcomes.json").read_bytes() == outcomes_before
     assert (out / "stage_b_report.json").read_text(encoding="utf-8") == "{}"
 
@@ -223,6 +227,23 @@ def test_the_exit_scope_refuses_a_spec_without_model_a_causality_limit():
     plan = qt._plan(("E1", "AAA", "2024-02-05", EXIT_DAY))
     err = _refusal(lambda: report.exit_scope(plan, {"rows": []}, {"amendments": [{"id": "A1b"}]}, None))
     assert _reason(err) == "causality_limit_missing"
+    assert "the spec lacks model A's causality limit in its A1b entry" in str(err)
+
+
+# ---------------------------------------------------------------------------
+# h2. the smoke rank rule: the smallest sha256 ranks of "<ticker>|exp190-smoke", not alphabetical
+# ---------------------------------------------------------------------------
+
+
+def test_the_smoke_keeps_the_three_smallest_sha256_ranks_in_rank_order():
+    tickers = ("AAA", "BBB", "CCC", "DDD", "EEE")
+    plan = qt._plan(*[(f"E{i + 1}", t, "2024-02-05", EXIT_DAY) for i, t in enumerate(tickers)])
+    rows = [{"event_id": f"E{i + 1}", "status": "taken"} for i in range(5)]
+    spec = {"amendments": [{"id": "A1b", "f6_fill": {"fit_disclosure": {"causality_limit": "limit (test)"}}}]}
+    scope = report.exit_scope(plan, {"rows": rows}, spec, 3)
+    assert scope["smoke_tickers"] == ["AAA", "BBB", "EEE"]
+    assert scope["taken"] == ["E1", "E2", "E5"]
+    assert [r["event_id"] for r in scope["rows"]] == ["E1", "E2", "E5"]
 
 
 # ---------------------------------------------------------------------------
@@ -237,13 +258,17 @@ def test_the_exit_reader_releases_only_the_rows_strictly_before_the_cutoff():
 
 @pytest.mark.parametrize("cutoff", [None, "2024-2-8", "2024-02-30", "20240208"])
 def test_a_malformed_cutoff_is_refused(cutoff):
-    assert _reason(_refusal(lambda: report.read_exits({"rows": ROWS_I}, cutoff))) == "outcomes_cutoff_invalid"
+    err = _refusal(lambda: report.read_exits({"rows": ROWS_I}, cutoff))
+    assert _reason(err) == "outcomes_cutoff_invalid"
+    assert "not a YYYY-MM-DD date" in str(err)
 
 
 @pytest.mark.parametrize("bad", [None, "2024-13-01"])
 def test_an_invalid_exit_date_is_refused_even_after_the_cutoff(bad):
     rows = [{"exit_date": "2024-02-07"}, {"exit_date": "2024-02-09"}, {"exit_date": bad}]
-    assert _reason(_refusal(lambda: report.read_exits({"rows": rows}, "2024-02-08"))) == "outcomes_exit_date_invalid"
+    err = _refusal(lambda: report.read_exits({"rows": rows}, "2024-02-08"))
+    assert _reason(err) == "outcomes_exit_date_invalid"
+    assert "not a YYYY-MM-DD date" in str(err)
 
 
 # ---------------------------------------------------------------------------
@@ -269,7 +294,8 @@ def _exit_row(eid, exit_date, views):
 
 
 EXITS_J = pd.DataFrame([
-    _exit_row("E1", "2024-02-08", {"A": (2.0, 3.0), "mid": (2.0, 2.5), "harsh": (2.0, 2.2)}),
+    _exit_row("E1", "2024-02-08", {"A": (2.0, 3.0), "mid": (2.0, 2.5), "harsh": (2.0, 2.2),
+                                   "unknown0": (1.6, 2.4), "unknown1": (2.5, 2.0), "midfloor": (4.0, 5.0)}),
     _exit_row("E2", "2024-03-08", {"A": (4.0, 3.0), "mid": (4.0, 5.0), "harsh": (0.0, 3.0)}),
     _exit_row("E3", "2025-02-08", {"A": (2.0, -1.0), "mid": (1.0, 1.5), "harsh": (1.0, 0.5)}),
 ])
@@ -294,10 +320,39 @@ def test_the_means_and_the_unvalued_counts_use_only_the_defined_returns(tmp_path
     # A: (0.5 + (-0.25)) / 2 = 0.125; mid: (0.25 + 0.25) / 2 = 0.25; harsh: trade 1 alone (trade 2 has a zero debit).
     assert r24["mean_return"] == pytest.approx({"A": 0.125, "mid": 0.25, "harsh": 0.1}, abs=1e-9)
     assert r24["unvalued"] == {"A": 0, "mid": 0, "harsh": 1}
+    assert set(r24["mean_return"]) == {"A", "mid", "harsh"} and set(r24["unvalued"]) == {"A", "mid", "harsh"}
     assert (r25["candidates"], r25["trades"], r25["declines"], r25["undetermined"]) == (1, 1, 0, 0)
     # A: (-1.0 - 2.0) / 2.0 = -1.5 with the negative proceeds kept; mid: 0.5; harsh: -0.5.
     assert r25["mean_return"] == pytest.approx({"A": -1.5, "mid": 0.5, "harsh": -0.5}, abs=1e-9)
     assert r25["unvalued"] == {"A": 0, "mid": 0, "harsh": 0}
+    assert set(r25["mean_return"]) == {"A", "mid", "harsh"} and set(r25["unvalued"]) == {"A", "mid", "harsh"}
     outcomes = _doc(tmp_path, "stage_b_outcomes.json")
+    e1 = next(r for r in outcomes["rows"] if r["event_id"] == "E1")
+    # The three sensitivity views carry their own literal debit and proceeds; the returns are hand arithmetic.
+    assert e1["views"]["unknown0"] == {"debit": 1.6, "proceeds": 2.4, "return": pytest.approx(0.5, abs=1e-9)}
+    assert e1["views"]["unknown1"] == {"debit": 2.5, "proceeds": 2.0, "return": pytest.approx(-0.2, abs=1e-9)}
+    assert e1["views"]["midfloor"] == {"debit": 4.0, "proceeds": 5.0, "return": pytest.approx(0.25, abs=1e-9)}
     e2 = next(r for r in outcomes["rows"] if r["event_id"] == "E2")
     assert e2["views"]["harsh"] == {"debit": 0.0, "proceeds": 3.0, "return": None}
+
+
+# ---------------------------------------------------------------------------
+# k. the CLI passes its arguments to run and prints the dict run returns
+# ---------------------------------------------------------------------------
+
+
+def test_the_cli_passes_its_arguments_to_run_and_prints_the_returned_dict(monkeypatch, capsys):
+    calls = []
+
+    def fake_run(*args, **kwargs):
+        calls.append((args, kwargs))
+        return {"report": "R", "content_hash": "H"}
+
+    monkeypatch.setattr(run_module, "run", fake_run)
+    code = run_module.main(["--sources-config", "C", "--stage-a-dir", "S", "--out-dir", "O", "--tickers", "50",
+                            "--f-pins", "P", "--no-ledger"])
+    assert code == 0
+    assert json.loads(capsys.readouterr().out) == {"report": "R", "content_hash": "H"}
+    assert len(calls) == 1
+    args, kwargs = calls[0]
+    assert args == ("C", "S", "O", 50) and kwargs == {"f_pins": "P"}
