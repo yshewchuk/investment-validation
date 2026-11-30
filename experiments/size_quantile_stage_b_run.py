@@ -3,12 +3,14 @@
 receipt and publishes stage_b_run_inputs.json; K2 rebuilds quantiles (stage_b_quantiles.json); K3 opens the model A
 fill inputs (sources_config and --f-pins, no quote) and publishes stage_b_fill_inputs.json; K3b runs the TWIN-P entry and
 exit on those inputs (no artifact); K4b decides P0 and TF_s on TWIN-P and publishes stage_b_tf_ratio.json and
-stage_b_decisions.json (the exit gets an empty taken set until K5); then refuses stage_b_stage_not_built; no
-report yet. After the argument and
+stage_b_decisions.json; K5 exits the taken set and publishes stage_b_outcomes.json, then stage_b_report.json.
+After the argument and
 pre-registration checks and before Stage A I/O, require_f6_complete refuses stage_b_amendment_pending unless the spec's
 F6 amendment is complete and seals the A1b model A."""
 import argparse
+import json
 import os
+import resource
 import sys
 from pathlib import Path
 
@@ -26,6 +28,7 @@ from experiments.size_quantile_stage_b_exit import exit_twin_p
 from experiments.size_quantile_stage_b_fills import open_fill_stage
 from experiments.size_quantile_stage_b_quantiles import rebuild_quantiles
 from experiments.size_quantile_stage_b_receipt import bind_pass_receipt
+from experiments.size_quantile_stage_b_report import REPORT_NAME, exit_scope, score_and_report
 
 CAP_BYTES = 8 * 2**30
 
@@ -78,19 +81,20 @@ def run(sources_config, stage_a_dir, out_dir, tickers=None, *, f_pins=None, cap_
                            details={"reason": "run_inputs_publish_failed"}) from None
             with stage("stage B quantiles"):
                 quantiles = rebuild_quantiles(sources_config, stage_a_dir, out, receipt["pins"], digest)
-            # K3a: model A fill inputs; K3b: TWIN-P entry on them, then K4b decisions, then the sources are closed
+            # K3a fill inputs; K3b TWIN-P entry; K4 decisions; K5 exits, outcomes, report; then the sources are closed
             fill = open_fill_stage(spec, digest, record["content_hash"], sources_config, f_pins, out)
             try:
                 enter_twin_p(fill)
-                decide_twin_p(fill, quantiles, spec, digest, record["content_hash"], out)
-                # R6: no exit before its decisions are stored (K4b); K5 passes the taken set
-                exit_twin_p(fill, ())
+                decisions = decide_twin_p(fill, quantiles, spec, digest, record["content_hash"], out)["decisions"]
+                scope = exit_scope(fill.sources.plan, decisions, spec, tickers)
+                # R6: the taken set comes from the stored decisions, so no exit is read before they are written
+                exits = exit_twin_p(fill, scope["taken"])
+                report = score_and_report(scope, exits, decisions, receipt, tickers, out)
             finally:
                 fill.close()
-            decision("stage B run", "published stage_b_run_inputs.json, stage_b_quantiles.json, "
-                     "stage_b_fill_inputs.json, stage_b_tf_ratio.json and stage_b_decisions.json (P0 and TF_s stored); "
-                     "TWIN-P exit ran with an empty taken set; the first unbuilt stage is K5 (outcomes and report)")
-            raise _refuse("stage_b_stage_not_built", "no report is written yet; the driver ends at the first unbuilt stage")
+            decision("stage B run", f"complete: tickers={tickers} "
+                     f"peak_rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}MiB")
+            return {"report": str(out / REPORT_NAME), "content_hash": report["content_hash"]}
     except MemoryError:
         raise fail("RESOURCE_LIMIT_EXCEEDED", "stage B ran out of memory") from None
 
@@ -98,12 +102,13 @@ def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="EXP-190 Stage B driver (manual-only; no production caller).")
     for flag in ("--sources-config", "--stage-a-dir", "--out-dir"):
         parser.add_argument(flag, required=True)
-    parser.add_argument("--tickers", type=int, default=None, help="requested ticker count; recorded in run inputs, never narrows quantiles")
+    parser.add_argument("--tickers", type=int, default=None,
+                        help="smoke: exit and report N tickers (smallest sha256 ranks); earlier stages use all")
     parser.add_argument("--f-pins", default=None, help="JSON with manifest_sha256 and files, the pinned F tables")
     parser.add_argument("--no-ledger", action="store_true", help="accepted no-op: this runner writes no ledger")
     args = parser.parse_args(argv)
     try:
-        run(args.sources_config, args.stage_a_dir, args.out_dir, args.tickers, f_pins=args.f_pins)
+        print(json.dumps(run(args.sources_config, args.stage_a_dir, args.out_dir, args.tickers, f_pins=args.f_pins)))
     except (OpsError, DataError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1

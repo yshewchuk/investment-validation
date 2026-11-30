@@ -98,10 +98,13 @@ def _setup(tmp, monkeypatch, *, pinned=None, written=None, skip_fit=False, input
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
     monkeypatch.setattr(quantiles_module, "open_sealed", fake_open)
     monkeypatch.setattr(quantiles_module, "training_labels", fake_labels)
-    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
-    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: None)  # K4 has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
     return SimpleNamespace(fx=fx, calls=calls, sealed=sealed)
 
 
@@ -139,10 +142,10 @@ def _names(out):
 # --------------------------------------------------------------------------
 
 
-def test_happy_path_publishes_quantiles_after_run_inputs_then_refuses_not_built(tmp_path, monkeypatch, capsys):
+def test_happy_path_publishes_quantiles_after_run_inputs_then_completes(tmp_path, monkeypatch, capsys):
     w = _setup(tmp_path, monkeypatch)
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    _run(w, out)
     assert sorted(p.name for p in out.iterdir()) == ["stage_b_quantiles.json", "stage_b_run_inputs.json"]
     assert capsys.readouterr().out == ""
     doc = json.loads((out / "stage_b_quantiles.json").read_text(encoding="utf-8"))
@@ -175,7 +178,7 @@ def test_rebuild_returns_the_document_and_the_q_raw_pool_it_published(tmp_path, 
         return seen["result"]
 
     monkeypatch.setattr(run_module, "rebuild_quantiles", capturing_rebuild)
-    assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    _run(w, out)
     result = seen["result"]
     pools = result["pools"]
     assert list(pools) == [("Q_raw", pd.Timestamp("2023-07-01"))]
@@ -189,11 +192,11 @@ def test_a_replay_keeps_the_bytes_and_a_changed_event_date_refuses(tmp_path, mon
     w = _setup(tmp_path, monkeypatch)
     out = tmp_path / "out"
     two = ["stage_b_quantiles.json", "stage_b_run_inputs.json"]
-    assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    _run(w, out)
     first = (out / "stage_b_quantiles.json").read_bytes()
     inputs_first = (out / "stage_b_run_inputs.json").read_bytes()
     before = (out / "stage_b_quantiles.json").stat()
-    assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    _run(w, out)
     after = (out / "stage_b_quantiles.json").stat()
     assert (out / "stage_b_quantiles.json").read_bytes() == first
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)

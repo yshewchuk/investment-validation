@@ -112,9 +112,9 @@ def _world_for(tmp_path, monkeypatch, frames, plan, preds, *, fail_at=None, drop
     return w
 
 
-def _drive_to_refusal(w, out):
-    """The driver ends at stage_b_stage_not_built after the entry; returns the refusal's reason."""
-    return _reason(_refusal(lambda: sbf._drive(w, out, w.f_pins)))
+def _drive_ok(w, out):
+    """The driver completes after the entry (the later stages are faked); returns its result dict."""
+    return sbf._drive(w, out, w.f_pins)
 
 
 def _statuses(frame):
@@ -137,11 +137,11 @@ def _coverage_block(err):
 # ---------------------------------------------------------------------------
 
 
-def test_the_walking_skeleton_enters_at_model_a_and_the_driver_still_refuses(tmp_path, monkeypatch):
+def test_the_walking_skeleton_enters_at_model_a_and_the_driver_completes(tmp_path, monkeypatch):
     plan = _plan(("E1", "AAA", ENTRY, EXIT))
     w = _world_for(tmp_path, monkeypatch, _chains([("AAA", ENTRY), ("AAA", EXIT)]), plan, {"E1": 6.0})
     out = tmp_path / "out"
-    assert _drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    _drive_ok(w, out)
     assert sorted(p.name for p in out.iterdir()) == [sbf.NAME, "stage_b_run_inputs.json"]
     assert w.closed == [True]
     frame = w.out_frames[0]
@@ -168,7 +168,7 @@ def test_forecast_width_and_chain_states_in_one_ladder(tmp_path, monkeypatch):
     # 0.005; E5 at 30.0 gives width 0.2, above the ceiling 0.15; E6 is NaN.
     preds = {"E1": 6.0, "E3": 6.0, "E4": 0.5, "E5": 30.0, "E6": float("nan")}
     w = _world_for(tmp_path, monkeypatch, frames, plan, preds)
-    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    _drive_ok(w, tmp_path / "out")
     assert _statuses(w.out_frames[0]) == {
         "E1": ("entered", None), "E2": ("undetermined", "forecast_missing"),
         "E3": ("undetermined", "event_not_in_ladder"), "E4": ("non_trade", "width_declined"),
@@ -187,7 +187,7 @@ def test_a_single_event_resolves_to_its_status(tmp_path, monkeypatch, strikes, q
     plan = _plan(("E1", "AAA", ENTRY, EXIT))
     w = _world_for(tmp_path, monkeypatch, _chains([("AAA", ENTRY), ("AAA", EXIT)], strikes=strikes, quotes=quotes),
                    plan, {"E1": 6.0})
-    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    _drive_ok(w, tmp_path / "out")
     assert _statuses(w.out_frames[0]) == {"E1": (status, reason)}
 
 
@@ -207,7 +207,7 @@ def test_the_exit_quotes_change_neither_the_entry_frame_nor_the_f_reads(tmp_path
         sub = tmp_path / name
         sub.mkdir()
         w = _world_for(sub, monkeypatch, chains, plan, {"E1": 6.0})
-        assert _drive_to_refusal(w, sub / "out") == "stage_b_stage_not_built"
+        _drive_ok(w, sub / "out")
         exit_day = pd.Timestamp(EXIT)
         assert w.calls and not any((pd.to_datetime(c["obs_date"]) == exit_day).any() for c in w.calls)
         entries.append(w.out_frames[0])
@@ -223,7 +223,7 @@ def test_the_exit_quotes_change_neither_the_entry_frame_nor_the_f_reads(tmp_path
 def test_the_entry_coverage_prints_once_and_the_m0_fetch_precedes_the_chain_index(tmp_path, monkeypatch, capsys):
     plan = _plan(("E1", "AAA", ENTRY, EXIT))
     w = _world_for(tmp_path, monkeypatch, _chains([("AAA", ENTRY), ("AAA", EXIT)]), plan, {"E1": 6.0})
-    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    _drive_ok(w, tmp_path / "out")
     err = capsys.readouterr().err
     assert err.count("[stage_b_entry] entry coverage") == 1
     block = _coverage_block(err)
@@ -244,7 +244,7 @@ def test_two_quarters_keep_their_rows_and_the_plan_row_order_changes_nothing(tmp
         sub = tmp_path / name
         sub.mkdir()
         w = _world_for(sub, monkeypatch, tfr._frames(), plan, preds)
-        assert _drive_to_refusal(w, sub / "out") == "stage_b_stage_not_built"
+        _drive_ok(w, sub / "out")
         assert len(w.index_calls) == 2
         runs[name] = w.out_frames[0]
     forward = runs["forward"]
@@ -263,7 +263,7 @@ def test_each_entry_quarter_logs_its_stage_line_and_the_events_progress(tmp_path
     real_progress = stage_b_entry.Progress
     monkeypatch.setattr(stage_b_entry, "Progress", lambda name, total: real_progress(name, total, min_interval=0))
     w = _world_for(tmp_path, monkeypatch, tfr._frames(), tfr.PLAN, {eid: 6.0 for eid in tfr.IDS})
-    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    _drive_ok(w, tmp_path / "out")
     err = capsys.readouterr().err
     assert "stage B TWIN-P entry quarter 2024Q1 1/2 events=2" in err
     assert "stage B TWIN-P entry quarter 2025Q1 2/2 events=2" in err
@@ -324,7 +324,7 @@ def test_an_empty_rate_row_at_entry_is_a_counted_f_rate_unknown_non_trade(tmp_pa
     _blank_rate_row(monkeypatch, "AAA", ENTRY)
     plan = _plan(("E1", "AAA", ENTRY, EXIT))
     w = _world_for(tmp_path, monkeypatch, _chains([("AAA", ENTRY), ("AAA", EXIT)]), plan, {"E1": 6.0})
-    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    _drive_ok(w, tmp_path / "out")
     assert _statuses(w.out_frames[0]) == {"E1": ("non_trade", "f_rate_unknown")}
     row = w.out_frames[0].iloc[0]
     assert pd.isna(row["debit"]) and pd.isna(row["rel_spread"])
@@ -338,7 +338,7 @@ def test_an_entry_chain_without_vol_input_is_a_counted_f_no_fair_value_non_trade
     # its valid bid and ask).
     frames[("AAA", pd.Timestamp(ENTRY))] = frames[("AAA", pd.Timestamp(ENTRY))].assign(iv=np.nan)
     w = _world_for(tmp_path, monkeypatch, frames, plan, {"E1": 6.0})
-    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    _drive_ok(w, tmp_path / "out")
     assert _statuses(w.out_frames[0]) == {"E1": ("non_trade", "f_no_fair_value")}
     row = w.out_frames[0].iloc[0]
     assert pd.isna(row["debit"]) and pd.isna(row["rel_spread"])
@@ -390,7 +390,7 @@ def test_the_real_adapter_leaves_an_event_without_the_production_pair_undetermin
                  ("AAA", "2025-02-06", 6.0, np.nan),  # E3: move only
                  ("BBB", "2025-02-06", np.nan, -12.0)]  # E4: NaN move
     w = _world_for(tmp_path, monkeypatch, tfr._frames(), tfr.PLAN, {}, real_fetch=_real_fetch(tfr.PLAN, forecasts))
-    assert _drive_to_refusal(w, tmp_path / "out") == "stage_b_stage_not_built"
+    _drive_ok(w, tmp_path / "out")
     assert _statuses(w.out_frames[0]) == {
         "E1": ("entered", None), "E2": ("undetermined", "forecast_missing"),
         "E3": ("undetermined", "forecast_missing"), "E4": ("undetermined", "forecast_missing")}
