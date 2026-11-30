@@ -549,6 +549,19 @@ bytes from one counter shared by all workers, so published bytes never exceed
 checking, and the parent, applying limits in target order, refuses at the serial
 run's target. Which unreferenced objects exist may differ from a serial run. Each
 worker holds its own admitted inputs: plan memory for `N+1` single-process peaks.
+
+`experiments.size_panel.materialize(..., workers=N)` is the same kind of choice for
+the per-event loop. The parent does all admission, reads stored history, then
+validates, encodes, publishes and commits rows in serial order. Spawned workers
+(read-only pinned catalog) get the parent's admitted values, not a second
+admission, and build rows for one same-ticker run at a time; at most `2N` runs are
+in flight, and the parent may hold their finished rows. R1 matches history. R2: the earliest failure in row order is raised
+with the serial class and message, rows built before it being applied first; a
+dead worker refuses `RESOURCE_UNAVAILABLE`, with no retry or fallback; workers are
+joined before raising. R3: no commit unless every row passes. R4: a worker whose
+installed producer differs from the context's refuses `INPUT_CHANGED`. R5: stderr
+gets worker count, event progress with ETA, and parent and worker peak RSS. R6:
+limits and publication are the parent's, unchanged.
 `experiments.magnitude_eligible_history.build/comparison_inputs` supplies SIZE's
 native folds and one shared clean-history input for challenger and comparator.
 SIZE admits only its frozen 30-day grouped policy on both build and read.
