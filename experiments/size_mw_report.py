@@ -1,5 +1,5 @@
-"""EXP-191 report (S1a part 2b, S6a): the one-table report of M0 at production widths (k = 1) and the pass bar over every model (size_mw_verdict), manual-only; the P rows are the taken rows with width_arm '1.0'. Refusal order: the guard, the windows (INVALID_EXPERIMENT_SPEC), model_stage_missing, then
-population_changed (the tuning_receipt_* refusals keep their reason). It reads only the bound receipts and scored files (never a source, the population parquet or an unbound file). Files written: proposed_rule.json, then REPORT.md last; both only on success, and every value is computed before either is written."""
+"""EXP-191 report (S1a part 2b, S6a): the one-table report of M0 at production widths (k = 1) and the pass bar over every model (size_mw_verdict), manual-only; the P rows are the taken rows with width_arm '1.0'. Refusal order: the guard, the windows (INVALID_EXPERIMENT_SPEC), model_stage_missing for M0's stages, population_changed for population.json, model_stage_missing for every run model's stages, then
+population_changed (M0's inner summary onward; the tuning_receipt_* refusals keep their reason). It reads only the bound receipts and scored files (never a source, the population parquet or an unbound file). Files written: proposed_rule.json, then REPORT.md last; both only on success, and every value is computed before either is written."""
 import hashlib, json, os, sys, tempfile, time
 from pathlib import Path
 
@@ -11,7 +11,7 @@ import pyarrow.parquet as pq
 from engine.v2.foundation import fsync_directory
 from engine.v2.models import frozen_state_io
 from engine.v2.ops.errors import fail
-from experiments import size_mw_arms as arms, size_mw_prereg, size_mw_success as mw, size_mw_tuning as mw_tuning, size_mw_verdict as verdict, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_report as tables, size_pnl_shortvol as sv, size_width_account as account, size_width_diag as diag, size_width_driver as driver, size_width_f_views as views, size_width_sweep as sweep, size_width_success as sws
+from experiments import experiment_windows, size_mw_arms as arms, size_mw_prereg, size_mw_success as mw, size_mw_tuning as mw_tuning, size_mw_verdict as verdict, size_pnl_decisions as decisions, size_pnl_driver as base, size_pnl_receipts as receipts, size_pnl_report as tables, size_pnl_shortvol as sv, size_width_account as account, size_width_diag as diag, size_width_driver as driver, size_width_f_views as views, size_width_sweep as sweep
 from experiments.size_mw_inner import _refuse
 from experiments.size_pnl_shortvol import Refusal
 
@@ -123,21 +123,20 @@ def run(out_dir, *, prereg=size_mw_prereg.require_preregistration) -> dict:
     """The M0 report at k = 1 and the pass bar over every model's bound stages; proposed_rule.json and REPORT.md are published last, and only when every check passed."""
     receipt = prereg()
     windows = arms.windows_of(receipt)
-    if set(name for name, _s, _e in windows.periods) != set(sws.PERIODS) or windows.periods[-1][0] != "2025":
-        raise fail("INVALID_EXPERIMENT_SPEC", "the pass bar covers only the registered periods (#3326)", details={"reason": "windows_invalid"})
+    if windows.periods != experiment_windows.REGISTERED.periods:
+        raise fail("INVALID_EXPERIMENT_SPEC", "the pass bar covers only the registered periods and their date boundaries (#3326)", details={"reason": "windows_invalid"})
     out = Path(out_dir)
     m0 = out / "models" / "M0" / "receipts"
     missing = [f"M0/{s}" for s in ("inner", "outer") if not (m0 / f"{s}_summary.json").is_file()]
     if missing: raise _refuse("model_stage_missing", f"the stages have not run: {', '.join(missing)} missing")
     started = time.monotonic()
     print(f"[size_mw] stage=report start rss={base._rss_mb():.0f}MB", file=sys.stderr)
-    try:
-        summary = receipts.load_receipt(m0 / "inner_summary.json")
-        pop = receipts.load_receipt(out / "receipts" / "population.json")
-    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError) as exc:
-        raise _bad(str(exc)) from exc
+    try: pop = receipts.load_receipt(out / "receipts" / "population.json")
+    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError) as exc: raise _bad(str(exc)) from exc
     missing = [f"{m}/{s}" for m in verdict.run_models(pop) for s in ("inner", "outer") if not (out / "models" / m / "receipts" / f"{s}_summary.json").is_file()]
     if missing: raise _refuse("model_stage_missing", f"the stages have not run: {', '.join(missing)} missing")
+    try: summary = receipts.load_receipt(m0 / "inner_summary.json")
+    except (Refusal, OSError, ValueError, KeyError, TypeError, AttributeError) as exc: raise _bad(str(exc)) from exc
     try:  # a summary that cannot load is population_changed, not a tuning reason
         stages = verdict.load_stages(out, pop, summary, windows)
         print(f"[size_mw] report stages bound models={len(stages)}", file=sys.stderr)

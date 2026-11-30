@@ -3,6 +3,7 @@ gates, and the end-to-end report of the synthetic world of the inner tests. Synt
 
 Expected values are hand-written, or computed in this file from the quotes, the model A fills and the sizing rule. Nothing here calls
 size_mw_report, size_width_account or margin to make an expected value."""
+import copy
 import hashlib
 import json
 import math
@@ -13,7 +14,8 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from experiments import size_mw_prereg as guard, size_mw_report as report, size_pnl_decisions as decisions, size_pnl_receipts as receipts
+from engine.v2.ops.errors import OpsError
+from experiments import experiment_windows, size_mw_prereg as guard, size_mw_report as report, size_pnl_decisions as decisions, size_pnl_receipts as receipts
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from tests.v2.research.test_size_mw_inner import _chunk_2024
 from tests.v2.research.test_size_mw_outer import _inner_done, _outer
@@ -87,20 +89,20 @@ def _cells(model, over, periods):
     return results, stats
 
 
-def _bodies(b=None):
-    """A model's four tuning bodies: A (one unit), B (one unit per structure, ``b`` when given), D (two units), E (no tuning)."""
+def _bodies(b=None, d=None):
+    """A model's four tuning bodies: A (one unit), B (one unit per structure, ``b`` when given), D (two units, ``d`` when given), E (no tuning)."""
     flat = {"1.0": {"ret": 0.1, "se": 0.05, "trades": 300, "not_scored": False}}
     b_body = b or {n: {"k": 1.0, "flags": [], "members": [n], "scores": flat} for n in NAMES}
-    return {"A": {"all": {"k": 1.0, "flags": [], "members": list(NAMES), "scores": flat}}, "B": b_body,
-            "D": {"T": {"k": 1.0, "flags": [], "members": list(NAMES[:2]), "scores": flat}, "C": {"k": 1.0, "flags": [], "members": list(NAMES[2:]), "scores": flat}},
+    d_body = d or {"T": {"k": 1.0, "flags": [], "members": list(NAMES[:2]), "scores": flat}, "C": {"k": 1.0, "flags": [], "members": list(NAMES[2:]), "scores": flat}}
+    return {"A": {"all": {"k": 1.0, "flags": [], "members": list(NAMES), "scores": flat}}, "B": b_body, "D": d_body,
             "E": {n: {"same_k": False} for n in NAMES}}
 
 
-def _build(out, months, over=None, b_bodies=None, shared=False, variant="primary"):
+def _build(out, months, over=None, b_bodies=None, d_bodies=None, shared=False, variant="primary", xs=None):
     """A bound out-dir of the six arms, each run as itself (M3 as M0 when ``shared``, with no models/M3 directory): population.json, every run model's
     tuning receipts, inner and outer summaries, the M0 inner's scored ``months`` (a False month is a burn-in month with no file), and each run model's
     2025-02 outer scored file (the one-taken-row default). ``over`` maps (model, width) to an account (FAIL_ACCT, or REF_ACCT for (M0, P), by default);
-    ``b_bodies`` maps a model to its B body."""
+    ``b_bodies`` and ``d_bodies`` map a model to its B and D bodies; ``xs`` maps (model, width) to the 2025 breakeven x of its outer stats (0.25 by default)."""
     over, fill = over or {}, {**FILL_BINDING, "variant": variant}
     out.mkdir(parents=True, exist_ok=True)
     (out / "population.parquet").write_bytes(b"population parquet, not read by the report")
@@ -123,7 +125,7 @@ def _build(out, months, over=None, b_bodies=None, shared=False, variant="primary
         mdir, mine = out / "models" / m, {w: a for (mm, w), a in over.items() if mm == m}
         tunings = {arm: receipts.write_receipt(mdir / "receipts" / f"tuning_{arm}.json", {"experiment": "EXP-191", "model": m, "arm": arm, "inputs_hash": "I",
                                                                                        "window": "2023H2-2024", "body": body})["content_hash"]
-                   for arm, body in _bodies((b_bodies or {}).get(m)).items()}
+                   for arm, body in _bodies((b_bodies or {}).get(m), (d_bodies or {}).get(m)).items()}
         results, stats = _cells(m, mine, ALL_PERIODS[:2])
         inner = receipts.write_receipt(mdir / "receipts" / "inner_summary.json", {"stage": "inner", "model": m, "inputs_hash": "I", "population_receipt": pop["content_hash"],
                                                                                  "population_sha256": pop["population_sha256"], "fill_model": fill, "model_id": arms[m]["model_id"],
@@ -133,6 +135,8 @@ def _build(out, months, over=None, b_bodies=None, shared=False, variant="primary
         path.parent.mkdir(parents=True, exist_ok=True)
         _outer_frame().to_parquet(path, index=False)
         results, stats = _cells(m, mine, ("2025",))
+        for (mm, w), x in (xs or {}).items():
+            if mm == m: stats[w]["2025"]["x"] = x
         receipts.write_receipt(mdir / "receipts" / "outer_summary.json", {"stage": "outer", "model": m, "inputs_hash": "I", "population_receipt": pop["content_hash"],
                                                                          "population_sha256": pop["population_sha256"], "fill_model": fill, "model_id": arms[m]["model_id"],
                                                                          "inner_summary": inner["content_hash"], "tunings": tunings, "sources": {}, "report_inputs": "R",
@@ -336,7 +340,7 @@ def test_no_inner_summary_refuses_model_stage_missing_before_anything_else_is_re
     def no_read(*args, **kwargs):
         raise AssertionError("a scored file was read without an inner summary")
     monkeypatch.setattr(report.frozen_state_io, "read_hashed", no_read)
-    _refused_as(out, "model_stage_missing")
+    _refused_as(out, "model_stage_missing", text="M0/inner")
 
 
 @pytest.mark.parametrize("drop_population", [False, True], ids=["population_present", "population_missing"])
@@ -347,7 +351,25 @@ def test_no_m0_outer_summary_refuses_model_stage_missing_even_without_population
         _pop(out).unlink()
     with pytest.raises(Refusal) as caught:
         report.run(out, prereg=lambda: RECEIPT)
-    assert caught.value.details["reason"] == "model_stage_missing" and "M0/outer" in str(caught.value)
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT" and caught.value.details["reason"] == "model_stage_missing" and "M0/outer" in str(caught.value)
+    assert not (out / "REPORT.md").exists() and not (out / "proposed_rule.json").exists()
+
+
+def test_a_missing_run_model_stage_refuses_before_an_unreadable_m0_inner_summary_is_parsed(tmp_path):
+    out = _out(tmp_path)
+    (out / "models" / "BC" / "receipts" / "outer_summary.json").unlink()
+    _summary(out).write_text("{not json", encoding="utf-8")  # M0's inner summary is unreadable: never parsed before the stage check
+    _refused_as(out, "model_stage_missing", text="BC/outer")
+
+
+def test_a_shifted_period_boundary_under_the_registered_names_refuses_windows_invalid(tmp_path):
+    out = _out(tmp_path)
+    block = copy.deepcopy(experiment_windows.REGISTERED.block())
+    block["periods"][0]["end"], block["periods"][1]["start"] = "2023-12-01", "2023-12-01"  # the registered names, a moved boundary
+    with pytest.raises(OpsError) as caught:
+        report.run(out, prereg=lambda: {**RECEIPT, "windows": block})
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC" and caught.value.problem.details["reason"] == "windows_invalid"
+    assert "the pass bar covers only the registered periods and their date boundaries (#3326)" in str(caught.value)
     assert not (out / "REPORT.md").exists() and not (out / "proposed_rule.json").exists()
 
 
@@ -628,7 +650,7 @@ def test_a_late_failure_at_the_report_replace_leaves_no_rule_and_an_earlier_repo
         if len(calls) == 2: raise OSError("late failure")
         return real_replace(src, dst, *args, **kwargs)
     monkeypatch.setattr(report.os, "replace", second_fails)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="late failure"):
         report.run(out, prereg=lambda: RECEIPT)
     assert calls[1].endswith("REPORT.md")
     assert not (out / "proposed_rule.json").exists() and (out / "REPORT.md").read_bytes() == b"an earlier report\n" and not list(out.glob("*.tmp"))
@@ -642,7 +664,7 @@ def test_a_failure_at_the_first_replace_leaves_both_earlier_files_byte_identical
     def first_fails(src, dst, *args, **kwargs):
         raise OSError("first failure")
     monkeypatch.setattr(report.os, "replace", first_fails)
-    with pytest.raises(OSError):
+    with pytest.raises(OSError, match="first failure"):
         report.run(out, prereg=lambda: RECEIPT)
     assert (out / "REPORT.md").read_bytes() == b"an earlier report\n" and (out / "proposed_rule.json").read_bytes() == b"an earlier rule\n"
     assert not list(out.glob("*.tmp"))

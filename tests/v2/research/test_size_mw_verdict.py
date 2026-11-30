@@ -1,6 +1,6 @@
 """EXP-191 S6a tests (size_mw_verdict through size_mw_report.run): the pass table, the recommendation, the proposed rule and the report's pass section,
 on hand-built out-dirs whose every value is written here. Each case runs report.run and reads proposed_rule.json and REPORT.md back. Nothing here
-calls the code under test to make an expected value: the rule rows are written here by hand.
+calls the code under test to make an expected value: the rule rows, the candidates, the labels and the structures are written here by hand.
 
 The shared fixture (tests/v2/research/test_size_mw_report.py: _out, _build) writes every model's stages; the refusals rewrite its files."""
 import copy
@@ -10,13 +10,22 @@ import shutil
 import pytest
 
 from engine.v2.ops.errors import OpsError
-from experiments import experiment_windows, size_mw_report as report, size_mw_success as mw, size_pnl_receipts as receipts
-from experiments.size_mw_verdict import LABEL, LABEL_2025, QRAW_NOTE
+from experiments import experiment_windows, size_mw_report as report, size_pnl_receipts as receipts
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from tests.v2.research.test_size_mw_prepare import RECEIPT
 from tests.v2.research.test_size_mw_report import FILL_BINDING, PASS_ACCT, _out, _refused_as, _rewrite
 
 ARMS = ("M0", "BC", "M3", "E-log", "N-log", "Q_raw")
+LABEL = "POST-HOC (EXP-191, model A)"
+LABEL_2025 = "2025 NOT blind for widths or models"
+QRAW_NOTE = "added post-hoc (2026-11-28); median below a mean forecast is likely (not measured): k = 1 widths may be narrower"
+SEVEN = ("BFLY-P", "BFLY-P5", "CND-PS", "CTR5", "RAMP7", "TWIN-P", "TWIN-P5")
+CANDIDATES = [("M0", "A"), ("M0", "D"), ("M0", "B"), ("M0", "E"),
+              ("BC", "P"), ("BC", "A"), ("BC", "D"), ("BC", "B"), ("BC", "E"),
+              ("M3", "P"), ("M3", "A"), ("M3", "D"), ("M3", "B"), ("M3", "E"),
+              ("E-log", "P"), ("E-log", "A"), ("E-log", "D"), ("E-log", "B"), ("E-log", "E"),
+              ("N-log", "P"), ("N-log", "A"), ("N-log", "D"), ("N-log", "B"), ("N-log", "E"),
+              ("Q_raw", "P"), ("Q_raw", "A"), ("Q_raw", "D"), ("Q_raw", "B"), ("Q_raw", "E")]
 RULE_SENTENCE = "The proposed width rule is in proposed_rule.json (its rows' flatness_se and declined_share, and the rule table, are added in slice S6b)."
 DEFAULT_FAILS = ["not_beat_2025", "not_beat_2023H2", "not_beat_2024", "guard", "not_positive_2025", "positive_periods"]
 REFERENCE_ROW = "| M0 | P | 10.00 | 10.00 | -5.00 | - | - | - | 0.250 | 0.250 | - | - | - | reference |"
@@ -47,11 +56,25 @@ def _pick(rule):
     return [f"{r['model']}/{r['width']}" for r in rule["pass_rows"] if r["passed"]]
 
 
+def _unit(members, k):
+    """A tuning unit: ``members`` at ``k``, with one score at that k (not scored out)."""
+    return {"k": k, "flags": [], "members": list(members), "scores": {str(k): {"ret": 0.1, "se": 0.05, "trades": 300, "not_scored": False}}}
+
+
 def _m3_b():
     """M3's tuned B body, hand-written: NAMES[0] at k 1.5 (scores 0.10 at k 1.0 and 0.30 at k 1.5, each se 0.10), every other structure at k 1.0."""
     flat = {"1.0": {"ret": 0.1, "se": 0.05, "trades": 300, "not_scored": False}}
     peak = {"1.0": {"ret": 0.10, "se": 0.10, "trades": 300, "not_scored": False}, "1.5": {"ret": 0.30, "se": 0.10, "trades": 300, "not_scored": False}}
     return {n: {"k": 1.5 if n == NAMES[0] else 1.0, "flags": [], "members": [n], "scores": peak if n == NAMES[0] else flat} for n in NAMES}
+
+
+def _assert_m3_b_rows(rows):
+    """The rule rows of M3's B body (_m3_b): the seven structures in SEVEN order, BFLY-P at k 1.5 and the other six at k 1.0."""
+    assert [r["structure"] for r in rows] == list(SEVEN)
+    assert all(set(r) == {"structure", "k", "divisor"} for r in rows)  # flatness_se and declined_share are slice S6b's
+    assert rows[0] == {"structure": "BFLY-P", "k": 1.5, "divisor": "divisor / 1.5"}  # k 1.5 is non-default
+    assert rows[1] == {"structure": "BFLY-P5", "k": 1.0, "divisor": "divisor / 1.0"}
+    assert all(r["k"] == 1.0 and r["divisor"] == "divisor / 1.0" for r in rows[2:])
 
 
 # ---- the default world: nothing passes -------------------------------------------------------
@@ -63,7 +86,7 @@ def test_the_default_world_passes_nothing_and_writes_the_literal_rule_summary_an
     assert {k: rule[k] for k in ("experiment", "label", "label_2025", "variant", "deciding", "model", "model_id", "model_arms", "recommendation", "rows")} == {
         "experiment": "EXP-191", "label": "POST-HOC (EXP-191, model A)", "label_2025": "2025 NOT blind for widths or models", "variant": "primary", "deciding": True,
         "model": None, "model_id": None, "model_arms": [], "recommendation": "no_change", "rows": []}
-    assert [(r["model"], r["width"]) for r in rule["pass_rows"]] == list(mw.CANDIDATES) and len(rule["pass_rows"]) == 29
+    assert [(r["model"], r["width"]) for r in rule["pass_rows"]] == CANDIDATES and len(rule["pass_rows"]) == 29
     assert rule["pass_rows"][0] == {"model": "M0", "width": "A", "beats": {"2023H2": False, "2024": False, "2025": False},
                                     "breakeven": {"x": 0.25, "production": 0.25, "margin_ok": True}, "lost_structures": 7, "guard_ok": False,
                                     "same_k": False, "passed": False, "fails": DEFAULT_FAILS,
@@ -93,17 +116,23 @@ def test_m3_b_and_q_raw_p_pass_so_m3_b_is_recommended_with_the_hand_counted_rows
     assert summary == {"stage": "report", "model": "M0", "months": 5, "periods": ["2023H2", "2024"], "recommendation": "B", "recommended_model": "M3"}
     assert _pick(rule) == ["M3/B", "Q_raw/P"]  # Q10: Q_raw ranks last, so the earlier M3 wins
     assert rule["model"] == "M3" and rule["model_id"] == "id-M3" and rule["model_arms"] == ["M3"] and rule["recommendation"] == "B"
-    rows = rule["rows"]
-    assert [r["structure"] for r in rows] == list(NAMES)
-    assert all(set(r) == {"structure", "k", "divisor"} for r in rows)  # flatness_se and declined_share are slice S6b's
-    assert rows[0] == {"structure": NAMES[0], "k": 1.5, "divisor": "divisor / 1.5"}  # M3's hand-written B body: k 1.5 is non-default
-    assert rows[1] == {"structure": NAMES[1], "k": 1.0, "divisor": "divisor / 1.0"}
-    assert all(r["k"] == 1.0 and r["divisor"] == "divisor / 1.0" for r in rows[2:])
+    _assert_m3_b_rows(rule["rows"])
     assert "Recommendation: model M3 (M3), width B." in text
     assert RULE_SENTENCE in text
     assert "A candidate passes, so a spread050 run is required; any pass/fail or recommendation difference is reported as sensitive to wide-leg cost (compared by hand)." in text
     labels = _label_above_each_table(text)
     assert len(labels) == 2 and all(line.startswith(f"**{LABEL}**") for line in labels)
+
+
+def test_a_planted_k_change_in_the_m3_b_rule_is_caught_by_the_row_check(tmp_path):
+    out = _out(tmp_path, over={("M3", "B"): PASS_ACCT}, b_bodies={"M3": _m3_b()})
+    _, rule, _ = _run(out)
+    _assert_m3_b_rows(rule["rows"])  # the passing case: the rule as written
+    rows = copy.deepcopy(rule["rows"])
+    assert rows[0]["k"] == 1.5
+    rows[0]["k"] = 1.0  # planted defect: BFLY-P's k changed from 1.5 to 1.0
+    with pytest.raises(AssertionError):
+        _assert_m3_b_rows(rows)
 
 
 def test_only_q_raw_passing_at_p_recommends_p_with_k_one_everywhere(tmp_path):
@@ -112,7 +141,8 @@ def test_only_q_raw_passing_at_p_recommends_p_with_k_one_everywhere(tmp_path):
     assert summary["recommendation"] == "P" and summary["recommended_model"] == "Q_raw"
     assert rule["recommendation"] == "P" and rule["model"] == "Q_raw" and rule["model_arms"] == ["Q_raw"]
     assert _pick(rule) == ["Q_raw/P"]
-    assert len(rule["rows"]) == 7 and all(r == {"structure": r["structure"], "k": 1.0, "divisor": "divisor / 1.0"} for r in rule["rows"])
+    assert [r["structure"] for r in rule["rows"]] == list(SEVEN)
+    assert rule["rows"] == [{"structure": s, "k": 1.0, "divisor": "divisor / 1.0"} for s in SEVEN]
     assert "Recommendation: model Q_raw (Q_raw), width P." in text and RULE_SENTENCE in text
     assert "A candidate passes, so a spread050 run is required" in text
     assert all(line.endswith(f"| {QRAW_NOTE} |") for line in text.splitlines() if line.startswith("| Q_raw |"))
@@ -126,13 +156,54 @@ def test_only_an_e_candidate_passing_recommends_e_with_no_rows(tmp_path):
     assert "Recommendation: model M0 (M0), width E." in text and RULE_SENTENCE in text
 
 
-def test_a_sensitivity_variant_with_a_passer_is_not_deciding_and_says_so(tmp_path):
-    out = _out(tmp_path, over={("M0", "A"): PASS_ACCT}, variant="spread050")
+def test_a_b_body_with_a_distinct_k_per_structure_gives_seven_distinct_rows(tmp_path):
+    ks = (0.5, 0.67, 0.75, 1.0, 1.25, 1.5, 1.75)  # the grid, one value for each structure
+    body = {n: _unit([n], k) for n, k in zip(SEVEN, ks)}
+    out = _out(tmp_path, over={("M3", "B"): PASS_ACCT}, b_bodies={"M3": body})
     summary, rule, text = _run(out)
-    assert summary["recommendation"] == "A" and rule["variant"] == "spread050" and rule["deciding"] is False
-    assert rule["bound"]["fill_model"]["variant"] == "spread050"
-    assert "Variant spread050 is the sensitivity run: the verdict is read on the primary run; this recommendation is not the verdict." in text
-    assert "spread050 run is required" not in text
+    assert summary == {"stage": "report", "model": "M0", "months": 5, "periods": ["2023H2", "2024"], "recommendation": "B", "recommended_model": "M3"}
+    assert rule["rows"] == [
+        {"structure": "BFLY-P", "k": 0.5, "divisor": "divisor / 0.5"},
+        {"structure": "BFLY-P5", "k": 0.67, "divisor": "divisor / 0.67"},
+        {"structure": "CND-PS", "k": 0.75, "divisor": "divisor / 0.75"},
+        {"structure": "CTR5", "k": 1.0, "divisor": "divisor / 1.0"},
+        {"structure": "RAMP7", "k": 1.25, "divisor": "divisor / 1.25"},
+        {"structure": "TWIN-P", "k": 1.5, "divisor": "divisor / 1.5"},
+        {"structure": "TWIN-P5", "k": 1.75, "divisor": "divisor / 1.75"}]
+    assert "Recommendation: model M3 (M3), width B." in text
+
+
+def test_a_d_body_with_two_units_gives_each_unit_its_k_and_the_literal_rule(tmp_path):
+    d = {"T": _unit(["TWIN-P", "TWIN-P5"], 1.5), "C": _unit(["BFLY-P", "BFLY-P5", "CND-PS", "CTR5", "RAMP7"], 0.75)}
+    out = _out(tmp_path, over={("M3", "D"): PASS_ACCT}, d_bodies={"M3": d})
+    summary, rule, text = _run(out)
+    assert summary == {"stage": "report", "model": "M0", "months": 5, "periods": ["2023H2", "2024"], "recommendation": "D", "recommended_model": "M3"}
+    assert rule["model"] == "M3" and rule["recommendation"] == "D" and _pick(rule) == ["M3/D"]
+    assert rule["rows"] == [
+        {"structure": "BFLY-P", "k": 0.75, "divisor": "divisor / 0.75"},
+        {"structure": "BFLY-P5", "k": 0.75, "divisor": "divisor / 0.75"},
+        {"structure": "CND-PS", "k": 0.75, "divisor": "divisor / 0.75"},
+        {"structure": "CTR5", "k": 0.75, "divisor": "divisor / 0.75"},
+        {"structure": "RAMP7", "k": 0.75, "divisor": "divisor / 0.75"},
+        {"structure": "TWIN-P", "k": 1.5, "divisor": "divisor / 1.5"},
+        {"structure": "TWIN-P5", "k": 1.5, "divisor": "divisor / 1.5"}]
+    assert "Recommendation: model M3 (M3), width D." in text
+
+
+def test_the_pass_rows_and_the_table_read_each_breakeven_from_its_own_2025_stat(tmp_path):
+    xs = {("M0", "P"): 0.30, ("M0", "A"): 0.33, ("BC", "A"): 0.40, ("M3", "B"): 0.20}  # the 2025 breakeven x of each, others 0.25
+    out = _out(tmp_path, xs=xs)
+    summary, rule, text = _run(out)
+    assert summary["recommendation"] == "no_change"
+    rows = {(r["model"], r["width"]): r for r in rule["pass_rows"]}
+    # the production breakeven is M0 at P's 2025 x (0.30); the margin is 0.05 over it
+    assert rows[("M0", "A")]["breakeven"] == {"x": 0.33, "production": 0.30, "margin_ok": True}
+    assert rows[("BC", "A")]["breakeven"] == {"x": 0.40, "production": 0.30, "margin_ok": False}
+    assert rows[("M3", "B")]["breakeven"] == {"x": 0.20, "production": 0.30, "margin_ok": True}
+    # the table's two breakeven columns: the row's own 2025 x, then the production x
+    assert "| M0 | A | -100.00 | -100.00 | -100.00 | False | False | False | 0.330 | 0.300 | 7 | False | not_beat_2025;not_beat_2023H2;not_beat_2024;guard;not_positive_2025;positive_periods | - |" in text
+    # the reference line: both breakeven columns are (M0, P)'s 2025 x, so they are equal here
+    assert "| M0 | P | 10.00 | 10.00 | -5.00 | - | - | - | 0.300 | 0.300 | - | - | - | reference |" in text
 
 
 def test_a_shared_run_takes_its_stages_from_the_run_model_and_writes_no_m3_directory(tmp_path):
@@ -146,6 +217,15 @@ def test_a_shared_run_takes_its_stages_from_the_run_model_and_writes_no_m3_direc
     assert "M3" not in rule["bound"]["inner_summaries"] and "Shared model runs: M3 runs as M0 (shared model_id)." in text
 
 
+def test_a_sensitivity_variant_with_a_passer_is_not_deciding_and_says_so(tmp_path):
+    out = _out(tmp_path, over={("M0", "A"): PASS_ACCT}, variant="spread050")
+    summary, rule, text = _run(out)
+    assert summary["recommendation"] == "A" and rule["variant"] == "spread050" and rule["deciding"] is False
+    assert rule["bound"]["fill_model"]["variant"] == "spread050"
+    assert "Variant spread050 is the sensitivity run: the verdict is read on the primary run; this recommendation is not the verdict." in text
+    assert "spread050 run is required" not in text
+
+
 # ---- refusals: each names its own reason, and neither output exists afterwards ------------------
 
 def test_another_models_outer_summary_missing_refuses_model_stage_missing_and_names_it(tmp_path):
@@ -153,26 +233,44 @@ def test_another_models_outer_summary_missing_refuses_model_stage_missing_and_na
     (out / "models" / "N-log" / "receipts" / "outer_summary.json").unlink()
     with pytest.raises(Refusal) as caught:
         report.run(out, prereg=lambda: RECEIPT)
-    assert caught.value.details["reason"] == "model_stage_missing" and "N-log/outer" in str(caught.value)
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT" and caught.value.details["reason"] == "model_stage_missing" and "N-log/outer" in str(caught.value)
     assert not (out / "REPORT.md").exists() and not (out / "proposed_rule.json").exists() and not list(out.glob("*.tmp"))
 
 
-@pytest.mark.parametrize("stage, change", [
-    ("inner", lambda b: {"inputs_hash": "OTHER"}),
-    ("inner", lambda b: {"fill_model": {**FILL_BINDING, "variant": "spread050"}}),
-    ("inner", lambda b: {"population_receipt": "OTHER"}),
-    ("inner", lambda b: {"model_id": "id-X"}),
-    ("inner", lambda b: {"stats": {w: cell for w, cell in b["stats"].items() if w != "B"}}),
-    ("outer", lambda b: {"inner_summary": "0" * 64}),
-    ("outer", lambda b: {"tunings": {**b["tunings"], "A": "0" * 64}}),
-    ("outer", lambda b: {"results": {w: {p: v for p, v in cell.items() if p != "2025"} for w, cell in b["results"].items()}}),
-], ids=["inputs_hash", "fill_variant", "population_receipt", "model_id", "width_missing_from_stats", "outer_inner_summary",
-        "outer_tunings", "period_missing_from_outer_results"])
-def test_a_non_m0_stage_that_does_not_bind_refuses_population_changed(tmp_path, stage, change):
+@pytest.mark.parametrize("stage, change, check", [
+    ("inner", lambda b: {"stage": "outer"}, "stage"),
+    ("inner", lambda b: {"model": "M1"}, "model"),
+    ("inner", lambda b: {"population_receipt": "OTHER"}, "population_receipt"),
+    ("inner", lambda b: {"population_sha256": "0" * 64}, "population_sha256"),
+    ("inner", lambda b: {"fill_model": {**FILL_BINDING, "variant": "spread050"}}, "fill_model"),
+    ("inner", lambda b: {"inputs_hash": "OTHER"}, "inputs_hash"),
+    ("inner", lambda b: {"model_id": "id-X"}, "model_id"),
+    ("inner", lambda b: {"results": {w: cell for w, cell in b["results"].items() if w != "B"}}, "results labels"),
+    ("inner", lambda b: {"results": {w: {p: v for p, v in cell.items() if p != "2024"} for w, cell in b["results"].items()}}, "results periods"),
+    ("inner", lambda b: {"stats": {w: cell for w, cell in b["stats"].items() if w != "B"}}, "stats labels"),
+    ("inner", lambda b: {"stats": {w: {p: v for p, v in cell.items() if p != "2024"} for w, cell in b["stats"].items()}}, "stats periods"),
+    ("outer", lambda b: {"stage": "inner"}, "stage"),
+    ("outer", lambda b: {"model": "M1"}, "model"),
+    ("outer", lambda b: {"population_receipt": "OTHER"}, "population_receipt"),
+    ("outer", lambda b: {"population_sha256": "0" * 64}, "population_sha256"),
+    ("outer", lambda b: {"fill_model": {**FILL_BINDING, "variant": "spread050"}}, "fill_model"),
+    ("outer", lambda b: {"inputs_hash": "OTHER"}, "inputs_hash"),
+    ("outer", lambda b: {"model_id": "id-X"}, "model_id"),
+    ("outer", lambda b: {"inner_summary": "0" * 64}, "inner_summary"),
+    ("outer", lambda b: {"tunings": {**b["tunings"], "A": "0" * 64}}, "tunings"),
+    ("outer", lambda b: {"results": {w: cell for w, cell in b["results"].items() if w != "B"}}, "results labels"),
+    ("outer", lambda b: {"results": {w: {p: v for p, v in cell.items() if p != "2025"} for w, cell in b["results"].items()}}, "results periods"),
+    ("outer", lambda b: {"stats": {w: cell for w, cell in b["stats"].items() if w != "B"}}, "stats labels"),
+    ("outer", lambda b: {"stats": {w: {p: v for p, v in cell.items() if p != "2025"} for w, cell in b["stats"].items()}}, "stats periods"),
+], ids=["inner-stage", "inner-model", "inner-population_receipt", "inner-population_sha256", "inner-fill_model", "inner-inputs_hash", "inner-model_id",
+        "inner-results-labels", "inner-results-periods", "inner-stats-labels", "inner-stats-periods",
+        "outer-stage", "outer-model", "outer-population_receipt", "outer-population_sha256", "outer-fill_model", "outer-inputs_hash", "outer-model_id",
+        "outer-inner_summary", "outer-tunings", "outer-results-labels", "outer-results-periods", "outer-stats-labels", "outer-stats-periods"])
+def test_a_non_m0_stage_that_does_not_bind_refuses_population_changed(tmp_path, stage, change, check):
     out = _out(tmp_path)
     path = out / "models" / "BC" / "receipts" / f"{stage}_summary.json"
     _rewrite(path, **change(receipts.load_receipt(path)))
-    _refused_as(out, "population_changed")
+    _refused_as(out, "population_changed", text=f"the {stage} summary of BC does not bind this population (check {check})")
 
 
 def test_a_tuning_receipt_remade_self_consistently_refuses_tuning_receipt_changed(tmp_path):
@@ -181,23 +279,23 @@ def test_a_tuning_receipt_remade_self_consistently_refuses_tuning_receipt_change
     header = {k: v for k, v in receipts.load_receipt(path).items() if k not in ("content_hash", "body")}
     path.unlink()
     receipts.write_receipt(path, {**header, "body": {"all": {"k": 2.0, "flags": [], "members": [], "scores": {}}}})
-    _refused_as(out, "tuning_receipt_changed")
+    _refused_as(out, "tuning_receipt_changed", text="tuning receipt B of M3 is not the one its inner summary binds")
 
 
 def test_a_missing_tuning_receipt_keeps_its_own_reason(tmp_path):
     out = _out(tmp_path)
     (out / "models" / "Q_raw" / "receipts" / "tuning_D.json").unlink()
-    _refused_as(out, "tuning_receipt_missing")
+    _refused_as(out, "tuning_receipt_missing", text="tuning_D.json is missing")
 
 
-def test_the_report_succeeds_without_any_scored_directory_but_m0s_inner_files(tmp_path):
-    """The report reads no outer scored file: with every model's scored directory gone except M0's inner month files, the rule is still written, with rows."""
+def test_the_report_reads_no_outer_scored_file_and_no_other_models_scored_directory(tmp_path):
+    """The report reads no outer scored file: with every other model's scored directory gone and M0's 2025-02 outer file gone (M0's inner month files kept), the rule is still written, with rows."""
     out = _out(tmp_path, over={("M3", "B"): PASS_ACCT}, b_bodies={"M3": _m3_b()})
     for m in ("BC", "M3", "E-log", "N-log", "Q_raw"): shutil.rmtree(out / "models" / m / "scored")
     (out / "models" / "M0" / "scored" / "2025-02.parquet").unlink()
     summary, rule, text = _run(out)
     assert summary["recommendation"] == "B" and summary["recommended_model"] == "M3"
-    assert _pick(rule) == ["M3/B"] and rule["rows"][0] == {"structure": NAMES[0], "k": 1.5, "divisor": "divisor / 1.5"}
+    assert _pick(rule) == ["M3/B"] and rule["rows"][0] == {"structure": "BFLY-P", "k": 1.5, "divisor": "divisor / 1.5"}
     assert RULE_SENTENCE in text
 
 
@@ -212,4 +310,5 @@ def test_a_receipt_with_other_windows_periods_refuses_windows_invalid_before_any
     with pytest.raises(OpsError) as caught:
         report.run(tmp_path / "out", prereg=lambda: receipt)  # an out dir with no stage at all: the windows refusal comes first
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC" and caught.value.problem.details["reason"] == "windows_invalid"
+    assert "the pass bar covers only the registered periods and their date boundaries (#3326)" in str(caught.value)
     assert not (tmp_path / "out").exists()
