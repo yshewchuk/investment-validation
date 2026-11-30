@@ -1,0 +1,162 @@
+id: "EXP-192"
+title: "Earnings-move quantile model (Stage A), widened to the backfilled years (post-hoc)"
+hypothesis: "Can one model beat production's per-event |move| distribution?"
+type: distribution_skill
+strategy: "*"
+price_source: "none: Stage A prices nothing"
+design: "guides/size_quantile_move_design.md section 13; guides/experiment_widening_design.md"
+data_snapshot: "sealed, unrun SIZE v15 panel and records, read by content hash"
+preregistered_at: "TBD-at-leaving-draft"
+selection_binding: "pre_selection"
+post_hoc: true
+post_hoc_note: "POST-HOC: written after EXP-190's 2023H2-2025 Stage A results (the registered not_passed result and Amendment 1's re-read) and EXP-188's and EXP-189's results on those years were seen. Not a pre-registered test; no period is blind. EXP-190's spec, PLANNED rows, receipts, reports and Y0=2023 result are not edited. Store change: the research store was fully re-captured for 2016-2025 from shadow generation 106, snap_edfda0239eb7feede2f5e06977fa8a57; v15 reads the child snapshot that the chain's bounds step publishes (pinned_inputs.snapshot_id)."
+widens:
+  experiment_id: "EXP-190"
+  spec_file: "experiments/EXP-190_size_quantile_move/spec.yaml"
+  decisions: "user, 2026-11-28, widening design section 9 defaults: Q5 widen the scored periods with proportional quarter thresholds; Q7 new experiment id. Stage A rules are EXP-190's original registered Stage A rules except where this file differs."
+windows:  # Y0 comes from the Y0 report; while any value is TBD the runner refuses windows_invalid
+  data_start: "TBD-from-chain"
+  emit_from: "TBD-from-chain"
+  inner_end: "2025-01-01"
+  outer_year: 2025
+  periods: "TBD-from-chain"
+pinned_inputs:
+  snapshot_id: "TBD-from-chain"
+  crush_snapshot_id: "TBD-from-chain"
+  production_hash: "TBD-from-chain"
+  plan_id: "TBD-from-chain"
+  panel_id: "TBD-from-chain"
+  sealed_binding: "TBD-from-chain"
+  check: "no code compares these fields with what a run loads. Before the full run the supervisor compares snapshot_id, plan_id, panel_id and y0.sealed_binding with the smoke's run_inputs.json, and crush_snapshot_id and production_hash with the sources config the smoke used; any difference stops. (The smoke's top-level sealed_binding is the ticker subset's and is not compared.)"
+check_receipts:
+  w0a_coverage_content_hash: "TBD-from-W0a"
+  w0b_receipt_sha256: "TBD-from-W0b"
+open_questions:
+  scored_share_denominator: "OPEN for the user; this spec cannot leave draft or be registered until it is answered. See stage_a.scored_share_denominator and design section 13.4."
+
+constraints:
+  - "Nothing enters STRUCTURES, the registry or the board"
+  - "No holdout reads: shared population admission first, labels by admitted event key only; --no-ledger for non-recorded runs; one heavy job at a time under bounded_run"
+  - "Stage A only: no Stage B run, arm or verdict belongs to this id"
+
+target: {column: abs_move, units: percent_points, lead: 1}
+levels: [0.1, 0.25, 0.4, 0.5, 0.6, 0.75, 0.9]
+note: "every quantile uses numpy's default linear method; no coverage guarantee. The 500-event minima (calibration, S z_q, level_width_L, B2 donors), the 30 tail donors (user, 2026-11-26) and min(20, n // 100) L bins are pre-registered judgement values: no derivation or study supports them; fixed before any quantile-model run"
+features:
+  panel: "sealed, unrun v15 panel"
+  set: HMOSXLP
+  m0_forecast_is_feature: false
+  missing: "native NaN"
+  row_masks: "the sealed v15 panel's"
+  dictionary: "hash binds to sealed v15 plan; nothing rebuilt"
+
+m0_causality:
+  rule: "user, 2026-11-29 (issue 3219; replaces the default of widening design section 9 Q3): a pre-2023 M0 forecast counts only if its weights were fitted on data dated before the event (training rows and fit cutoff, walk-forward per fold). W0b checks pred_abs_move and pred_iv_crush_30. W0b must pass for every year 2016-2025 before the PLANNED row (stored 2015 reads are allowed, Q10). A failing year does not pass: no PLANNED row, return to the user; a causal retrain is a separate slice. The guard does not read W0b; this is a supervisor step."
+  accepted_look_ahead: "the champion's features and hyperparameters were chosen with later data; a month's model may train on a label printed after an early-month event's entry close (W0b counts these and does not fail on them)"
+
+walk_forward:
+  folds: "annual; refit yearly per level and configuration"
+  range: "Y0 through 2025"
+  y0_rule: "earliest year where every year Y0..2025 has at least chain_share_min admitted panel events with stored entry and exit option chains, and at least training_years_min earlier calendar years of training rows. A year counts only with at least one label training_labels qualifies (usable labels, after v14's label-end cutoff and embargo; user, 2026-11-26); these label reads are allowed before registration. A year whose annual_folds raises POPULATION_COLLAPSED fails the test and does not refuse the report. No year qualifies: refuse, reason y0_none, no fits, no report"
+  y0_late: "Y0 is not known yet (TBD-from-chain): the supervisor runs the Y0 report on the sealed v15 panel (experiments.size_quantile_y0.y0_report, a library call with no command line) before the PLANNED row. The runner refuses windows_invalid, before any artifact, if the Y0 it computes differs from the year of windows.emit_from, for the smoke and the full run. A Y0 after 2023 adds no scored period to EXP-190's: stop and return to the user, no registration; the guard does not enforce this stop, it is a supervisor step only"
+  chain_share_min: 0.45
+  chain_share_min_disclosure: "carried from EXP-190: chain_share_min lowered from 0.50 (a judgement value set before coverage was counted) to 0.45 by the user on 2026-11-27, after EXP-190's Y0 coverage count on the pre-backfill store. No outcome or score was read. For this id, a year 2016-2025 whose W0a chain share is under 0.45 goes to the user before the PLANNED row (widening design section 2)."
+  training_years_min: 3
+  label_rule: "training row needs label available before fold cutoff (data dates, never computed_at)"
+  check: "the runner refuses unless its fold rule reproduces every sealed v15 fold's training id list (fold_parity_mismatch); the sealed years come from the v15 plan"
+
+arms:
+  Q: {role: eligible, rule: "one quantile HGB per level and fold, sorted, then causally calibrated"}
+  Q_raw: {role: eligible, rule: "one quantile HGB per level and fold, sorted, floored at 0, uncalibrated"}
+  S: {role: reported, can_pass: false, rule: "q = median + scale * z_q. Both HGBs use the configuration grid.selection chooses for year Y; S runs no selection of its own. Median: absolute_error HGB. Scale: second HGB, loss absolute_error (conditional median), on out-of-fold |y - median| in year-blocked expanding folds within training rows; every training-row year that has an earlier training row gets out-of-fold predictions, from a fit trained only on labels available before that year. scale = max(scale, 0.5) both when standardising and in q; report MUST print, per year, the share of events where this floor binds (distribution_tails' binding-share report). z_q from S's own earlier out-of-sample standardised residuals ((y - median) over the floored scale), labels available before cutoff (start of month m); trailing 12 months, refreshed monthly (same as Q); at least 500 events, else unscored (scale_burn_in); Y0 unscored. Raw = median + scale * z_q; scored after sort and floor at 0; crossing rate on raw."}
+
+grid:
+  axes: {max_leaf_nodes: [7, 15], min_samples_leaf: [300, 1000]}
+  fixed: {learning_rate: 0.03, l2_regularization: 10.0, max_iter: 3000, early_stopping: true, validation_fraction: 0.1, n_iter_no_change: 10, tol: 1.0e-07, random_state: 0}
+  selection: "one configuration for all levels. Year Y: lowest event-weighted mean 7-level pinball of raw sorted outputs over out-of-sample years Y0..Y-1, counting labels available before Y's cutoff. Y0 uses leaves 7, leaf 300. Ties: fewer leaves, then larger leaf."
+
+non_crossing: "sort the seven outputs per event; Q_raw is the sorted output floored at 0"
+calibration:
+  frequency: monthly
+  window_months: 12
+  min_events: 500
+  method: linear
+  rule: "pool: out-of-sample events dated in the window_months before month m begins, labels available before m began; each at its own year's chosen configuration (what was actually forecast). delta_q is empirical q-quantile of signed errors y - qhat_q on sorted, unfloored predictions (never floored first); add delta_q to unfloored qhat_q, sort, then floor at 0. Under min_events: unscored (calibration_burn_in)"
+distribution_tails:
+  min_donors: 30
+  floor: 0.5
+  interpolation: "inverse CDF linear between knots, per arm from its own predictions"
+  rule: "tail pool fixed at start of each month (calibration pool's events rule). Above 0.9: d = (y - q90) / max(q90 - q50, floor) over donors with y > q90; Q(u) = q90 + s_hi * quantile(d, (u - 0.9)/0.1). Below 0.1: d = (y - q10) / max(q50 - q10, floor) over donors with y < q10; Q(u) = max(0, q10 + s_lo * quantile(d, u/0.1)). Event's own s_hi = max(q90 - q50, floor), s_lo = max(q50 - q10, floor). numpy linear; a jump at the knots is allowed. Under min_donors in a tail: tail_pool_thin removes the event from that arm's CRPS ONLY; it keeps its quantiles and stays scored on every other metric and rule, level-width history included (user, 2026-11-26); the report counts CRPS exclusions per arm and year"
+  floor_report: "0.5 floor is a user decision (2026-11-26: keep 0.5 floor and report): report MUST print, per arm and year, the share of events where the 0.5 floor binds, for the event width and for the donor normalisation; for arm S also the scale-floor share (arms.S)"
+zero_median:
+  threshold: 1.0e-09
+  rule: "ratio over q50 (W / q50) undetermined when q50 <= threshold: counted zero_median, never 0/0; quantiles stay valid."
+
+baselines:
+  B0: {name: "production forecast + ResidualPool (bar)", rule: "stored tier-4 pred_abs_move; full-history ResidualPool, strictly earlier, from eligible donors only (baselines.donor_eligibility); quantiles of max(f + err_move, 0) over the exact rows draw samples: forecast bucket, or whole earlier pool when bucket under MIN_POOL; refused draw unscored"}
+  B1: {name: "M0 with v14 band", rule: "size_distribution.v1 residual-ratio band, max(f, 0.05) * Q_q(y / max(pool_f, 0.05)), parity-tested at shared levels; monthly M0 donor pool, labels before the month, full history; user decision (2026-11-26): the v14 bucket rule: v14 quintile buckets of the forecast with the 20-row floor, below which the event is unscored (pool_too_small)"}
+  B2: {name: "option-implied", rule: "panel implied_move times trailing earlier quantiles of y / implied_move: trailing 12 months, at least 500 donors, anchored at month start with labels before it; donors with null, zero, negative or non-finite implied_move dropped and counted; event abstains if its own is invalid"}
+  B3: {name: "best v15 point model, own pool", rule: "not_testable (selection_absent): selection_binding is pre_selection, v15 has no selection record, the record is never read and no point model is bound. B3 gates nothing"}
+  donor_eligibility: "B0 and B3 residual-pool donors, Stage A (user, 2026-11-27): a donor counts only if its label's available_as_of_date is on or before the target's lead-1 decision date (the source_session_ceiling of the sealed target's horizon-1 forecast); data dates, never computed_at; still strictly earlier by event date. Filter before the pool is formed, so bucket edges, the MIN_POOL fallback and sampled rows use eligible donors only; a pool then too small is the same refused draw (unscored, counted). A target without that date refuses EXPERIMENT_IDENTITY_CONFLICT before any fit; no report. Experiment-side only: experiments/size_pnl_pool.py, engine/pnl_sim.py and EXP-188/189 files do not change"
+
+stage_a:
+  min_scored_share: 0.80  # per period/arm; below: not_testable (scored_share_below_floor); always reported
+  scored_share_denominator: "all admitted events in the period (settlements.s4), as EXP-190 registered it and as run_stage_a implements it. EXP-190's Amendment A1 (post-hoc, denominator of events B0 scored) is a report-only re-read pinned to one stored run and is not carried. OPEN: open_questions.scored_share_denominator"
+  settlements:
+    status: "widening of EXP-190's settlements 1-9 (design section 5), unchanged except the quarter count in s5"
+    s1: "Spearman bootstrap: in a used cell of n events with rank residuals rW, re, each event gets n * rW * re / sqrt(sum(rW^2) * sum(re^2)), 0 in a zero-W cell (L alike); size_pnl_contrast ticker bootstrap on these and on the W minus L per-event difference; ranks and residuals fixed across resamples; seed a parameter, default 188"
+    s2: "tercile difference within each cell (top minus bottom tercile mean e), weighted by cell event count; zero-residual cell counts 0; ordered by residual, ties by event id, np.array_split; pooled-event tercile table report only"
+    s3: "level-width burn-in removes an event only from conditional tests (W, L, B0 comparison); it stays in accuracy and coverage"
+    s4: "min_scored_share per period and arm; denominator all admitted events in the period; numerator admitted events scored by both arm and B0; below: not_testable (scored_share_below_floor); always reported. An admitted in-period event with no qualified label counts in the denominator and is never paired or scored (user, 2026-11-26, option B; no admitted_label_missing refusal); the report counts these per year"
+    s5: "a period with no paired event or no usable cell, or a bootstrap with under two groups: arm not_testable; a missing quarter does not count towards a quarter requirement, which stays a share of all stage_a.quarters"
+    s6: "cell where e varies but its residual is all zero: skipped for both W and L, own count"
+    s7: "L edges: numpy linear quantiles with duplicates removed; a value on an edge goes to the lower bin, earlier and current alike; if ties leave the event's bin with no earlier y: no L (level_width_empty_bin), treated as s3"
+    s8: "CRPS uses the distribution_tails rule for every arm; the metric integrates each event's piecewise-linear (u, x) quantile function exactly"
+    s9: "crossing rate: share of events where any neighbouring pair of raw quantiles is strictly out of order. For Q too, raw means the unsorted fit outputs (user, 2026-11-26)"
+  population: "events where judged arm and B0 both have output; drops counted by reason and year; B1-B3 on common subsets"
+  periods: "TBD-from-chain"
+  quarters: "TBD-from-chain"
+  quarter_thresholds: "n = stage_a.quarters; accuracy needs ceil(0.8 n) quarters, calibration_guard ceil(0.5 n) (experiments.size_quantile_arm_tables.required_quarters)"
+  baseline_tables: "B1-B3 and S get same tables"
+  metrics: "per period, quarter, pooled, per arm: pinball per level and mean; coverage of p25-p75 and p10-p90 (inclusive) and each level; full-distribution CRPS; raw crossing rate; median width q75 - q25; MAE of p50 beside M0's and M3's"
+  conditional_tests:
+    cells: "quarter x B0's bucket index"
+    width: "W = q75 - q25"
+    error: "e = |y - q50|"
+    skipped: "cells under 30 events or with constant e (counted)"
+    residualisation: "ranks of W and e each linearly residualised on q50's rank within cells; W residual of zero (within 1e-9) scores correlation 0 and tercile difference 0"
+    tests: "partial Spearman of W and L with e within cells, event-weighted, ticker bootstrap, B0's value beside; W-residual terciles pooled by period (mean e, realised IQR of y, both coverages). Reported only: W / q50 version and unconditional width terciles."
+  level_width_L:
+    min_events: 500
+    bins: "min(20, n // 100) equal-count bins of earlier q50, per month, from arm's own out-of-sample (q50, y) pairs"
+    value: "p75 minus p25 of earlier y in event's q50 bin (end bin outside edges)"
+    burn_in: "under min_events: event leaves only conditional tests, W, L, B0 (level_width_burn_in)"
+    tests: "L goes through same tests on same events and cells as W"
+  pass_rule:
+    - "accuracy: arm's mean pinball below B0's in each period and in at least ceil(0.8 n) of the n quarters; for per-event difference (arm minus B0), 90% percentile bootstrap intervals by quarter and by ticker lie below 0"
+    - "conditional_sharpness: in each period W's partial Spearman positive and exceeds L's, and W's wide-minus-narrow tercile difference in mean e positive and exceeds L's; pooled over periods, ticker intervals for W's Spearman and W minus L both lie above 0"
+    - "calibration_guard: for each band, |coverage - nominal| no worse than B0's in at least ceil(0.5 n) of the n quarters"
+  bootstrap: {resamples: 10000, interval_percentile: 90, seed: "fixed"}
+  flags: "pooled pinball loss to B1, B2 or B3 is flagged in headline, not gated. Each baseline has its own common subset (events scored by the arm, B0 and that baseline), so one baseline's gaps never shrink another's (issue 3042 item 1, owner default, user 2026-11-26)"
+  verdict: "Stage A passes if Q or Q_raw passes. With no passing arm, Stage A is not_passed (not_testable stays for a Q_raw fit failure), each arm labelled and reasons listed. Two eligible arms give two tries, uncorrected. This id has no Stage B: a pass opens nothing, and any use of it is a separate user decision."
+  selection_period_disclosure: "POST-HOC widened run (EXP-192). EXP-190's 2023H2-2025 Stage A results, and EXP-188's and EXP-189's results on those years, were seen before this spec. The research store was fully re-captured for 2016-2025, so 2023H2-2025 numbers can differ from EXP-190's through the store, the selected configurations and the calibration history; EXP-190's Y0=2023 report stays its registered result. The grid for year Y uses earlier years; the feature set and grid values used 2023-2024. No feature set, grid value, configuration or baseline identity was selected by scoring 2025 (baselines are B0-B3; B3 is not_testable here). 2025 is not a clean test or holdout. M0 look-ahead remains: the production champion's features and hyperparameters were chosen with later data, and a month's tier-4 model may train on a label printed after an early-month event's entry close (count of such labels: TBD-from-W0b). Fill-date caveat: not applicable, Stage A uses no fill model. Only the forward period after the data end is independent."
+  anchor_disclosure: "calibration, tail, level-width, arm S's z_q, B1 and B2 pools are cut at the start of the event's month, not at each event's decision date, so an event decided before its month anchor can use labels not available at that decision. Annual folds are cut at the earlier of 1 January and every evaluation forecast's source_session_ceiling, so the yearly fits (Q_raw's seven quantiles) have no such gap; Q's monthly calibration and every arm's tails do. B0 and B3 residual pools are cut at the decision date, so the two sides are not cut alike, and for those events this can favour the judged arm. Disclosed, not fixed (user, 2026-11-27)"
+
+failure_semantics:
+  R1: "order: pre-registration guard (spec file, id, id free and own directory, stage_b settled, PLANNED row, spec hash, preregistered_at), --tickers and out-dir arguments, unchanged spec hash, windows block (windows_invalid), selection_binding, sources config, catalog and store, the sealed panel load (registration, plan, panel binding, driver seal, dictionary, snapshot, admitted population), the config's snapshot id, the crush snapshot, tables and production hash, production rows, B3 binding (reads no selection), then the Y0 report (y0_none) and its match with windows (windows_invalid); all before any artifact. A full run also refuses stage_a_years_invalid, before any artifact, unless the last sealed year is windows.outer_year. Panel, folds, dictionary or M0 not binding: EXPERIMENT_IDENTITY_CONFLICT; nothing rebuilt or imputed. An absent B3 is not_testable, not a refusal."
+  fit_failed: "fold's arm is fit_failed, no retry. One failed fit (any level or configuration) fails the whole year. The Q walk runs years in order and stops at the first fit_failed year: later years are neither selected nor fitted, so no grid selection reads a failed year; none is skipped or substituted. The walk's source is Q_raw (Q derives from it), so a Q_raw fit failure makes the whole of Stage A not_testable, even for a year before the judged periods. Only a ValueError from fitting is fit_failed; a memory-limit refusal is not: it refuses RESOURCE_LIMIT_EXCEEDED and publishes no receipt for that year. Receipts are published whole or not at all; a rerun replays published ones, fit_failed included. Calibration failure affects Q only. The stop and not_testable rule is a user decision (2026-11-26)."
+  abstention: "burn-in (except level-width, see level_width), non-finite output: unscored (an abstention, not 'no'), counted; leaves paired population. A thin tail pool is not an abstention: CRPS only (distribution_tails)."
+  baseline_abstention: "B1 pool_too_small; B2 under 500 donors or invalid own implied_move: that baseline is unscored for the event, counted; its common-subset tables drop it. B2 donor with null, zero, negative or non-finite implied_move: dropped from the pool and counted"
+  level_width: "burn-in or empty bin: no L, counted; only conditional tests"
+  R2: "quarter or year chunks. Memory limit (user decision, 2026-11-26; peak not yet measured): one heavy process on a 13 GiB box; the real-data entry point (experiments/size_quantile_run) wraps the whole run in experiments.memory_guard.rss_watchdog(8 * 2**30): the run's own VmRSS, sampled every 50 ms, above 8 GiB raises MemoryError, refused RESOURCE_LIMIT_EXCEEDED; no partial report, complete fit receipts stay. bounded_run --heavy --max-rss-gb 9 is the untyped backstop above it. No wall-clock limit; receipt byte caps are separate. Late failure: no summary or report; completed fit receipts stay. Widening design section 7 estimates 8-13 h for the wide run (unmeasured); raising the 8 GiB watchdog needs the user."
+  R3_R4: "fixed seeds; receipts atomic, immutable, bound to inputs; run_inputs.json binds the spec hash, windows block, plan, panel and snapshot ids; changed input refuses"
+  R5: "arm ids hash source, level set and configuration"
+  R6: "causality: fits, selection, calibration, tail, level-width and baseline pools use data available before fold or month (B0 and B3 residual pools: the stricter decision-date cut, baselines.donor_eligibility); month's predictions written before its labels are read"
+
+code_alignment: "widening slices W5 (#3242: sealed years from the plan, new-id spec path), W6 (#3275: B3 pre-selection), W7 (#3294: periods and quarter thresholds from windows) and W9 (#3214: decode caps) are merged; the PR adding this spec changes no production code"
+real_data_order: "1 chain (seals v15, no fits); 2 W0a coverage report; 3 W0b look-ahead check passes; 4 Y0 report on the sealed v15 panel; 5 fill every TBD, answer open_questions, set preregistered_at, leave draft, merge; 6 the supervisor appends the PLANNED row; 7 50-ticker --no-ledger smoke (a real-data fit); 8 full run in a fresh out-dir from that commit. Before the row: sealed-record binding, panel and chain counts, the Y0 report and training-id parity (with their label reads) are allowed; no model fit on real data and no score of any arm or baseline against realised moves. No holdout reads. Never register while a run from older code has stages left. No agent writes LEDGER.csv."
+stage_b:
+  status: settled
+  widened: false
+  note: "Stage B is not widened (widening design section 5) and no part of it belongs to this id. status: settled is the value the unchanged guard requires; here it records only that this spec has no Stage B decision to wait for. This spec has no f6_complete amendment, so Stage B's own gate (stage_b_amendment_pending) refuses it."
+amendments: []
