@@ -1184,6 +1184,8 @@ def _action_decision_replay(parameters, root):
     rows = json_safe(frame.to_dict(orient="records"), round_to=None)
     for row in rows:
         row["row_id"] = _score_row_id(row)
+    # Keys include event_date and come from score.json rows, so a pre-session row that
+    # legacy_score dropped (#2170) can never be replayed.
     eligible_keys = {_population_key(row) for row in population}
     replayed = [row for row in rows if _population_key(row) in eligible_keys]
     worker_progress.step_end("replay", units=len(eligible_tickers))
@@ -1373,7 +1375,9 @@ def _action_render(parameters, root):
     artifact placed at its legacy path, the bound ledger generation staged as
     ``legacy/ledger`` (never the mutable staged copy), and ``meta``/``health``
     built from those same legacy helpers — mirroring
-    ``engine/dashboard/nightly.py:1580-1622``.
+    ``engine/dashboard/nightly.py:1580-1622``. After a finality walk-back the render
+    window is widened to the planned end (#2170), a deliberate departure from the
+    legacy nightly's horizon.
     """
     import tarfile
 

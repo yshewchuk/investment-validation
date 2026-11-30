@@ -1,9 +1,10 @@
 """Issue #2170: ``legacy_score`` keeps the planned event window after a finality walk-back.
 
 Drives the real ``legacy_adapter._action_score`` and ``_action_decision_replay`` through the
-real ``engine.score.score_calendar``. Only the scorer, the feature load, the events read and
-the strike ladder are stubbed (the harness of ``test_generated_population``). Every expected
-population key below is a hand-written literal.
+real ``engine.score.score_calendar``. Only the scorer, the feature load, the events read, the
+strike ladder and ``_check_features_current`` are stubbed (the harness of
+``test_generated_population``). One refusal test and the replay test replace ``score_calendar``
+itself with a stub. Every expected population key below is a hand-written literal.
 """
 from __future__ import annotations
 
@@ -45,11 +46,11 @@ CHOOSER_KEYS = {"BBB|DYN-SV|2026-10-30", "CCC|DYN-SV|2026-12-04"}
 REFUSED_MESSAGE = "score population differs from planned inputs"
 
 
-def _events():
+def _events(extra=()):
     """``earnings_events`` rows: AAA the day before, BBB on the requested session, CCC on the
-    planned window end, DDD beyond it."""
+    planned window end, DDD beyond it, plus any ``extra`` (ticker, day) pairs."""
     rows = [("AAA", "2026-10-29"), ("BBB", "2026-10-30"), ("CCC", "2026-12-04"),
-            ("DDD", "2026-12-05")]
+            ("DDD", "2026-12-05"), *extra]
     return pd.DataFrame([{"event_id": f"{ticker}_{day}", "ticker": ticker,
                           "event_date": pd.Timestamp(day), "session": "AMC"}
                          for ticker, day in rows])
@@ -79,13 +80,17 @@ class _FakeScorer:
                            session=request.session, spot=100.0, exp_pnl_sim=0.01)
 
 
-def _run_score(monkeypatch, tmp_path, *, finality_date, population, score_stub=None):
-    """Run the real ``_action_score`` on the synthetic events and return the strike-ladder frames."""
+def _run_score(monkeypatch, tmp_path, *, finality_date, population, score_stub=None,
+               extra_events=()):
+    """Run the real ``_action_score`` on the synthetic events and return the strike-ladder frames.
+
+    ``extra_events`` is an optional list of (ticker, day) pairs added to the events read; each
+    such ticker is also passed as a scoring ticker."""
     import engine.dashboard.nightly as nightly_module
     import engine.features as features_module
     import engine.score as score_module
 
-    frame = _events()
+    frame = _events(extra_events)
     ladder_frames = []
 
     def fake_ladder(scored, **kwargs):
@@ -103,7 +108,8 @@ def _run_score(monkeypatch, tmp_path, *, finality_date, population, score_stub=N
         monkeypatch.setattr(score_module, "score_calendar", score_stub)
     (tmp_path / "finality.json").write_text(json.dumps(_finality(finality_date)))
     legacy_adapter._action_score({
-        "tickers": ["AAA", "BBB", "CCC", "DDD"], "year_start": 2026, "year_end": 2027,
+        "tickers": ["AAA", "BBB", "CCC", "DDD", *(ticker for ticker, _ in extra_events)],
+        "year_start": 2026, "year_end": 2027,
         "session": REQUESTED, "horizon_days": HORIZON, "alt_strikes": 1,
         "expected_population": tuple(population)}, tmp_path)
     return ladder_frames
@@ -127,6 +133,34 @@ def test_walk_back_scores_the_planned_window_and_drops_the_unplanned_pre_session
     assert walk_back_lines == [
         "[score] finality walked back: requested 2026-10-30, resolved 2026-10-29; "
         "planned window ends 2026-12-04; dropped 1 unplanned pre-session events (12 rows)"]
+
+
+def test_multi_day_walk_back_widens_the_horizon_and_drops_every_pre_session_event(
+        monkeypatch, tmp_path, capsys):
+    import engine.score as score_module
+
+    real_score_calendar = score_module.score_calendar
+    horizons = []
+
+    def spy_score_calendar(as_of, **kwargs):
+        horizons.append(kwargs["horizon_days"])
+        return real_score_calendar(as_of, **kwargs)
+
+    # EEE sits on the resolved day (2026-10-28), two days before the requested session.
+    _run_score(monkeypatch, tmp_path, finality_date="2026-10-28", population=PLANNED,
+               score_stub=spy_score_calendar, extra_events=[("EEE", "2026-10-28")])
+
+    # 2026-10-28 + 37 days = 2026-12-04: CCC is inside the window, DDD (12-05) is not.
+    assert horizons == [37]
+    document = json.loads((tmp_path / "score.json").read_text())
+    assert {(row["ticker"], row["event_date"]) for row in document["rows"]} == {
+        ("BBB", "2026-10-30"), ("CCC", "2026-12-04")}
+    assert set(document["observed_population"]) == set(PLANNED) | CHOOSER_KEYS
+    walk_back_lines = [line for line in capsys.readouterr().err.splitlines()
+                       if "finality walked back" in line]
+    assert walk_back_lines == [
+        "[score] finality walked back: requested 2026-10-30, resolved 2026-10-28; "
+        "planned window ends 2026-12-04; dropped 2 unplanned pre-session events (24 rows)"]
 
 
 def test_walk_back_refuses_a_plan_without_the_requested_session_event(monkeypatch, tmp_path):
