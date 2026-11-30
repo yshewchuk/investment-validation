@@ -150,9 +150,11 @@ resolves through its own, unchanged ``price_history.v1`` dataset version.
 **Bar finality (#1491).** A Tier-1 bar dated D is stored only when its
 retrieval's own ``fetched_at`` is strictly after D's 16:00 America/New_York
 close plus the coverage buffer; a bar fetched before that is an unfinished
-session and is omitted from the stored rows (never a refusal). The raw cache
-is never rewritten, and an unreadable ``fetched_at`` refuses that retrieval
-as ``CONTRACT_MISMATCH``.
+session and is omitted from the stored rows. Omitting the bar is not itself a
+refusal, but a filtered retrieval that thereby omits an already-stored live
+date is refused by the existing omitted-date rule (``price_history.diff_retrieval``).
+The raw cache is never rewritten, and an unreadable ``fetched_at`` refuses that
+retrieval as ``CONTRACT_MISMATCH``.
 """
 from __future__ import annotations
 

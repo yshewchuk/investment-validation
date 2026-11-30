@@ -1354,30 +1354,32 @@ def test_capture_omits_bars_whose_session_was_not_final_at_fetch(tmp_path, capsy
     assert report["rows_added"] == 2
     stored = _scan_price_history(conn, store, report["result_snapshot_id"])
     assert set(stored["date"]) == {"2026-10-23", "2026-10-26"}
+    assert dict(zip(stored["date"], stored["close_adj"])) == {"2026-10-23": 100.0, "2026-10-26": 101.0}
     err = capsys.readouterr().err
     assert "omitted 1 unfinished-session bars" in err
     assert "of 1 tickers" in err
     assert body_path.read_bytes() == body_before
 
 
-@pytest.mark.parametrize("rows, fetched_at, expected_dates", [
-    ({"2026-10-26": 101.0, "2026-10-27": 102.0}, "2026-10-27T20:30:00+00:00", {"2026-10-26"}),
+@pytest.mark.parametrize("rows, fetched_at, expected", [
+    ({"2026-10-26": 101.0, "2026-10-27": 102.0}, "2026-10-27T20:30:00+00:00", {"2026-10-26": 101.0}),
+    ({"2026-10-26": 101.0, "2026-10-27": 102.0}, "2026-10-27T20:30:00", {"2026-10-26": 101.0}),
     ({"2026-10-26": 101.0, "2026-10-27": 102.0}, "2026-10-27T20:30:01+00:00",
-     {"2026-10-26", "2026-10-27"}),
+     {"2026-10-26": 101.0, "2026-10-27": 102.0}),
     ({"2026-10-26": 101.0, "2026-10-27": 102.0}, "2026-10-27T20:30:01",
-     {"2026-10-26", "2026-10-27"}),
-    ({"2026-01-05": 100.0, "2026-01-06": 101.0}, "2026-01-06T21:30:00+00:00", {"2026-01-05"}),
+     {"2026-10-26": 101.0, "2026-10-27": 102.0}),
+    ({"2026-01-05": 100.0, "2026-01-06": 101.0}, "2026-01-06T21:30:00+00:00", {"2026-01-05": 100.0}),
     ({"2026-01-05": 100.0, "2026-01-06": 101.0}, "2026-01-06T21:30:01+00:00",
-     {"2026-01-05", "2026-01-06"}),
+     {"2026-01-05": 100.0, "2026-01-06": 101.0}),
 ])
-def test_bar_finality_boundary_is_strict_at_the_cutoff(tmp_path, rows, fetched_at, expected_dates):
+def test_bar_finality_boundary_is_strict_at_the_cutoff(tmp_path, rows, fetched_at, expected):
     conn, clock, store, _base = _base_snapshot(tmp_path)
     source_root = tmp_path / "legacy"
     _write_tier1(source_root, "AAPL", rows, key="k1", fetched_at=fetched_at)
 
     report = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
     stored = _scan_price_history(conn, store, report["result_snapshot_id"])
-    assert set(stored["date"]) == expected_dates
+    assert dict(zip(stored["date"], stored["close_adj"])) == expected
 
 
 def test_capture_omits_a_bar_dated_after_the_fetch_date(tmp_path):
@@ -1390,6 +1392,7 @@ def test_capture_omits_a_bar_dated_after_the_fetch_date(tmp_path):
     assert report["rows_added"] == 1
     stored = _scan_price_history(conn, store, report["result_snapshot_id"])
     assert set(stored["date"]) == {"2026-10-26"}
+    assert dict(zip(stored["date"], stored["close_adj"])) == {"2026-10-26": 101.0}
 
 
 def test_later_post_close_retrieval_stores_the_final_bar_exactly_once(tmp_path):
@@ -1400,6 +1403,7 @@ def test_later_post_close_retrieval_stores_the_final_bar_exactly_once(tmp_path):
     first = capture(conn, store, source_root, root=tmp_path, scope="shadow", clock=clock)
     stored = _scan_price_history(conn, store, first["result_snapshot_id"])
     assert set(stored["date"]) == {"2026-10-26"}
+    assert dict(zip(stored["date"], stored["close_adj"])) == {"2026-10-26": 101.0}
 
     _write_tier1(source_root, "AAPL", {"2026-10-26": 101.0, "2026-10-27": 9.0},
                  key="k2", fetched_at="2026-10-28T04:15:00+00:00")
