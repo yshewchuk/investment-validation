@@ -270,3 +270,35 @@ def test_a_missing_exit_chain_falls_back_to_expiry_minus_exit_date_and_keeps_s_a
     row = _only(w).loc["T_AAA"]
     assert (row["status"], row["reason"]) == ("undetermined", "thin_history")
     assert row["score"] == pytest.approx(S_A, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# i. a second structure in the history: its universe scores (S_C) must not move the TWIN-P bar from S_A
+# ---------------------------------------------------------------------------
+
+
+def test_another_structures_universe_scores_do_not_move_the_twin_p_cutoff(tmp_path, monkeypatch):
+    # 60 second-structure events (ids X00-X59, ticker CCC so each scores S_C). They carry no "C" prefix, so _world
+    # gives them the default mcap 5e10 (a universe member), unlike the C-prefixed history events at mcap 1e9. Pooled
+    # into the 100-event history, 60 S_C scores move the 0.8 quantile from S_A to S_C; 21 would not.
+    second = [(f"X{i:02d}", "CCC", *JAN) for i in range(60)]
+    events = _history() + second + TARGETS
+    w = _world(tmp_path, monkeypatch, events)
+    decide = run_module.decide_twin_p
+
+    def relabel(fill):
+        rows, entry_events = fill.entry_state
+        other = rows["event_id"].astype(str).str.startswith("X")
+        fill.entry_state = (rows.assign(structure=rows["structure"].mask(other, "OTHER")), entry_events)
+        return decide(fill)
+
+    monkeypatch.setattr(run_module, "decide_twin_p", relabel)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    rows = _only(w)
+    assert _pick(rows, "T_AAA") == ("taken", None, True)
+    assert rows.loc["T_AAA", "cutoff"] == pytest.approx(S_A, abs=1e-9)
+    # The relabel must have really happened: exactly the 60 second-structure rows read "OTHER", with score S_C.
+    others = rows[rows["structure"] == "OTHER"]
+    assert sorted(others.index) == sorted(e for e, *_ in second)
+    assert list(others["score"]) == pytest.approx([S_C] * 60, abs=1e-9)

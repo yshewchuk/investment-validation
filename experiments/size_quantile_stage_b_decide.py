@@ -104,20 +104,20 @@ def decide_twin_p(fill):
         rel = {e: _num(r["rel_spread"]) for e, r in info.items()}
         uni = {e: r["status"] == "entered" and mcap[e] >= MCAP_FLOOR and rel[e] <= MAX_REL_SPREAD
                for e, r in info.items()}
-        p0_hist = pd.DataFrame([{"event_date": info[e]["event_date"], "exp_pnl_sim": scores[e][0]} for e in scores
-                                if uni[e] and scores[e][0] is not None])
-        month = {e: pd.Timestamp(r["event_date"]).strftime("%Y-%m") for e, r in info.items()}
-        bars = {m: trailing_cutoff(p0_hist, m + "-01", window_months=WINDOW_MONTHS, quantile=QUANTILE,
-                                   min_window=MIN_WINDOW) for m in sorted(set(month.values()))}
-        p0 = {e: _p0(info[e], scores.get(e, (None, None)), bars[month[e]], mcap[e], rel[e]) for e in info}
+        p0_hist = pd.DataFrame([(info[e]["event_date"], info[e]["structure"], v) for e, (v, _) in scores.items()
+                                if uni[e] and v is not None], columns=["event_date", "structure", "exp_pnl_sim"])
+        key = {e: (info[e]["structure"], pd.Timestamp(r["event_date"]).strftime("%Y-%m")) for e, r in info.items()}
+        bars = {(s, m): trailing_cutoff(p0_hist[p0_hist["structure"] == s], m + "-01", window_months=WINDOW_MONTHS,
+                                        quantile=QUANTILE, min_window=MIN_WINDOW) for s, m in sorted(set(key.values()))}
+        p0 = {e: _p0(info[e], scores.get(e, (None, None)), bars[key[e]], mcap[e], rel[e]) for e in info}
         records = []
         for e in sorted(info):
             rec, score = info[e], scores.get(e, (None, None))[0]
             status, reason = p0[e]
             debit = _num(rec["debit"])
             records.append({"event_id": e, "structure": rec["structure"],
-                            "month": month[e], "status": status, "reason": reason,
-                            "score": score, "cutoff": bars[month[e]] if score is not None else None,
+                            "month": key[e][1], "status": status, "reason": reason,
+                            "score": score, "cutoff": bars[key[e]] if score is not None else None,
                             "take": TAKE.get(status), "debit": None if math.isnan(debit) else debit})
         tally = dict(sorted(Counter(f"{s}:{r}" for s, r in p0.values()).items()))
         decision("stage B decisions", f"targets={len(days)} donor_pool_builds={builds} P0={tally} "
