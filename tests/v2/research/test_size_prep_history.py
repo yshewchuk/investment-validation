@@ -388,6 +388,8 @@ def test_bad_workers_refuse_invalid_request_before_any_producer(bounds_ws, sourc
     ws, clock, record, _, _ = _repo_record(bounds_ws, source_root)
     calls = _fake(monkeypatch)
     for workers in (0, True, "2"):
-        _refusal(lambda workers=workers: hist.prepare_workspace_panel(
-            ws, "shadow", record, **_args(clock, workers=workers)), "INVALID_REQUEST")
+        with pytest.raises(OpsError) as raised:
+            hist.prepare_workspace_panel(ws, "shadow", record, **_args(clock, workers=workers))
+        assert raised.value.code == "INVALID_REQUEST"
+        assert str(raised.value) == str(fail("INVALID_REQUEST", "invalid workspace panel request"))
     assert calls == {"history": [], "panel": []}

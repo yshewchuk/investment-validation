@@ -100,6 +100,7 @@ def test_workers_refuse_before_any_fingerprint_or_io(monkeypatch, workers):
         size_panel.materialize(None, None, workers=workers)
     assert str(caught.value) == "CONTRACT_MISMATCH: panel workers must be a positive integer"
     assert caught.value.code == "CONTRACT_MISMATCH"
+    assert caught.value.problem.retryable is False
 
 
 def test_serial_builds_no_pool_and_committed_artifact_reuses_without_one(tmp_path, monkeypatch):
@@ -133,6 +134,8 @@ def test_worker_producer_drift_refuses_without_commit(tmp_path, monkeypatch):
         with pytest.raises(DataError) as caught:
             size_panel.materialize(data.repository, data.panel_source, workers=2, **data.panel_request)
         assert str(caught.value) == "INPUT_CHANGED: worker panel producer differs from the parent's admission"
+        assert caught.value.code == "INPUT_CHANGED"
+        assert caught.value.problem.retryable is True
         assert catalog_rows(data.conn) == before
         assert multiprocessing.active_children() == []
     finally:
@@ -150,6 +153,7 @@ def test_killed_worker_refuses_resource_unavailable_and_leaves_no_children(tmp_p
             size_panel.materialize(data.repository, data.panel_source, workers=2, **data.panel_request)
         assert str(caught.value) == "RESOURCE_UNAVAILABLE: panel worker process died"
         assert caught.value.code == "RESOURCE_UNAVAILABLE"
+        assert caught.value.problem.retryable is True
         assert catalog_rows(data.conn) == before
         assert multiprocessing.active_children() == []
     finally:
@@ -167,9 +171,12 @@ def test_parent_publication_refusal_closes_pool_and_commits_nothing(tmp_path, mo
     monkeypatch.setattr(store, "publish_bytes", refuse)
     try:
         before = catalog_rows(data.conn)
-        with pytest.raises(DataError, match="synthetic publication refusal") as caught:
+        with pytest.raises(DataError) as caught:
             size_panel.materialize(data.repository, data.panel_source, workers=2, **data.panel_request)
         assert caught.value.code == "RESULT_LIMIT_EXCEEDED"
+        assert str(caught.value) == "RESULT_LIMIT_EXCEEDED: synthetic publication refusal"
+        assert caught.value.problem.retryable is fail(
+            "RESULT_LIMIT_EXCEEDED", "synthetic publication refusal").problem.retryable
         assert len(calls) == 1
         assert catalog_rows(data.conn) == before
         assert multiprocessing.active_children() == []
@@ -243,10 +250,12 @@ def test_late_stream_error_follows_every_earlier_row(tmp_path, monkeypatch):
     context, rows = _case(["A", "B"])
     _scripted(monkeypatch, lambda index, unit: ([f"r{index}"], None, 1, 1.0))
     seen = []
-    with pytest.raises(DataError, match="stream broke"):
+    with pytest.raises(DataError) as caught:
         for row in _run(tmp_path, context, _raising(rows, fail("CONTRACT_MISMATCH", "stream broke"))):
             seen.append(row)
     assert seen == ["r0", "r1"]
+    assert (caught.value.code, str(caught.value)) == ("CONTRACT_MISMATCH", "CONTRACT_MISMATCH: stream broke")
+    assert caught.value.problem.retryable is False
 
 
 def test_late_stream_error_loses_to_an_earlier_unit_failure(tmp_path, monkeypatch):
@@ -258,7 +267,8 @@ def test_late_stream_error_loses_to_an_earlier_unit_failure(tmp_path, monkeypatc
         for row in _run(tmp_path, context, _raising(rows, fail("CONTRACT_MISMATCH", "stream broke"))):
             seen.append(row)
     assert seen == ["r0"]
-    assert str(caught.value) == "CONTRACT_MISMATCH: unit zero"
+    assert (caught.value.code, str(caught.value)) == ("CONTRACT_MISMATCH", "CONTRACT_MISMATCH: unit zero")
+    assert caught.value.problem.retryable is False
 
 
 def test_submissions_are_bounded_by_twice_the_workers_and_shutdown_waits(tmp_path, monkeypatch):
@@ -269,7 +279,7 @@ def test_submissions_are_bounded_by_twice_the_workers_and_shutdown_waits(tmp_pat
         if submitted_at_first is None:
             submitted_at_first = len(log.submitted)
         got.append(row)
-    assert submitted_at_first <= 2 * 2
+    assert submitted_at_first == 4
     assert got == [f"r{i}" for i in range(8)]
     assert log.shutdowns == [{"wait": True, "cancel_futures": True}]
 
@@ -285,11 +295,13 @@ def test_stream_error_mid_run_builds_the_partial_run_before_raising(tmp_path, mo
     context, rows = _case(["A", "A", "A"])
     log = _scripted(monkeypatch, lambda index, unit: ([s["event_id"] for s in unit], None, 1, 1.0))
     seen = []
-    with pytest.raises(DataError, match="stream broke"):
+    with pytest.raises(DataError) as caught:
         for row in _run(tmp_path, context, _raising(rows[:2], fail("CONTRACT_MISMATCH", "stream broke"))):
             seen.append(row)
     assert log.submitted == [rows[:2]]
     assert seen == ["E0", "E1"]
+    assert (caught.value.code, str(caught.value)) == ("CONTRACT_MISMATCH", "CONTRACT_MISMATCH: stream broke")
+    assert caught.value.problem.retryable is False
 
 
 def test_run_unit_keeps_the_rows_built_before_a_failure(monkeypatch):
@@ -304,7 +316,11 @@ def test_run_unit_keeps_the_rows_built_before_a_failure(monkeypatch):
     monkeypatch.setattr(pool, "_worker", lambda: builder)
     rows, failure, _pid, _rss = pool._run_unit([a, b, c])
     assert rows == [a]
-    assert failure is not None
+    error = eligible_history_pool._unpack(failure)
+    assert type(error) is DataError
+    assert error.code == "CONTRACT_MISMATCH"
+    assert str(error) == "CONTRACT_MISMATCH: boom"
+    assert error.problem.retryable is False
 
 
 def test_catalog_without_a_file_refuses_before_any_pool(tmp_path, monkeypatch):
@@ -319,3 +335,5 @@ def test_catalog_without_a_file_refuses_before_any_pool(tmp_path, monkeypatch):
         list(pool.rows(repository, snapshot, snapshot, context, {}, iter(rows),
                        workers=2, admit_producer=None))
     assert str(caught.value) == "CONTRACT_MISMATCH: parallel panel requires a file catalog"
+    assert caught.value.code == "CONTRACT_MISMATCH"
+    assert caught.value.problem.retryable is False
