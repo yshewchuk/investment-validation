@@ -41,6 +41,8 @@ PLANNED_AAA = (  # the day-before event, planned only by the operator in test 4
 )
 PLANNED = PLANNED_BBB + PLANNED_CCC
 AAA_STRATEGIES = {key.split("|")[1] for key in PLANNED_AAA}
+CHOOSER_KEYS = {"BBB|DYN-SV|2026-10-30", "CCC|DYN-SV|2026-12-04"}
+REFUSED_MESSAGE = "score population differs from planned inputs"
 
 
 def _events():
@@ -107,23 +109,38 @@ def _run_score(monkeypatch, tmp_path, *, finality_date, population, score_stub=N
     return ladder_frames
 
 
-def _observed_non_chooser(document):
-    return {key for key in document["observed_population"] if key.split("|")[1] != "DYN-SV"}
-
-
 def test_walk_back_scores_the_planned_window_and_drops_the_unplanned_pre_session_event(
         monkeypatch, tmp_path, capsys):
     ladder = _run_score(monkeypatch, tmp_path, finality_date=RESOLVED, population=PLANNED)
 
     document = json.loads((tmp_path / "score.json").read_text())
-    assert _observed_non_chooser(document) == set(PLANNED)
+    assert set(document["observed_population"]) == set(PLANNED) | CHOOSER_KEYS
     assert {(row["ticker"], row["event_date"]) for row in document["rows"]} == {
         ("BBB", "2026-10-30"), ("CCC", "2026-12-04")}
     assert document["session"] == RESOLVED
     assert document["requested_session"] == REQUESTED
     [strike_frame] = ladder
     assert set(strike_frame["ticker"]) == {"BBB", "CCC"}
-    assert capsys.readouterr().err.count("finality walked back") == 1
+    # The dropped AAA event contributes its 11 strategy rows plus the chooser's AAA row.
+    walk_back_lines = [line for line in capsys.readouterr().err.splitlines()
+                       if "finality walked back" in line]
+    assert walk_back_lines == [
+        "[score] finality walked back: requested 2026-10-30, resolved 2026-10-29; "
+        "planned window ends 2026-12-04; dropped 1 unplanned pre-session events (12 rows)"]
+
+
+def test_walk_back_refuses_a_plan_without_the_requested_session_event(monkeypatch, tmp_path):
+    population = tuple(key for key in PLANNED if not key.startswith("BBB|"))
+
+    with pytest.raises(OpsError) as refused:
+        _run_score(monkeypatch, tmp_path, finality_date=RESOLVED, population=population)
+
+    assert refused.value.code == "VALIDATION_FAILED"
+    assert refused.value.problem.message == REFUSED_MESSAGE
+    details = refused.value.problem.details
+    assert "BBB|STR-THRU|2026-10-30" in details["unplanned"]
+    assert not any(key.endswith("|2026-10-29") for key in details["unplanned"])
+    assert not (tmp_path / "score.json").exists()
 
 
 def test_walk_back_still_refuses_an_unplanned_event_on_or_after_the_requested_session(
@@ -135,7 +152,7 @@ def test_walk_back_still_refuses_an_unplanned_event_on_or_after_the_requested_se
 
     assert refused.value.code == "VALIDATION_FAILED"
     details = refused.value.problem.details
-    assert "differs from planned" in refused.value.problem.message
+    assert refused.value.problem.message == REFUSED_MESSAGE
     assert "CCC|STR-THRU|2026-12-04" in details["unplanned"]
     assert not any(key.endswith("|2026-10-29") for key in details["unplanned"])
     assert not (tmp_path / "score.json").exists()
@@ -148,6 +165,7 @@ def test_walk_back_still_refuses_a_missing_planned_key(monkeypatch, tmp_path):
         _run_score(monkeypatch, tmp_path, finality_date=RESOLVED, population=population)
 
     assert refused.value.code == "VALIDATION_FAILED"
+    assert refused.value.problem.message == REFUSED_MESSAGE
     assert refused.value.problem.details["missing"] == ["ZZZ|STR-THRU|2026-11-02"]
     assert not (tmp_path / "score.json").exists()
 
@@ -157,7 +175,8 @@ def test_an_operator_planned_pre_session_event_is_kept_with_its_rows(monkeypatch
                population=PLANNED + PLANNED_AAA)
 
     document = json.loads((tmp_path / "score.json").read_text())
-    assert _observed_non_chooser(document) == set(PLANNED + PLANNED_AAA)
+    assert set(document["observed_population"]) == (
+        set(PLANNED + PLANNED_AAA) | CHOOSER_KEYS | {"AAA|DYN-SV|2026-10-29"})
     aaa_strategies = {row["strategy"] for row in document["rows"] if row["ticker"] == "AAA"}
     assert AAA_STRATEGIES <= aaa_strategies
 
@@ -166,7 +185,7 @@ def test_no_walk_back_keeps_the_window_and_stays_silent(monkeypatch, tmp_path, c
     ladder = _run_score(monkeypatch, tmp_path, finality_date=REQUESTED, population=PLANNED)
 
     document = json.loads((tmp_path / "score.json").read_text())
-    assert _observed_non_chooser(document) == set(PLANNED)
+    assert set(document["observed_population"]) == set(PLANNED) | CHOOSER_KEYS
     # 2026-10-30 + 35 days = 2026-12-04: CCC is inside, DDD and the day-before AAA are not.
     assert {(row["ticker"], row["event_date"]) for row in document["rows"]} == {
         ("BBB", "2026-10-30"), ("CCC", "2026-12-04")}
@@ -186,6 +205,7 @@ def test_no_walk_back_still_refuses_a_pre_session_row_score_calendar_returns(
                    score_stub=pre_session_score_calendar)
 
     assert refused.value.code == "VALIDATION_FAILED"
+    assert refused.value.problem.message == REFUSED_MESSAGE
     assert refused.value.problem.details["unplanned"] == ["AAA|STR-THRU|2026-10-29"]
     assert not (tmp_path / "score.json").exists()
 
