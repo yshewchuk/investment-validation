@@ -933,27 +933,29 @@ The evidence helper separately consumes native history admission and research st
 require that exact binding. The same pre-work roster check (unfinished claims, premature selections) gates serial and bounded-worker execution; each fit child stays single-threaded (including MLP), preserving request identity and the parent/child memory contract.
 Freeze precedes all selected outer evaluation, with zero fit retries and unchanged winner policy.
 
-CLI reuses bounded staged-input reader, strict duplicate-key decoder, typed spec/reference admission and shared canonical JSON stream. Collection preserves the existing outer report identity and uses read-only
-SQLite connection. No persisted report framework, scheduler, ledger, final-read or release authority.
+CLI reuses bounded staged-input reader, strict duplicate-key decoder, typed spec/reference admission and shared canonical JSON stream. Collection preserves outer report identity, using read-only
+SQLite. No persisted report framework, scheduler, ledger, final-read or release authority.
 
 Each invocation revalidates bindings/evidence, without cross-call admission caching. CLI calls `seal_search_run`/`run_search`. Direct engine dependencies: contracts, data, foundation, models, ops, research.
 
 | Condition | Enforced outcome |
 |---|---|
-| Invalid CLI flags/resource arguments, worker declaration, registration-read budget or embedded-NUL paths | Parser exit 2 with stderr and no stdout or storage. All actions share the loader's pure budget validator; `--max-registration-bytes` defaults to 16 MiB and affects only initial registration loading. Direct `run_search` limit admission refuses `INVALID_EXPERIMENT_SPEC` before journal access for an invalid worker declaration (Boolean, non-integer, or outside 1..8) or invalid execution limits; only v2-v11 requests may declare workers. |
+| Invalid CLI flags/resource arguments, worker declaration, registration-read budget or embedded-NUL paths | Parser exit 2 with stderr and no stdout or storage. All actions share the loader's pure budget validator; `--max-registration-bytes` defaults to 16 MiB affecting only initial registration loading. Direct `run_search` limit admission refuses `INVALID_EXPERIMENT_SPEC` before journal access for an invalid worker declaration (Boolean, non-integer, or outside 1..8) or invalid execution limits; only v2-v11 requests may declare workers. |
 | Qualified SIZE request v2/v3/v4/v5/v6/v7/v8/v9/v10/v11/v12 passed to `v2_magnitude_search_run` | `INVALID_EXPERIMENT_SPEC` before catalog or registration access; use `experiments.size_search` for RSS watchdog, parent/job containment and receipt admission. |
 | Missing metadata, catalog or store; raw artifact, filesystem or SQLite failure | CLI emits sanitized `RESOURCE_UNAVAILABLE`, exit 2; absent inputs are not created. |
 | Malformed/duplicate-key JSON, nonobject metadata, invalid typed reference, or nonregular/symlink/oversized metadata file | `INVALID_EXPERIMENT_SPEC` before dispatch; no partial result. Metadata reads are capped at 16 MiB per file. |
 | Run/collect with missing or incompatible journal migrations | Driver admission refuses `INTEGRITY_FAILED` before search-plan/evidence access; no implicit migration. |
 | Missing/different driver seal or changed installed source/plan binding | `EXPERIMENT_IDENTITY_CONFLICT`; no fitting or binding replacement. An unbound started journal cannot acquire a driver seal. |
-| First seal, exact seal replay or concurrent phase publication | Seal uses existing journal migrations and immutable append; phase absence is checked in the association transaction. Exact replay is read-only; a lost absence race refuses without a driver association. |
+| First seal, exact seal replay or concurrent phase publication | Seal uses journal migrations, immutable append; the association transaction checks phase absence. Exact replay is read-only; losing that race refuses without driver association. |
 | Unfinished/orphan inner or outer claim, or selection before fresh inner work | `EXPERIMENT_IDENTITY_CONFLICT` before fresh fits; no claim reset or fit retry. |
-| Durable inner result or completed outer terminal | Verify/reconcile all claimed inner results and replay completed outer folds before fresh fits; finish only missing inner publication, never refit or replace evidence. |
-| Candidate scoring refusal; shared/resource failure; no eligible candidate | Continue only after public reconciliation verifies the durable refused terminal; other failures stop. No eligible candidate refuses `EXPERIMENT_VARIANT_FAILED` before new outer work. |
+| Durable inner result or completed outer terminal | Verify/reconcile all claimed inner results, replay completed outer folds before fresh fits; finish only missing inner publication, never refit or replace evidence. |
+| Candidate scoring refusal; shared/resource failure; no eligible candidate | Continue only after public reconciliation verifies durable refused terminal; other failures stop. No eligible candidate refuses `EXPERIMENT_VARIANT_FAILED` before new outer work. |
 | Journal publication/transaction fails | Failed transactions roll back their association, earlier evidence and unreferenced complete objects remain; no whole-run rollback or automatic retry. |
-| CLI typed `OpsError`/`DataError`; unexpected builtin failure | Preserve complete typed `Problem` in one refusal document, exit 2; unexpected builtin errors propagate. An opened connection closes in either case. |
-| Output exceeds byte budget or output staging fails with an artifact, filesystem or SQLite error | Report bytes are discarded; only the refusal document reaches stdout, emitting `RESOURCE_LIMIT_EXCEEDED` or sanitized `RESOURCE_UNAVAILABLE`. Other staging errors propagate. Prior journal commits remain. |
-| Stdout write or flush failure | Original stream error propagates; no retry or second document; downstream may have received a prefix, and stdout remains caller-owned. |
+| CLI typed `OpsError`/`DataError`; unexpected builtin failure | Preserve complete typed `Problem` in one refusal document, exit 2; unexpected builtin errors propagate. Opened connections close either way. |
+| Output exceeds byte budget or output staging fails with an artifact, filesystem or SQLite error | Report bytes discarded; only the refusal document reaches stdout, emitting `RESOURCE_LIMIT_EXCEEDED` or sanitized `RESOURCE_UNAVAILABLE`. Other staging errors propagate. Prior journal commits remain. |
+| Stdout write or flush failure | Original stream error propagates; no retry or second document; downstream may hold a prefix; stdout stays caller-owned. |
+
+`eligible_history.materialize(workers=1)`: non-positive-integer `workers` refuses `CONTRACT_MISMATCH`; `workers>1` uses `eligible_history_pool` (context drift `INPUT_CHANGED`, dead worker `RESOURCE_UNAVAILABLE`, no partial commit).
 
 ### `size_quantile_metrics`
 
