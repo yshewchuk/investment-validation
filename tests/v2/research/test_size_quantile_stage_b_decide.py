@@ -601,3 +601,51 @@ def test_a_known_outside_universe_candidate_is_a_counted_non_trade_before_any_ot
     out = tmp_path / "out"
     assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
     assert _pick(_only(w), target) == ("non_trade", "universe_filter", False)
+
+
+# ---------------------------------------------------------------------------
+# r. universe boundaries are inclusive (mcap >= 10e9, rel <= 0.25), and the exact-boundary history counts. The 30 K events
+# (CCC, score S_C) sit on both boundaries and are history. Sorted history: 79 S_B, 21 S_A, 30 S_C, so the 0.8 quantile
+# (index 103.2) is S_C. Excluding the K events would leave S_A as the cutoff.
+# ---------------------------------------------------------------------------
+
+
+def test_universe_boundaries_are_inclusive_and_exact_boundary_history_counts(tmp_path, monkeypatch):
+    edge = [(f"K{i:02d}", "CCC", *JAN) for i in range(30)]
+    targets = [("T_EDGE_M", "CCC", *FEB), ("T_EDGE_R", "CCC", *FEB)]
+    facts = {**{e: {"mcap_usd": 10e9} for e, *_ in edge}, "T_EDGE_M": {"mcap_usd": 10e9}}
+    w = _world(tmp_path, monkeypatch, _history() + edge + targets, facts=facts)
+    decide = run_module.decide_twin_p
+
+    def edge_spread(fill):
+        rows, entry_events = fill.entry_state
+        ids = rows["event_id"].astype(str)
+        at_edge = ids.str.startswith("K") | (ids == "T_EDGE_R")
+        fill.entry_state = (rows.assign(rel_spread=rows["rel_spread"].mask(at_edge, 0.25)), entry_events)
+        return decide(fill)
+
+    monkeypatch.setattr(run_module, "decide_twin_p", edge_spread)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    rows = _only(w)
+    assert _pick(rows, "T_EDGE_M") == ("taken", None, True)   # mcap exactly MCAP_FLOOR
+    assert _pick(rows, "T_EDGE_R") == ("taken", None, True)   # rel_spread exactly MAX_REL_SPREAD
+    assert rows.loc["T_EDGE_R", "cutoff"] == pytest.approx(S_C, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# s. the cutoff is the top-20% bar, i.e. the 0.8 quantile. History: 70 S_B, 15 S_A, 15 S_C. Sorted, indices 0-69 are S_B,
+# 70-84 S_A, 85-99 S_C. The 0.8 quantile sits at index 0.8 * 99 = 79.2; indices 79 and 80 are both S_A, so linear
+# interpolation gives S_A exactly. The 0.7 quantile (index 69.3) mixes S_B and S_A, and the 0.9 quantile (index 89.1) is S_C.
+# ---------------------------------------------------------------------------
+
+
+def test_the_cutoff_is_the_0_8_quantile_of_the_history(tmp_path, monkeypatch):
+    events = ([(f"B{i:02d}", "BBB", *JAN) for i in range(70)] + [(f"A{i:02d}", "AAA", *JAN) for i in range(15)]
+              + [(f"K{i:02d}", "CCC", *JAN) for i in range(15)] + TARGETS)
+    w = _world(tmp_path, monkeypatch, events)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    rows = _only(w)
+    assert _pick(rows, "T_AAA") == ("taken", None, True)
+    assert rows.loc["T_AAA", "cutoff"] == pytest.approx(S_A, abs=1e-9)
