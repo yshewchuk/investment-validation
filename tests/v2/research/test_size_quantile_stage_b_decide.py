@@ -8,6 +8,7 @@ import types
 
 import pandas as pd
 import pytest
+import yaml
 
 from engine.pnl_sim import MIN_POOL
 from engine.v2.foundation import content_hash
@@ -38,13 +39,14 @@ TARGETS = [("T_AAA", "AAA", *FEB), ("T_BBB", "BBB", *FEB), ("T_CCC", "CCC", *FEB
 
 DECISION_COLS = ["event_id", "structure", "month", "status", "reason", "score", "cutoff", "take", "debit"]
 SOURCES = ("Q", "Q_raw")
-# Quantile levels in the order of the stored level columns. (q75 - q25) / q50 is r, with q50 = 1.0. Every universe
-# event's R is R_HIST, so the history median is exactly 0.40; T_AAA's Q_raw is R_ABOVE, above that median.
+# Quantile levels in the order of the stored level columns. q50 is 2.0 (index 3), q25 is 2.0 - r (index 1) and q75 is
+# 2.0 + r (index 5), so (q75 - q25) / q50 is r exactly; a missing division by q50 would give 2r and be seen. Every
+# universe event's R is R_HIST, so the history median is exactly 0.40; T_AAA's Q_raw is R_ABOVE, above that median.
 R_HIST, R_ABOVE = 0.40, 0.60
 
 
 def _lv(r):
-    return [1.0, 1.0 - r / 2, 1.0, 1.0, 1.0, 1.0 + r / 2, 1.0]
+    return [2.0, 2.0 - r, 2.0, 2.0, 2.0, 2.0 + r, 2.0]
 
 
 DEFAULT_OVER = {("T_AAA", "Q_raw"): ("ok", _lv(R_ABOVE))}
@@ -746,6 +748,9 @@ def test_the_walking_skeleton_publishes_both_documents_with_consistent_hashes_fo
     assert _tf_row(w, "T_AAA", "Q")["median"] == pytest.approx(R_HIST, abs=1e-9)
     assert _tf_row(w, "T_AAA", "Q_raw")["r"] == pytest.approx(R_ABOVE, abs=1e-9)
     assert _tf_row(w, "T_AAA", "Q_raw")["median"] == pytest.approx(R_HIST, abs=1e-9)
+    for arm, source in ALL_ARMS:
+        assert _pick(_rows_of(w, arm, source), "T_NOM0") == ("undetermined", "forecast_missing", None)
+        assert _pick(_rows_of(w, arm, source), "T_W05") == ("non_trade", "width_declined", False)
 
 
 def test_a_99_event_universe_history_is_thin_for_every_arm(tmp_path, monkeypatch):
@@ -824,6 +829,108 @@ def test_the_r_median_is_causal_and_universe_only(tmp_path, monkeypatch):
     assert _tf_row(w, "T_AAA", "Q_raw")["r"] == pytest.approx(0.51, abs=1e-9)
     assert _pick(_rows_of(w, "TF", "Q"), "T_AAA") == ("taken", None, True)
     assert _pick(_rows_of(w, "TF", "Q_raw"), "T_AAA") == ("non_trade", "r_above_median", False)
+
+
+# ---------------------------------------------------------------------------
+# r. the R median's window and gates. The 100 universe history events are split by R: the first n_low at 0.50, the rest
+# at 1.50. Every other row (the CCC history, the targets) keeps R_HIST, and none of them is a universe event in the window.
+# ---------------------------------------------------------------------------
+def _universe_split(n_low):
+    universe = [e for e, t, *_ in _history() if t in ("AAA", "BBB")]
+    assert len(universe) == 100
+    low = set(universe[:n_low])
+    return {(e, s): ("ok", _lv(0.50 if e in low else 1.50)) for e in universe for s in SOURCES}
+
+
+@pytest.mark.parametrize("n_low, median", [
+    pytest.param(51, 0.50, id="51_low_median_is_the_low_block"),
+    pytest.param(49, 1.50, id="49_low_median_is_the_high_block"),
+])
+def test_the_r_median_is_the_0_5_quantile_on_both_splits(tmp_path, monkeypatch, n_low, median):
+    # 51 at 0.50 and 49 at 1.50: sorted indices 49 and 50 are both 0.50. Mirrored, indices 49 and 50 are both 1.50, so a
+    # min or a lower quantile would give 0.50 here.
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS, quant_over=_universe_split(n_low))
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    for s in SOURCES:
+        assert _tf_row(w, "T_AAA", s)["median"] == pytest.approx(median, abs=1e-9)
+
+
+@pytest.mark.parametrize("event_date, median", [
+    pytest.param("2023-07-10", 0.50, id="seventh_month_before_the_target_is_outside_the_window"),
+    pytest.param("2023-08-09", 1.50, id="sixth_month_before_the_target_is_inside_the_window"),
+])
+def test_extra_universe_events_move_the_r_median_only_inside_the_six_month_window(tmp_path, monkeypatch, event_date,
+                                                                                  median):
+    # Five extra universe events (AAA, entered in January, R 99.0) whose event date the wrapper moves to event_date. The
+    # target (Feb 2024) opens its window on Aug 1 2023: 100 + 5 = 105 values in the window put sorted index 52 in the
+    # high block (1.50); outside it the 100 values keep the median at 0.50.
+    extra = [(f"X{i}", "AAA", *JAN) for i in range(5)]
+    over = {**_universe_split(51), **{(e, s): ("ok", _lv(99.0)) for e, *_ in extra for s in SOURCES}}
+    w = _world(tmp_path, monkeypatch, _history() + extra + TARGETS, quant_over=over)
+    decide = run_module.decide_twin_p
+
+    def moved(fill, *args):
+        rows, entry_events = fill.entry_state
+        is_extra = rows["event_id"].astype(str).str.startswith("X")
+        dates = pd.to_datetime(rows["event_date"]).mask(is_extra, pd.Timestamp(event_date))
+        fill.entry_state = (rows.assign(event_date=dates), entry_events)
+        return decide(fill, *args)
+
+    monkeypatch.setattr(run_module, "decide_twin_p", moved)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert _only(w).loc["X0", "month"] == event_date[:7]
+    for s in SOURCES:
+        assert _tf_row(w, "T_AAA", s)["median"] == pytest.approx(median, abs=1e-9)
+
+
+@pytest.mark.parametrize("how, expected", [
+    pytest.param("rel_spread", ("non_trade", "universe_filter", False), id="spread_over_the_cap"),
+    pytest.param("not_entered", ("undetermined", "forecast_missing", None), id="not_entered"),
+])
+def test_history_events_the_universe_gate_or_entry_leaves_out_do_not_move_the_r_median(tmp_path, monkeypatch, how,
+                                                                                       expected):
+    # Three extra AAA events at R 99.0 that the universe gate excludes: rel_spread 0.30 (over MAX_REL_SPREAD 0.25) only,
+    # or not entered. Counted, they would put sorted index 51.5 in the high block (1.50); the 51 / 49 split keeps 0.50.
+    extra = [(f"S{i}", "AAA", *JAN) for i in range(3)]
+    over = {**_universe_split(51), **{(e, s): ("ok", _lv(99.0)) for e, *_ in extra for s in SOURCES}}
+    w = _world(tmp_path, monkeypatch, _history() + extra + TARGETS, quant_over=over)
+    decide = run_module.decide_twin_p
+
+    def excluded(fill, *args):
+        rows, entry_events = fill.entry_state
+        is_extra = rows["event_id"].astype(str).str.startswith("S")
+        if how == "rel_spread":
+            rows = rows.assign(rel_spread=rows["rel_spread"].mask(is_extra, 0.30))
+        else:
+            rows = rows.assign(status=rows["status"].mask(is_extra, "undetermined"),
+                               reason=rows["reason"].mask(is_extra, "forecast_missing"))
+        fill.entry_state = (rows, entry_events)
+        return decide(fill, *args)
+
+    monkeypatch.setattr(run_module, "decide_twin_p", excluded)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert _pick(_only(w), "S0") == expected
+    for s in SOURCES:
+        assert _tf_row(w, "T_AAA", s)["median"] == pytest.approx(0.50, abs=1e-9)
+
+
+def test_tf_copies_a_p0_thin_row_and_the_stored_median_is_independent_of_scores(tmp_path, monkeypatch):
+    # The 100 universe history events only (no CCC events). B00 has no pre_iv30, so it has no score: P0's cutoff history
+    # is 99 and T_AAA is thin_history. B00 still counts in the R history, which keeps 100 values, so T_AAA's stored median
+    # is the history value R_HIST for both sources.
+    universe_only = [ev for ev in _history() if not ev[0].startswith("C")]
+    assert len(universe_only) == 100
+    w = _world(tmp_path, monkeypatch, universe_only + TARGETS, facts={"B00": {"pre_iv30": math.nan}})
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert _pick(_rows_of(w, "P0"), "T_AAA") == ("undetermined", "thin_history", None)
+    assert _pick(_rows_of(w, "TF", "Q"), "T_AAA") == ("undetermined", "thin_history", None)
+    assert _pick(_rows_of(w, "TF", "Q_raw"), "T_AAA") == ("undetermined", "thin_history", None)
+    for s in SOURCES:
+        assert _tf_row(w, "T_AAA", s)["median"] == pytest.approx(R_HIST, abs=1e-9)
 
 
 @pytest.mark.parametrize("column, reason", [("pre_iv30", "missing_pre_iv30"), ("mcap_usd", "missing_mcap")])
@@ -949,16 +1056,24 @@ def test_each_receipt_binds_what_it_hashes_and_no_other_input(tmp_path, monkeypa
 
 
 def test_each_arm_id_is_the_content_hash_of_its_stored_descriptor(tmp_path, monkeypatch):
-    w = _world(tmp_path, monkeypatch, _history() + TARGETS)
+    events = _history() + TARGETS
+    w = _world(tmp_path, monkeypatch, events)
     out = tmp_path / "out"
     assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
-    arms = w.docs[-1]["decisions"]["arms"]
+    dec = w.docs[-1]["decisions"]
+    arms = dec["arms"]
     assert len(arms) == 3
+    # The A1b model pin the fixture wrote into its spec. fvf_id and constants_id are derived in the fixtures, so they are
+    # read back from the spec file the fixture wrote, not from the code under test.
+    spec = yaml.safe_load(w.fx["paths"]["spec_path"].read_text(encoding="utf-8"))
+    model = spec["amendments"][0]["f6_fill"]["model"]
+    assert model["variant"] == "primary"
     by_arm = {}
     for arm_id, desc in arms.items():
         assert content_hash(desc) == arm_id
         assert set(desc) == {"arm", "source", "family", "configuration", "spec_hash", "fvf_id", "constants_id", "variant"}
         assert desc["family"] == "twin" and desc["spec_hash"] == w.fx["digest"] and desc["variant"] == "primary"
+        assert desc["fvf_id"] == model["fvf_id"] and desc["constants_id"] == model["constants_id"]
         by_arm[(desc["arm"], desc["source"])] = desc
     assert set(by_arm) == set(ALL_ARMS)
     cfg = {"structure": "TWIN-P", "sizing": "forecast_params(M0)", "draws": 4000, "cutoff_window_months": 6,
@@ -966,6 +1081,10 @@ def test_each_arm_id_is_the_content_hash_of_its_stored_descriptor(tmp_path, monk
     assert by_arm[("P0", None)]["configuration"] == cfg
     tf_cfg = {**cfg, "r_window_months": 6, "r_min_values": 100}
     assert by_arm[("TF", "Q")]["configuration"] == tf_cfg and by_arm[("TF", "Q_raw")]["configuration"] == tf_cfg
+    # Decision rows: each event once per arm, and only the three arm ids.
+    rows = dec["rows"]
+    assert {r["arm_id"] for r in rows} == set(arms)
+    assert len({(r["arm_id"], r["event_id"]) for r in rows}) == len(rows) == 3 * len(events)
 
 
 # ---------------------------------------------------------------------------
