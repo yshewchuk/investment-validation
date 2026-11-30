@@ -9,7 +9,9 @@
 # claims, so a new test file or package can never silently fall out of CI.
 # research-h, research-i, research-j and research-k come first to take
 # test_size_run_single_collect, test_size_quantile_stage_a and four heavy
-# test_size_width_* files; research-d owns the remaining test_size_* files.
+# test_size_width_* files; research-l takes the test_size_mw_* files and
+# research-m the test_size_quantile_* files (except stage_a, which research-i
+# claims first); research-d owns the remaining test_size_* files.
 # research-e/f split IV tests, and
 # research-g holds distribution/heavy files. Rebalance by updating the patterns
 # or explicit lists below.
@@ -32,6 +34,11 @@
 # test_size_quantile_stage_a (3000-3142 test-seconds, 14m8s job) is one
 # file, so it is the floor: split the file itself if research-i passes
 # ~15 min.
+# 2026-11-30 (#3141): research-d grew to 3976-6593 test-seconds (pytest 1021-1701s on 4 workers,
+# runs 46266549892..46349016736) and was cancelled at the 40-min job limit in run 46355834548.
+# Split by file family into research-d, research-l (mw, ~2100-2400 test-seconds at the top of that
+# range) and research-m (quantile, ~1300-1700). Pytest wall time is about test-seconds / 3.9.
+# test_size_search_integration is one xdist group, so its 600-800s run serially on one worker.
 
 [[shard]]
 name = "ops-sweep"
@@ -92,6 +99,14 @@ patterns = [
   "tests/v2/research/test_size_width_f_run.py",
   "tests/v2/research/test_size_width_choices.py",
 ]
+
+[[shard]]
+name = "research-l"
+patterns = ["tests/v2/research/test_size_mw_*"]
+
+[[shard]]
+name = "research-m"
+patterns = ["tests/v2/research/test_size_quantile_*"]
 
 [[shard]]
 name = "research-d"
