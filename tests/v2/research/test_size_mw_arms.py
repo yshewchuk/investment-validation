@@ -93,8 +93,9 @@ def test_arms_sharing_a_model_id_run_once_under_the_first_name(tmp_path, monkeyp
 
 # ---- the arm binding's refusals: each writes nothing ---------------------------------------
 
+# periods differ from the block's names: windows_of refuses at the period-names check, before any outer-window rule
 @pytest.mark.parametrize("periods", [["2023H2", "2024"], []], ids=["ends_with_2024", "empty"])
-def test_periods_that_do_not_end_with_the_outer_year_refuse_windows_invalid_and_write_nothing(tmp_path, monkeypatch, m0, periods):
+def test_periods_differ_from_the_block_names_refuse_windows_invalid_and_write_nothing(tmp_path, monkeypatch, m0, periods):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     exc = _refused("windows_invalid", lambda: prepare.run(src, out, prereg=lambda: {**receipt, "periods": periods}))
     assert exc.code == "INVALID_EXPERIMENT_SPEC"
@@ -176,7 +177,7 @@ def test_the_inner_stage_of_m3_writes_under_its_own_directory_with_its_forecasts
         seen.append(table.copy())
         return real_pool(table, labels, plan, period)
     monkeypatch.setattr(inner, "pool_inputs", recorded_pool)
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: pooled.append(rows.copy()))
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels, **kw: pooled.append(rows.copy()))
     summary = _inner(src, out, frames, pins, receipt, model="M3")
     assert summary == {"stage": "inner", "model": "M3", "months": 1, "output_months": 1}
     assert len(seen) == 1 and set(seen[0].index.astype(str)) == {"E1", "E2", "E3", "E4"} and (seen[0]["pred_move"] == 5.5).all()
@@ -434,7 +435,7 @@ def test_an_arm_event_m0_lacks_is_never_simulated_pooled_or_scored(tmp_path, mon
         return real_sim(chunk, events, pool, **kw)
     monkeypatch.setattr(f_run, "_sim", recording)
     inner_pools = []
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: inner_pools.append(rows.copy()))
+    monkeypatch.setattr(inner, "build_pool", lambda rows, labels, **kw: inner_pools.append(rows.copy()))
     _inner(src, out, frames, pins, receipt, model="M0")
     _inner(src, out, frames, pins, receipt, model="BC")  # BC's inner runs after M0's; the pool mark below is taken after it
     pool_mark = len(inner_pools)

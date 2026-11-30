@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EXP-191 runner, slices S1a, S1b, S2 and S2b, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner and outer stages; the inner and outer stages run one arm (M0, BC, M3, E-log, N-log or Q_raw). S2b: prepare reads Q_raw's pinned fit files from the --sources-config key exp190_fits_dir."""
+"""EXP-191 runner, slices S1a, S1b, S2 and S2b, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner, outer and report stages; the inner and outer stages run one arm (M0, BC, M3, E-log, N-log or Q_raw). S2b: prepare reads Q_raw's pinned fit files from the --sources-config key exp190_fits_dir."""
 import argparse
 import contextlib
 import json
@@ -23,7 +23,7 @@ shared = runpy.run_path(str(ROOT / "experiments/EXP-189_short_vol_width_tuning/r
 
 def main(argv=None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--stage", required=True, choices=("prepare", "inner", "outer"))
+    parser.add_argument("--stage", required=True, choices=("prepare", "inner", "outer", "report"))
     parser.add_argument("--out-dir", required=True)
     parser.add_argument("--expected", required=True, help="JSON with plan_id, registration_id, seal_id, panel_id")
     parser.add_argument("--sources", required=True, help="MODULE:FUNC, called with the parsed args, returns a Sources")
@@ -38,8 +38,10 @@ def main(argv=None) -> int:
     try:
         with contextlib.redirect_stdout(sys.stderr):  # library prints go to stderr; stdout is one JSON document
             receipt = size_mw_prereg.require_preregistration()  # refuses first, with or without --no-ledger
+            from experiments import size_mw_arms  # the spec's windows refuse before the bounded check
+            size_mw_arms.windows_of(receipt)
             print(json.dumps(receipt), file=sys.stderr)
-            if os.environ.get("BOUNDED_RUN_NESTED") != "1":
+            if args.stage != "report" and os.environ.get("BOUNDED_RUN_NESTED") != "1":  # report reads only bound receipts and files
                 raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
             if args.stage in ("inner", "outer"):
                 from experiments import size_mw_inner  # after the guard and the bounded check
@@ -47,13 +49,13 @@ def main(argv=None) -> int:
                 if args.stage == "outer": from experiments import size_mw_outer  # lazy, after the same checks
             elif args.model is not None or args.f_pins is not None or args.f_quotes is not None or args.fill_variant is not None:
                 raise fail("INVALID_EXPERIMENT_SPEC", "--model, --f-pins, --f-quotes and --fill-variant apply to the inner and outer stages only", details={"reason": "inner_only_flags"})
-            args.expected_identities = expected = shared["_read_json"](args.expected)
-            if not (isinstance(expected, dict) and {"plan_id", "registration_id", "seal_id", "panel_id"} <= set(expected)):
+            args.expected_identities = expected = None if args.stage == "report" else shared["_read_json"](args.expected)
+            if args.stage != "report" and not (isinstance(expected, dict) and {"plan_id", "registration_id", "seal_id", "panel_id"} <= set(expected)):
                 raise fail("INVALID_EXPERIMENT_SPEC", "--expected must be a JSON object with plan_id, registration_id, seal_id, panel_id", details={"reason": "input_unreadable"})
             from experiments import size_mw_prepare, size_mw_qraw, size_pnl_driver  # after the gates
-            with size_mw_qraw.split_sources_config(args) as fits_dir:  # both factories see the config without exp190_fits_dir
-                sources = size_pnl_driver.check_sources(shared["_factory"](args.sources, args, "--sources", "sources_invalid"))
-                if sources.expected != expected:
+            with contextlib.nullcontext() if args.stage == "report" else size_mw_qraw.split_sources_config(args) as fits_dir:  # both factories see the config without exp190_fits_dir
+                sources = None if args.stage == "report" else size_pnl_driver.check_sources(shared["_factory"](args.sources, args, "--sources", "sources_invalid"))
+                if sources is not None and sources.expected != expected:
                     raise fail("EXPERIMENT_IDENTITY_CONFLICT", "--expected differs from the sources' expected identities", details={"reason": "expected_mismatch"})
                 if (args.f_pins is None) != (args.f_quotes is None) or (args.fill_variant is not None and args.f_pins is None): raise fail("INVALID_EXPERIMENT_SPEC", "--f-pins and --f-quotes come together, and --fill-variant needs --f-pins", details={"reason": "f_inputs_incomplete"})
                 f_inputs = None
@@ -61,7 +63,10 @@ def main(argv=None) -> int:
                     pair = shared["_factory"](args.f_quotes, args, "--f-quotes", "f_quotes_invalid")
                     if not (isinstance(pair, (tuple, list)) and len(pair) == 2 and callable(pair[0])): raise fail("INVALID_EXPERIMENT_SPEC", "--f-quotes must return (quote reader, snapshot id)", details={"reason": "f_quotes_invalid"})
                     f_inputs = size_width_f_select.FInputs(shared["_read_json"](args.f_pins), *pair, "primary" if args.fill_variant is None else args.fill_variant)
-                if args.stage == "prepare": summary = size_mw_prepare.run(sources, args.out_dir, prereg=lambda: receipt, fits_dir=fits_dir)
+                if args.stage == "report":
+                    from experiments import size_mw_report  # after the guard and the flag check; reads nothing of --expected or --sources
+                    summary = size_mw_report.run(args.out_dir, prereg=lambda: receipt)
+                elif args.stage == "prepare": summary = size_mw_prepare.run(sources, args.out_dir, prereg=lambda: receipt, fits_dir=fits_dir)
                 else: summary = (size_mw_outer if args.stage == "outer" else size_mw_inner).run(sources, args.out_dir, model=args.model, f_inputs=f_inputs, prereg=lambda: receipt)
     except (OpsError, Refusal, DataError, fair_value_inputs.FairValueRefusal, fair_value_legs.FairValueRefusal) as exc:
         details = exc.problem.details if isinstance(exc, (OpsError, DataError)) else exc.details

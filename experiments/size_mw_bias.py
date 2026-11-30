@@ -7,7 +7,7 @@ import pandas as pd
 
 from engine.calendar import UNSCHEDULED_CLOSURES, projected_trading_days
 from engine.v2.foundation import content_hash
-from experiments import size_pnl_driver as base, size_pnl_pool, size_pnl_readers as readers
+from experiments import size_pnl_driver as base, size_pnl_readers as readers
 
 ARM, READ_FROM, WINDOW_MONTHS, MIN_N, FALLBACK = "BC", "2022-01-01", 12, 500, 1.0
 
@@ -49,13 +49,14 @@ def plan_months(plan_frame, first, last):
     """Sorted unique monthly pd.Periods of the plan's event dates with first <= month <= last."""
     return sorted({p for p in pd.to_datetime(plan_frame["event_date"]).dt.to_period("M") if first <= p <= last})
 
-def fixed(src, year):
-    """The bias_ratio receipt body for outer ``year``: the plan months from the common start through January of ``year``, from labels before ``year`` only (R6), under the readers' coverage (a label without crush_pct_iv30 is excluded, design 2.1). Returns (body, labels)."""
+def fixed(src, windows):
+    """The bias_ratio receipt body for the outer year ``windows.outer_year``: the plan months from the month of ``windows.data_start`` through January of the outer year, from production and labels before ``windows.inner_end`` only (R6), under the readers' coverage (a label without crush_pct_iv30 is excluded, design 2.1). Returns (body, labels)."""
     started = time.monotonic()
+    year = windows.outer_year
     _log(f"start year={year} rss={base._rss_mb():.0f}MB")
-    production = forecasts(src, f"{year}-01-01")
-    labels = readers.read_labels(src.fetch, src.admitted, start=READ_FROM, end=f"{year}-01-01", event_ids=None)
-    months = plan_months(src.plan_frame, size_pnl_pool.COMMON_START.to_period("M"), pd.Period(f"{year}-01", "M"))
+    production = forecasts(src, windows.inner_end)
+    labels = readers.read_labels(src.fetch, src.admitted, start=READ_FROM, end=windows.inner_end, event_ids=None)
+    months = plan_months(src.plan_frame, pd.Period(windows.data_start[:7], "M"), pd.Period(f"{year}-01", "M"))
     body = {"stage": "bias_ratio", "months": {str(p): _entry(production, labels, src.plan_frame, p) for p in months}}
     entries = body["months"].values()
     _log(f"end months={len(months)} production={len(production)} labels={len(labels)} rows={sum(e['n'] for e in entries)} fallback_months={sum(e['bias_fallback'] for e in entries)} elapsed={time.monotonic() - started:.1f}s rss={base._rss_mb():.0f}MB")

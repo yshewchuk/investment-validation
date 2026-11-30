@@ -12,7 +12,7 @@ import yaml
 
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
-from experiments import size_mw_bias as bias, size_mw_inner as inner, size_mw_prepare as prepare, size_mw_qraw as qraw, size_pnl_readers as readers, size_pnl_receipts as receipts
+from experiments import experiment_windows, size_mw_bias as bias, size_mw_inner as inner, size_mw_prepare as prepare, size_mw_qraw as qraw, size_pnl_readers as readers, size_pnl_receipts as receipts
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research import test_size_width_f_quotes as qt
 from tests.v2.research import test_size_width_f_run as f_run
@@ -160,7 +160,7 @@ def test_bc_rows_are_the_readers_coverage_and_the_facts_rule_is_never_applied(mo
     admitted = readers.Admitted({"events": pd.DataFrame({"event_id": ["E0", "E1", "E2", "E3", "E4"],
                                                          "event_date": pd.to_datetime(["2022-08-10", "2023-06-10", "2024-08-07", "2025-01-15", "2025-02-12"])}),
                                  "excluded": {}})
-    body, _labels = bias.fixed(sources(admitted=admitted, fetch=fetch, facts=no_facts), 2025)
+    body, _labels = bias.fixed(sources(admitted=admitted, fetch=fetch, facts=no_facts), experiment_windows.REGISTERED)
     jun = body["months"]["2023-06"]  # window [2022-06-01, 2023-06-01) holds E0 alone; cutoff 2023-06-01
     assert jun["window_start"] == "2022-06-01" and jun["label_cutoff"] == "2023-06-01"
     assert jun["n"] == 1 and jun["sum_y"] == 4.0 and jun["sum_f"] == 3.0 and jun["r"] == pytest.approx(4.0 / 3.0) and jun["bias_fallback"] is False
@@ -350,8 +350,12 @@ def test_bc_inner_pool_rows_carry_their_own_months_ratio_and_the_scored_file_hol
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, request.getfixturevalue("m0"))
     _prepare(src, out, receipt)
     _inner(src, out, frames, pins, receipt)  # M0 first: the reference BC is checked against
-    captured = []
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: captured.append((rows.copy(), labels.copy())))
+    real_build, captured = inner.build_pool, []
+
+    def recording_build(rows, labels, **kw):  # records the pool's rows and labels, then calls the real build_pool (floor included)
+        captured.append((rows.copy(), labels.copy()))
+        return real_build(rows, labels, **kw)
+    monkeypatch.setattr(inner, "build_pool", recording_build)
     summary = _inner(src, out, frames, pins, receipt, model="BC")
     assert summary == {"stage": "inner", "model": "BC", "months": 3, "output_months": 3}
     # r(2024-01) has no window rows: 1.0. r(2024-02) holds Y alone (sum_y 4, sum_f 6): 2/3. The pool of 2024-02 is [Y]; of 2024-03, [Y, E1].
@@ -459,7 +463,11 @@ def test_an_unplanned_event_in_a_month_with_no_plan_event_is_never_a_bc_pool_don
     _prepare(src, out, receipt)
     _inner(src, out, frames, pins, receipt)  # M0 first: the reference BC is checked against
     real_build, seen = inner.build_pool, []
-    monkeypatch.setattr(inner, "build_pool", lambda rows, labels: seen.append((rows.copy(), labels.copy())))
+
+    def recording_build(rows, labels, **kw):  # records the pool's rows and labels, then calls the real build_pool (floor included)
+        seen.append((rows.copy(), labels.copy()))
+        return real_build(rows, labels, **kw)
+    monkeypatch.setattr(inner, "build_pool", recording_build)
     _inner(src, out, frames, pins, receipt, model="BC")
     bc_inner = list(seen)
     monkeypatch.setattr(inner, "build_pool", real_build)
