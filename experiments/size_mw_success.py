@@ -10,7 +10,7 @@ import numbers
 from experiments import size_width_success as sws
 from experiments.size_pnl_shortvol import NAMES
 
-MODEL_ORDER = ("M0", "BC", "M3", "E-log", "N-log")
+MODEL_ORDER = ("M0", "BC", "M3", "E-log", "N-log", "Q_raw")  # Q_raw last (user, Q10, 2026-11-30)
 WIDTH_ORDER = ("P", "A", "D", "B", "E")   # NOT sws.PREFERENCE (no arm C here)
 REFERENCE = ("M0", "P")
 MIN_POSITIVE = 2
