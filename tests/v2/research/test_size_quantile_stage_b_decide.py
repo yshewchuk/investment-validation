@@ -562,6 +562,24 @@ def test_a_missing_spread_is_undetermined_even_when_the_score_is_below_the_bar(t
 # ---------------------------------------------------------------------------
 
 
+def test_the_draw_key_is_the_entered_event_id_once_per_scored_event(tmp_path, monkeypatch):
+    # T_AAA, T_BBB and T_CCC are entered (each has a lead-1 decision date and a finite pre_iv30), so each is
+    # scored once. The keys must be exactly those ids: a constant key or an empty key fails here.
+    real = decide_mod.expected_pnl
+    keys = []
+
+    def spy(**kwargs):
+        keys.append(kwargs["key"])
+        return real(**kwargs)
+
+    monkeypatch.setattr(decide_mod, "expected_pnl", spy)
+    w = _world(tmp_path, monkeypatch, TARGETS[:3])
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    assert sorted(keys) == ["T_AAA", "T_BBB", "T_CCC"]
+    assert _only(w).loc["T_AAA", "score"] == pytest.approx(S_A, abs=1e-9)
+
+
 def test_an_event_the_simulator_declines_with_a_full_pool_is_undetermined_unsimulable(tmp_path, monkeypatch):
     assert len(DEFAULT_DONORS) >= MIN_POOL
     real = decide_mod.expected_pnl

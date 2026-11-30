@@ -443,7 +443,7 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     monkeypatch.setattr(size_width_f_chains, "option_chain_reader", chain_reader)
     out = fills.load_sources("cfg")
     assert chain_reads["max_object_bytes"] == 805306368
-    assert out.plan is tfr.PLAN and out.read_quotes == "READ"
+    assert list(out.plan["event_id"]) == ["E1"] and out.read_quotes == "READ"
     assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-sealed"
     assert out.sealed_binding == "sealed-hash"
     assert out.admitted == "ADMITTED" and out.fetch is fetch
@@ -462,6 +462,62 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     closed.clear()
     with pytest.raises(RuntimeError):
         fills.load_sources("cfg")
+    assert closed == ["conn"]
+
+
+def _wire_plan(monkeypatch, plan, targets):
+    """load_sources with the admitted plan frame ``plan`` and the sealed panel ``targets``, every collaborator faked.
+    Returns the list that records the catalog close."""
+    closed = []
+    conn = types.SimpleNamespace(close=lambda: closed.append("conn"))
+    cfg = {"spec": "s", "plan_ref": "r", "snapshot_id": "snap-cfg", "crush_snapshot_id": "crush",
+           "production_hash": "h"}
+    monkeypatch.setattr(size_pnl_sources, "_config", lambda path: cfg)
+    monkeypatch.setattr(size_pnl_sources, "_read_json", lambda path, reason: {})
+    monkeypatch.setattr(fills, "experiment_spec_from_document", lambda doc: "SPEC")
+    monkeypatch.setattr(fills, "from_document", lambda cls, doc: "REF")
+    monkeypatch.setattr(size_pnl_sources, "_open", lambda c: (conn, "STORE"))
+    monkeypatch.setattr(size_pnl_sources, "_bound_snapshot", lambda c, sid: None)
+    monkeypatch.setattr(size_pnl_sources, "_snapshot", lambda repo, sid: "CRUSH")
+    snap = types.SimpleNamespace(snapshot_id="snap-sealed")
+    monkeypatch.setattr(fills.size_quantile_sources, "load_sealed_panel",
+                        lambda c, store, spec, ref: {"repository": "REPO", "snapshot": snap, "as_of_month": "2025-01",
+                                                     "binding": "sealed-hash", "context": {"target_events": targets}})
+    monkeypatch.setattr(size_pnl_readers, "admit_events", lambda repo, snap, month, **kw: "ADMITTED")
+    monkeypatch.setattr(size_pnl_tables, "tables", lambda repo, snap, admitted, **kw: types.SimpleNamespace(
+        plan_frame=plan, fetch=None, facts=None, table_hash="m0-table"))
+    monkeypatch.setattr(size_pnl_ladder, "default_load_index", lambda repo, snap: (lambda keys: None))
+    monkeypatch.setattr(size_width_f_chains, "option_chain_reader", lambda repo, snap, **kw: "READ")
+    return closed
+
+
+# Plan: P2 and P4 are sealed-panel targets; P1, P3 and P5 are not (2023 once, 2024 twice). The panel also holds ZZ,
+# which is not in the plan and adds nothing. Plan event dates are the entry day plus one (qt._plan).
+PANEL_PLAN = qt._plan(("P1", "AAA", "2023-06-01", "2023-06-04"), ("P2", "BBB", "2024-02-05", "2024-02-08"),
+                      ("P3", "CCC", "2024-03-05", "2024-03-08"), ("P4", "DDD", "2025-02-05", "2025-02-08"),
+                      ("P5", "EEE", "2024-04-05", "2024-04-08"))
+PANEL_TARGETS = [{"event_id": e, "event_date": "2000-01-01", "forecasts": []} for e in ("P2", "P4", "ZZ")]
+
+
+def test_load_sources_keeps_only_the_plan_rows_that_are_sealed_panel_targets_and_logs_the_counts(monkeypatch, capsys):
+    _wire_plan(monkeypatch, PANEL_PLAN, PANEL_TARGETS)
+    out = fills.load_sources("cfg")
+    assert list(out.plan.columns) == ["event_id", "ticker", "event_date", "session", "entry_date", "exit_date"]
+    assert list(out.plan.index) == [0, 1]
+    assert list(out.plan["event_id"]) == ["P2", "P4"] and list(out.plan["ticker"]) == ["BBB", "DDD"]
+    assert list(out.plan["event_date"]) == [pd.Timestamp("2024-02-06"), pd.Timestamp("2025-02-06")]
+    assert list(out.plan["entry_date"]) == [pd.Timestamp("2024-02-05"), pd.Timestamp("2025-02-05")]
+    assert list(out.plan["exit_date"]) == [pd.Timestamp("2024-02-08"), pd.Timestamp("2025-02-08")]
+    assert out.target_events is PANEL_TARGETS
+    out.close()
+    err = capsys.readouterr().err.splitlines()
+    assert "  [stage B plan] plan=5 kept=2 excluded=3 by_year={2023: 1, 2024: 2}" in err
+
+
+def test_load_sources_refuses_an_empty_panel_intersection_and_closes_the_catalog(monkeypatch):
+    closed = _wire_plan(monkeypatch, PANEL_PLAN, [{"event_id": "ZZ", "event_date": "2000-01-01", "forecasts": []}])
+    err = _refusal(lambda: fills.load_sources("cfg"))
+    assert err.code == "EXPERIMENT_IDENTITY_CONFLICT" and err.problem.details["reason"] == "empty_population"
     assert closed == ["conn"]
 
 
