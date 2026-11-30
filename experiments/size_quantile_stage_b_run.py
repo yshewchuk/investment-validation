@@ -1,7 +1,7 @@
 """EXP-190 Stage B driver, slice K3: `python -m experiments.size_quantile_stage_b_run --sources-config CFG
 --stage-a-dir DIR --out-dir DIR [--tickers N] [--f-pins PINS] [--no-ledger]`. K1 (once F6 is complete) binds the pass
 receipt and publishes stage_b_run_inputs.json; K2 rebuilds quantiles (stage_b_quantiles.json); K3 opens the model A
-fill inputs (sources_config and --f-pins, no quote) and publishes stage_b_fill_inputs.json; K3b runs the TWIN-P entry and
+fill inputs (the shared sealed load and --f-pins, no quote) and publishes stage_b_fill_inputs.json; K3b runs the TWIN-P entry and
 exit on those inputs (no artifact); K4b decides P0 and TF_s on TWIN-P and publishes stage_b_tf_ratio.json and
 stage_b_decisions.json; K5 exits the taken set and publishes stage_b_outcomes.json, then stage_b_report.json.
 After the argument and

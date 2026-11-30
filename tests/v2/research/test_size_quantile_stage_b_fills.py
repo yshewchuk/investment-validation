@@ -481,20 +481,13 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     conn = types.SimpleNamespace(close=lambda: closed.append("conn"))
     cfg = {"spec": "s", "plan_ref": "r", "snapshot_id": "snap-cfg", "crush_snapshot_id": "crush",
            "production_hash": "h"}
-    # The session checks the panel's snapshot against cfg["snapshot_id"], so the sealed snapshot is the same id here.
-    sealed_snap = types.SimpleNamespace(snapshot_id="snap-cfg")
-    monkeypatch.setattr(size_pnl_sources, "_config", lambda path: cfg)
-    monkeypatch.setattr(size_pnl_sources, "_read_json", lambda path, reason: {})
-    monkeypatch.setattr(quantiles_module, "experiment_spec_from_document", lambda doc: "SPEC")
-    monkeypatch.setattr(quantiles_module, "from_document", lambda cls, doc: "REF")
-    monkeypatch.setattr(size_pnl_sources, "_open", lambda c: (conn, "STORE"))
+    targets = [{"event_id": "E1", "event_date": "2024-02-06", "forecasts": []}]
+    sealed_snap = types.SimpleNamespace(snapshot_id="snap-sealed")
+    sealed = {"repository": "REPO", "snapshot": sealed_snap, "rows": ["R"], "as_of_month": "2025-01",
+              "binding": "sealed-hash", "context": {"target_events": targets}}
+    load = lambda: types.SimpleNamespace(cfg=cfg, conn=conn, store="STORE", sealed=sealed)
     monkeypatch.setattr(size_pnl_sources, "_bound_snapshot", lambda c, sid: None)
     monkeypatch.setattr(size_pnl_sources, "_snapshot", lambda repo, sid: "CRUSH")
-    targets = [{"event_id": "E1", "event_date": "2024-02-06", "forecasts": []}]
-    monkeypatch.setattr(quantiles_module, "load_sealed_panel",
-                        lambda c, store, spec, ref: {"repository": "REPO", "snapshot": sealed_snap, "rows": ["R"],
-                                                     "as_of_month": "2025-01", "binding": "sealed-hash",
-                                                     "context": {"target_events": targets}})
     monkeypatch.setattr(size_pnl_readers, "admit_events", lambda repo, snap, month, **kw: "ADMITTED")
     fetch, facts = object(), object()
     monkeypatch.setattr(size_pnl_tables, "tables",
@@ -514,22 +507,21 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
         return "READ"
 
     monkeypatch.setattr(size_width_f_chains, "option_chain_reader", chain_reader)
-    with sealed_session("cfg") as load:
-        out = fills.load_sources(load)
-        assert chain_reads["max_object_bytes"] == 805306368
-        assert list(out.plan["event_id"]) == ["E1"] and out.read_quotes == "READ"
-        assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-cfg"
-        assert out.crush_snapshot_id == "crush"
-        assert out.sealed_binding == "sealed-hash"
-        assert out.admitted == "ADMITTED" and out.fetch is fetch
-        assert out.facts is facts and out.target_events is targets
-        assert out.production_hash == "h" and out.production_table_hash == "m0-table"
-        assert out.load_index(set()) == ("INDEX", set())
-        assert len(index_calls) == 1 and index_calls[0][1] is sealed_snap
-        assert isinstance(index_calls[0][0], fills._CappedScans) and index_calls[0][0]._repository == "REPO"
-        assert "rows" not in load().sealed
-        out.close()
-        assert closed == ["conn"]
+    out = fills.load_sources(load)
+    assert chain_reads["max_object_bytes"] == 805306368
+    assert list(out.plan["event_id"]) == ["E1"] and out.read_quotes == "READ"
+    assert out.snapshot_id == "snap-cfg" and out.expected_snapshot_id == "snap-sealed"
+    assert out.crush_snapshot_id == "crush"
+    assert out.sealed_binding == "sealed-hash"
+    assert out.admitted == "ADMITTED" and out.fetch is fetch
+    assert out.facts is facts and out.target_events is targets
+    assert out.production_hash == "h" and out.production_table_hash == "m0-table"
+    assert out.load_index(set()) == ("INDEX", set())
+    assert len(index_calls) == 1 and index_calls[0][1] is sealed_snap
+    assert isinstance(index_calls[0][0], fills._CappedScans) and index_calls[0][0]._repository == "REPO"
+    assert "rows" not in sealed
+    out.close()
+    assert closed == ["conn"]
 
     def boom(*a, **k):
         raise RuntimeError("boom")
@@ -537,12 +529,11 @@ def test_load_sources_wires_the_sealed_snapshot_and_closes_the_catalog_on_a_fail
     monkeypatch.setattr(size_pnl_tables, "tables", boom)
     closed.clear()
     with pytest.raises(RuntimeError):
-        with sealed_session("cfg") as load:
-            fills.load_sources(load)
-    assert set(closed) == {"conn"}  # the failure closes it, and the session closes it again: harmless
+        fills.load_sources(load)
+    assert closed == ["conn"]
 
 
-def _wire_plan(monkeypatch, plan, targets):
+def wire_plan(monkeypatch, plan, targets):
     """load_sources with the admitted plan frame ``plan`` and the sealed panel ``targets``, every collaborator faked.
     Returns the list that records the catalog close."""
     closed = []
@@ -577,7 +568,7 @@ PANEL_TARGETS = [{"event_id": e, "event_date": "2000-01-01", "forecasts": []} fo
 
 
 def test_load_sources_keeps_only_the_plan_rows_that_are_sealed_panel_targets_and_logs_the_counts(monkeypatch, capsys):
-    _wire_plan(monkeypatch, PANEL_PLAN, PANEL_TARGETS)
+    wire_plan(monkeypatch, PANEL_PLAN, PANEL_TARGETS)
     with sealed_session("cfg") as load:
         out = fills.load_sources(load)
         assert list(out.plan.columns) == ["event_id", "ticker", "event_date", "session", "entry_date", "exit_date"]
@@ -593,7 +584,7 @@ def test_load_sources_keeps_only_the_plan_rows_that_are_sealed_panel_targets_and
 
 
 def test_load_sources_refuses_an_empty_panel_intersection_and_closes_the_catalog(monkeypatch):
-    closed = _wire_plan(monkeypatch, PANEL_PLAN, [{"event_id": "ZZ", "event_date": "2000-01-01", "forecasts": []}])
+    closed = wire_plan(monkeypatch, PANEL_PLAN, [{"event_id": "ZZ", "event_date": "2000-01-01", "forecasts": []}])
 
     def load_it():
         with sealed_session("cfg") as load:

@@ -25,7 +25,7 @@ from experiments import size_quantile_stage_b_quantiles as quantiles_module
 from experiments import size_quantile_stage_b_run as run_module
 from experiments.size_quantile_stage_b_quantiles import sealed_session
 from tests.v2.research import test_size_width_f_quotes as qt
-from tests.v2.research.test_size_quantile_stage_b_fills import _wire_plan
+from tests.v2.research.test_size_quantile_stage_b_fills import wire_plan
 from tests.v2.research.test_size_quantile_stage_b_run import _build, _reason, _refusal
 
 CFG = "unused-sources-config"
@@ -441,7 +441,7 @@ def test_sealed_session_maps_a_catalog_error_to_unavailable_and_closes_the_conne
 
 def test_one_sealed_load_serves_the_quantile_stage_and_the_fill_inputs_and_frees_the_rows(tmp_path, monkeypatch):
     w = _setup(tmp_path, monkeypatch, session=False)
-    closed = _wire_plan(monkeypatch, qt._plan(("j1", "TST", "2023-07-09", "2023-07-12")), w.sealed["events"])
+    closed = wire_plan(monkeypatch, qt._plan(("j1", "TST", "2023-07-09", "2023-07-12")), w.sealed["events"])
     loads = []
 
     def panel(conn, store, spec, ref):
