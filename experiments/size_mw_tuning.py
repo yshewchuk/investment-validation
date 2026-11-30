@@ -55,9 +55,10 @@ def tune_inner(sweep, mdir, model, inputs_hash, windows):
     return {"tunings": tunings, "results": results, "stats": stats}
 
 
-def frozen(out, inners, model):
+def frozen(out, inners, model, bodies=None):
     """``with_p`` of ``model``'s width factors (P, A, B, D, E). Every model's tuning receipts (``inners``: run_as model -> its inner summary) are loaded once and must hash to the content hash
-    their own inner summary binds, else tuning_receipt_changed. The inputs_hash is the same for every model, so only that bound hash tells a copied or re-made receipt apart. ``receipts.load_receipt`` itself refuses tuning_receipt_missing and tuning_receipt_unreadable."""
+    their own inner summary binds, else tuning_receipt_changed. The inputs_hash is the same for every model, so only that bound hash tells a copied or re-made receipt apart. ``receipts.load_receipt`` itself refuses tuning_receipt_missing and tuning_receipt_unreadable. ``bodies``, a dict, is filled with {model: {arm: body}}."""
+    if bodies is not None and (not isinstance(bodies, dict) or bodies): raise ValueError("bodies must be None or an empty dict")
     kept, count = {}, 0
     for m in inners:
         for arm in WIDTH_ARMS:
@@ -65,6 +66,7 @@ def frozen(out, inners, model):
             if r["content_hash"] != inners[m].get("tunings", {}).get(arm):
                 raise Refusal(_CONFLICT, f"tuning receipt {arm} of {m} is not the one its inner summary binds", {"reason": "tuning_receipt_changed"})
             count += 1
+            if bodies is not None: bodies.setdefault(m, {})[arm] = r["body"]
             if m == model: kept[arm] = tuning.factors(arm, r["body"])
     print(f"[size_mw] tuning receipts verified={count} models={len(inners)}", file=sys.stderr)
     return with_p(kept)
