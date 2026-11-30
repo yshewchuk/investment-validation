@@ -80,11 +80,11 @@ def t5_markdown(labels, periods, results, stats):
         section("T5 beside F: return per trade % by view (reported, never deciding; 2025 NOT blind for widths)", "mean_ret")])
 
 
-def t6_markdown(labels, results):
+def t6_markdown(labels, results, outer="2025"):
     """T6 per-structure stand-alone accounts in 2025 at mid and at harsh (reported, never deciding)."""
     return "\n\n".join(
         f"### T6 beside F: per-structure stand-alone accounts at {view} (2025, return %; reported, never deciding; 2025 NOT blind for widths)\n\n"
-        + md_table(["structure", *labels], [[n, *(_pct(results[label]["2025"]["structures"][n]["views"][view]["total_return"]) for label in labels)] for n in NAMES])
+        + md_table(["structure", *labels], [[n, *(_pct(results[label][outer]["structures"][n]["views"][view]["total_return"]) for label in labels)] for n in NAMES])
         for view in ("mid", "harsh"))
 
 

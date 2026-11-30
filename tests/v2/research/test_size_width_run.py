@@ -178,5 +178,20 @@ def test_report_assembles_without_reading_sources_or_the_bounded_env(tmp_path, m
     monkeypatch.setattr(size_width_report, "assemble", fake_assemble)
     assert run_py.main(_argv(tmp_path, sources=FAKE, stage="report")) == 0
     assert json.loads(capsys.readouterr().out) == {"stage": "report"}
-    assert seen == [(str(tmp_path / "out"), {"expected": pnl.EXPECTED})]  # the --expected identities reach assemble
+    assert seen == [(str(tmp_path / "out"), {"expected": pnl.EXPECTED, "windows": experiment_windows.REGISTERED})]  # the --expected identities and the spec's windows reach assemble
     assert calls == []
+
+
+def test_report_stage_refuses_a_spec_without_a_valid_windows_block_before_assembling(tmp_path, monkeypatch, capsys):
+    run_py = _run_main()
+    monkeypatch.setattr(size_width_prereg, "require_preregistration", OK)
+    monkeypatch.setattr(size_width_prereg, "load_spec", lambda spec_path=None: ({"windows": {"data_start": "2019-01-01"}}, "SPEC"))  # an incomplete block
+
+    def boom(out_dir, **kwargs):
+        raise AssertionError("report must not assemble a spec whose windows block is invalid")
+
+    monkeypatch.setattr(size_width_report, "assemble", boom)
+    assert run_py.main(_argv(tmp_path, stage="report")) == 2
+    refused = json.loads(capsys.readouterr().out)
+    assert refused["refused"] == "INVALID_EXPERIMENT_SPEC"
+    assert refused["reason"] == "windows_invalid"

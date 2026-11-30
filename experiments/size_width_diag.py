@@ -12,6 +12,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
+from experiments import experiment_windows
 from experiments import size_pnl_decisions as decisions
 from experiments import size_pnl_receipts as receipts
 from experiments import size_width_sweep as sweep
@@ -20,7 +21,7 @@ from experiments.size_pnl_report import md_table
 from experiments.size_pnl_shortvol import NAMES, Refusal
 
 CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
-PERIODS, LABELS, FIXED = ("2025", "2023H2", "2024"), ("production", "A", "B", "D", "E"), ("production", "A", "B", "D")
+LABELS, FIXED = ("production", "A", "B", "D", "E"), ("production", "A", "B", "D")
 REQUIRED = ["event_id", "event_date", "exit_date", "structure", "arm", "exp_pnl_sim", "entry_cost", "entry_cost_mid", "exit_value",
             "exit_value_mid", "pnl_dollars", "pnl_dollars_mid"]
 MAX_DECODED_BYTES, MAX_ROWS = 256 * 1024 * 1024, 2_000_000  # budget over the decoded REQUIRED columns and rows of both stages
@@ -109,11 +110,10 @@ def _taken(out, inner):
     return taken, len(frames)
 
 
-def _window(taken, factors, period):
+def _window(taken, factors, window):
     """The label's rows for ``period``, T5's way: arm is the factor for the row's structure (fallback rows never match), event date
     inside the window and exit before its end."""
     rows = taken[taken["arm"] == taken["structure"].map({n: str(factors[n]) for n in NAMES})]
-    window = sweep.WINDOWS[period]
     got = sweep.in_window(rows, window)
     return got[pd.to_datetime(got["exit_date"]) < window[1]]
 
@@ -140,22 +140,22 @@ def _pairs(rows):
                              "real_fill": np.where(cost > 0, ex / cost - 1, np.nan), "real_mid": np.where(mid > 0, exm / mid - 1, np.nan)})
 
 
-def section(out, inner, labels_factors):
+def section(out, inner, labels_factors, windows=experiment_windows.REGISTERED):
     """Markdown for D1 (win rates), D2 (Spearman by pair) and the D2 quintile table, from the stored taken rows of ``out``."""
     started = time.monotonic()
     taken, parts = _taken(out, inner)
     d1, d2, quint = [], [], []
     for label in [x for x in LABELS if x in labels_factors]:
-        for p in PERIODS:
-            got = _window(taken, labels_factors[label], p)
+        for p in sweep.report_names(windows):
+            got = _window(taken, labels_factors[label], sweep.period_spans(windows)[p])
             for name, g in [("all", got), *((n, got[got["structure"] == n]) for n in NAMES)]:
                 pct = [("n/a" if len(g) == 0 else f"{100 * float((_num(g[c]) > 0).mean()):.2f}") for c in ("pnl_dollars", "pnl_dollars_mid")]
                 d1.append([label, p, name, len(g), *pct])
     for label in [x for x in FIXED if x in labels_factors]:
-        pairs = _pairs(pd.concat([_window(taken, labels_factors[label], p) for p in PERIODS], ignore_index=True))
+        pairs = _pairs(pd.concat([_window(taken, labels_factors[label], sweep.period_spans(windows)[p]) for p in sweep.report_names(windows)], ignore_index=True))
         for name, x, y in PAIRS:
             p = pairs[np.isfinite(pairs[x]) & np.isfinite(pairs[y])]
-            yearly = [("n/a" if (r := _rho(p.loc[p["year"] == yr, x], p.loc[p["year"] == yr, y])) is None else f"{r:.3f}") for yr in (2023, 2024, 2025)]
+            yearly = [("n/a" if (r := _rho(p.loc[p["year"] == yr, x], p.loc[p["year"] == yr, y])) is None else f"{r:.3f}") for yr in range(int(windows.emit_from[:4]), windows.outer_year + 1)]
             whole, within = _rho(p[x], p[y]), _within(p, x, y)
             d2.append([label, name, len(p), *[("n/a" if v is None else f"{v:.3f}") for v in (whole, within)], *yearly])
             if len(p) >= 5:
@@ -167,5 +167,5 @@ def section(out, inner, labels_factors):
     return "\n\n".join([
         D1_HEAD + "\n\n" + md_table(["arm", "period", "structure", "trades", "win % at F fills", "win % at mid"], d1),
         D2_HEAD + "\n\n" + md_table(["arm", "predicted vs realised", "trades", "pooled", "within structure x year (event-weighted)",
-                                     "2023", "2024", "2025"], d2),
+                                     *(str(y) for y in range(int(windows.emit_from[:4]), windows.outer_year + 1))], d2),
         Q_HEAD + "\n\n" + md_table(["arm", "predicted vs realised", "quintile", "trades", "mean predicted %", "mean realised %"], quint)])
