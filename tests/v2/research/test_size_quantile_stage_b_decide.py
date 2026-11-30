@@ -8,6 +8,7 @@ import types
 import pandas as pd
 import pytest
 
+from engine.pnl_sim import DRAWS, MIN_POOL
 from engine.v2.ops.errors import fail
 from experiments import size_pnl_readers as readers
 from experiments import size_quantile_stage_b_decide as decide_mod
@@ -51,21 +52,23 @@ def _frames(events):
     return frames
 
 
-def _donor_frames(spec, event_day="2023-03-01"):
+def _donor_frames(spec, event_day="2023-03-01", crush=-12.0):
     """Donor events outside the plan, as (event frame, label rows) with predictions 6.0 / -12.0; ``spec`` is
-    (available, abs_move) per donor. Each label's available date must be strictly after ``event_day`` (read_labels)."""
+    (available, abs_move) per donor and ``crush`` the realised crush of every donor. Each label's available date must be
+    strictly after ``event_day`` (read_labels)."""
     ids = [f"D{i:03d}" for i in range(len(spec))]
     events = pd.DataFrame({"event_id": ids, "event_date": pd.Timestamp(event_day)})
-    labels = pd.DataFrame({"event_id": ids, "abs_move": [m for _, m in spec], "crush_pct_iv30": -12.0,
+    labels = pd.DataFrame({"event_id": ids, "abs_move": [m for _, m in spec], "crush_pct_iv30": crush,
                            readers.AVAILABLE: [d for d, _ in spec]})
     return events, labels
 
 
 def _world(tmp_path, monkeypatch, events, *, donors=DEFAULT_DONORS, donor_day="2023-03-01", bad_lead=(), facts=None,
-           facts_error=None, frames=None):
+           facts_error=None, frames=None, crush=-12.0):
     """The real driver over the fills fixtures. M0 pred is 6.0 for every plan event except T_NOM0 (no row) and T_W05
     (0.5). Facts: pre_iv30 30.0 and mcap 5e10, the CCC history and T_CCC mcap 1e9, then ``facts`` (event -> column
-    overrides). Labels are donor labels only. ``bad_lead`` events have a horizon-2 forecast instead of lead 1."""
+    overrides). Labels are donor labels only, with realised crush ``crush``. ``bad_lead`` events have a horizon-2
+    forecast instead of lead 1."""
     ids = [e for e, *_ in events]
     plan = qt._plan(*events)
     pred = {e: (0.5 if e == "T_W05" else 6.0) for e in ids if e != "T_NOM0"}
@@ -79,7 +82,7 @@ def _world(tmp_path, monkeypatch, events, *, donors=DEFAULT_DONORS, donor_day="2
         return frame
 
     monkeypatch.setattr(run_module, "decide_twin_p", capture)
-    donor_events, w.labels = _donor_frames(donors, donor_day)
+    donor_events, w.labels = _donor_frames(donors, donor_day, crush)
     plan_rows = pd.DataFrame({"event_id": list(pred), "pred_abs_move": list(pred.values()),
                               "pred_iv_crush_30": -12.0, "horizon_sessions": 1})
     donor_rows = pd.DataFrame({"event_id": donor_events["event_id"], "pred_abs_move": 6.0, "pred_iv_crush_30": -12.0,
@@ -391,24 +394,25 @@ def _norm_cdf(x):
     return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
 
 
-def _bs_put(spot, strike, days):
-    """Independent Black-Scholes put, zero rate and dividend; intrinsic at zero days."""
+def _bs_put(spot, strike, days, crush=CRUSH):
+    """Independent Black-Scholes put, zero rate and dividend; intrinsic at zero days. ``crush`` sets the exit vol."""
     if days == 0:
         return max(strike - spot, 0.0)
-    t, vol = days / 365.0, (PRE_IV / 100.0) * (1.0 + CRUSH / 100.0)
+    t, vol = days / 365.0, (PRE_IV / 100.0) * (1.0 + crush / 100.0)
     d1 = (math.log(spot / strike) + 0.5 * vol * vol * t) / (vol * math.sqrt(t))
     d2 = d1 - vol * math.sqrt(t)
     return strike * _norm_cdf(-d2) - spot * _norm_cdf(-d1)
 
 
-def _oracle_returns(days):
-    """Sorted returns over the AAA debit at spot 94 and 106 (the two spots a move of 6.0 can reach). The TWIN-P position
-    is long 2x100, 116, 84 puts and short 104, 108, 96, 92 puts (the LEGS of the entry fixtures)."""
+def _oracle_returns(days, move=6.0, crush=CRUSH):
+    """Sorted returns over the AAA debit at spot 100 - move and 100 + move (the two spots a move can reach). The
+    TWIN-P position is long 2x100, 116, 84 puts and short 104, 108, 96, 92 puts (the LEGS of the entry fixtures)."""
     def value(spot):
-        longs = 2 * _bs_put(spot, 100.0, days) + _bs_put(spot, 116.0, days) + _bs_put(spot, 84.0, days)
-        shorts = sum(_bs_put(spot, k, days) for k in (104.0, 108.0, 96.0, 92.0))
+        longs = 2 * _bs_put(spot, 100.0, days, crush) + _bs_put(spot, 116.0, days, crush) \
+            + _bs_put(spot, 84.0, days, crush)
+        shorts = sum(_bs_put(spot, k, days, crush) for k in (104.0, 108.0, 96.0, 92.0))
         return longs - shorts
-    return tuple(sorted((value(s) - DEBIT["AAA"]) / DEBIT["AAA"] for s in (94.0, 106.0)))
+    return tuple(sorted((value(s) - DEBIT["AAA"]) / DEBIT["AAA"] for s in (100.0 - move, 100.0 + move)))
 
 
 def test_a_missing_exit_chain_with_expiry_after_the_exit_scores_at_the_seven_day_oracle(tmp_path, monkeypatch):
@@ -426,3 +430,139 @@ def test_a_missing_exit_chain_with_expiry_after_the_exit_scores_at_the_seven_day
     zero_lo, zero_hi = _oracle_returns(0)
     assert zero_lo == pytest.approx(S_A, abs=1e-9) and zero_hi == pytest.approx(S_A, abs=1e-9)
     assert S_A < lo - 1e-4 or S_A > hi + 1e-4
+
+
+# ---------------------------------------------------------------------------
+# m. nonzero donor residuals. Every donor's realised move is 3.0 against a prediction of 6.0 (move error e_m = -3.0),
+# and its realised crush is -7.0 against -12.0 (crush error e_c = +5.0), so every paired draw is (-3.0, +5.0).
+# Target move = 6 + e_m = 3 percent, spots 97 and 103.
+# ---------------------------------------------------------------------------
+E_M_DONOR, CRUSH_DONOR = 3.0, -7.0
+PRED_MOVE = 6.0
+# The 7-day test uses a larger crush residual (donor crush -2.0, error +10.0, so the exit vol is 0.30 * 0.98 = 0.294):
+# with -7.0 the crush shift of the wrong cases is too small to separate from the correct interval.
+CRUSH_DONOR_7 = -2.0
+
+
+def test_nonzero_residuals_at_zero_days_score_the_intrinsic_at_spots_97_and_103(tmp_path, monkeypatch):
+    # Intrinsic of TWIN-P (longs 2x100, 116, 84; shorts 104, 108, 96, 92): at 97 longs 2*3 + 19 = 25, shorts 7 + 11 = 18,
+    # value 7; at 103 longs 13, shorts 1 + 5 = 6, value 7. Both branches are 7, so the score is 7 / debit - 1.
+    # Mutations at 0 days: dropping the move residual moves the target to 6 (intrinsic 8, S_A). Swapping err_move and
+    # err_crush moves it to 6 + 5 = 11 (intrinsic 5). Flipping the move residual's sign moves it to 9, whose intrinsic
+    # is 7 again: TWIN-P's payoff is symmetric about the anchor 100, so a 0-day score cannot see that sign. The 7-day
+    # test below pins it. The crush residual is invisible at 0 days (intrinsic only).
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS, donors=[(DONOR_DAY, E_M_DONOR)] * 300,
+               crush=CRUSH_DONOR)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    score = _only(w).loc["T_AAA", "score"]
+    assert score == pytest.approx(7 / DEBIT["AAA"] - 1, abs=1e-9)
+    assert abs(score - (8 / DEBIT["AAA"] - 1)) > 1e-2   # move residual dropped
+    assert abs(score - (5 / DEBIT["AAA"] - 1)) > 1e-2   # err_move and err_crush swapped
+
+
+def test_nonzero_residuals_at_seven_days_score_inside_the_oracle_interval_and_each_wrong_residual_leaves_it(
+        tmp_path, monkeypatch):
+    # Expiry 7 days after the exit (fallback path, as in test l). Every draw is the same paired residual pair: move error
+    # E_M_DONOR - PRED_MOVE = -3.0 and crush error CRUSH_DONOR_7 - CRUSH = +10.0. The only randomness left is the sign:
+    # expected_pnl draws rng.choice((-1, 1)), a fair seeded coin per draw. So score = p * V_up + (1 - p) * V_down, where
+    # p is the share of +1 draws out of DRAWS = 4000 (engine.pnl_sim). Its standard error is 0.5 / sqrt(4000) = 0.0079,
+    # and the 0.05 tolerance on p is 6.3 standard errors, so a fair coin does not flake it.
+    assert 0.05 >= 6 * 0.5 / math.sqrt(DRAWS)
+
+    def accepted(lo, hi):
+        """The interval a score may fall in: centre +/- 5% of the envelope width."""
+        mid, width = (lo + hi) / 2, hi - lo
+        return mid - 0.05 * width, mid + 0.05 * width
+
+    quotes = {(r, k): (qt._mid(k) - HALF["AAA"], qt._mid(k) + HALF["AAA"]) for k in SEVEN for r in ("P", "C")}
+    frames = {("AAA", pd.Timestamp(FEB[0])): qt._listing("AAA", FEB[0], expiry=EXPIRY_7_DAYS_AFTER_EXIT,
+                                                         strikes=SEVEN, quotes=quotes)}
+    w = _world(tmp_path, monkeypatch, TARGETS[:1], frames=frames, donors=[(DONOR_DAY, E_M_DONOR)] * 300,
+               crush=CRUSH_DONOR_7)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    row = _only(w).loc["T_AAA"]
+    assert (row["status"], row["reason"]) == ("undetermined", "thin_history")
+    assert row["score"] is not None
+    # Correct residuals: target move 6 + (-3) = 3 (spots 97 and 103), target crush -12 + 10 = -2.
+    lo, hi = _oracle_returns(7, move=E_M_DONOR, crush=CRUSH_DONOR_7)
+    assert abs(row["score"] - (lo + hi) / 2) <= 0.05 * (hi - lo) + 1e-9
+    c_lo, c_hi = accepted(lo, hi)
+    E_M_ERR, E_C = E_M_DONOR - PRED_MOVE, CRUSH_DONOR_7 - CRUSH
+    # "e_m dropped" is not listed: its interval overlaps the correct one at 7 days. The zero-day test pins a dropped move residual.
+    wrong = {
+        "e_c omitted": (E_M_DONOR, CRUSH),                       # crush stays at the prediction, -12
+        "e_c sign flipped": (E_M_DONOR, CRUSH - E_C),            # crush -12 - 10 = -22
+        "e_m sign flipped": (PRED_MOVE - E_M_ERR, CRUSH_DONOR_7),  # move 6 + 3 = 9
+        "errors swapped": (PRED_MOVE + E_C, CRUSH + E_M_ERR),    # move 6 + 10 = 16, crush -12 - 3 = -15
+    }
+    for name, (move, crush) in wrong.items():
+        w_lo, w_hi = accepted(*_oracle_returns(7, move=move, crush=crush))
+        assert w_hi < c_lo - 1e-4 or w_lo > c_hi + 1e-4, name
+
+
+# ---------------------------------------------------------------------------
+# n. the six-month window's oldest month. Target Feb 2024 opens the window on Aug 1 2023. The 100 January events
+# (79 S_B, 21 S_A) and 30 CCC events entered 2023-08-08 (event Aug 9, universe mcap, score S_C) make 130 universe scores.
+# Sorted: 79 S_B, 21 S_A, 30 S_C, so the 0.8 quantile (index 103.2) is S_C. A window of 5 or fewer months drops August:
+# the cutoff is S_A, T_AAA's score equals it, and it is taken instead of below_cutoff.
+# ---------------------------------------------------------------------------
+
+
+def test_the_sixth_month_before_the_targets_month_is_inside_the_cutoff_window(tmp_path, monkeypatch):
+    aug = [(f"G{i:02d}", "CCC", "2023-08-08", JAN[1]) for i in range(30)]
+    w = _world(tmp_path, monkeypatch, _history() + aug + TARGETS, donors=OLD_DONORS, donor_day=OLD_DONOR_DAY)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    rows = _only(w)
+    assert rows.loc["G00", "score"] == pytest.approx(S_C, abs=1e-9)
+    assert rows.loc["T_AAA", "cutoff"] == pytest.approx(S_C, abs=1e-9)
+    assert _pick(rows, "T_AAA") == ("non_trade", "below_cutoff", False)
+
+
+# ---------------------------------------------------------------------------
+# o. missing_spread: an entered row with NaN relative spread and a score BELOW the bar (T_BBB, S_B < S_A).
+# ---------------------------------------------------------------------------
+
+
+def test_a_missing_spread_is_undetermined_even_when_the_score_is_below_the_bar(tmp_path, monkeypatch):
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS)
+    decide = run_module.decide_twin_p
+
+    def unspread(fill):
+        rows, entry_events = fill.entry_state
+        blank = rows["event_id"].astype(str) == "T_BBB"
+        fill.entry_state = (rows.assign(rel_spread=rows["rel_spread"].mask(blank, math.nan)), entry_events)
+        return decide(fill)
+
+    monkeypatch.setattr(run_module, "decide_twin_p", unspread)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    rows = _only(w)
+    assert rows.loc["T_BBB", "score"] == pytest.approx(S_B, abs=1e-9)
+    assert rows.loc["T_BBB", "cutoff"] == pytest.approx(S_A, abs=1e-9)
+    assert _pick(rows, "T_BBB") == ("undetermined", "missing_spread", None)
+
+
+# ---------------------------------------------------------------------------
+# p. unsimulable: expected_pnl declines T_AAA while the pool holds 300 donors before its event date (>= MIN_POOL), so
+# the reason is unsimulable, not thin_pool. Monkeypatched (the real-input route was not verified: it needs an upstream
+# fill that accepts an expiry before the exit date).
+# ---------------------------------------------------------------------------
+
+
+def test_an_event_the_simulator_declines_with_a_full_pool_is_undetermined_unsimulable(tmp_path, monkeypatch):
+    assert len(DEFAULT_DONORS) >= MIN_POOL
+    real = decide_mod.expected_pnl
+
+    def declined(**kwargs):
+        return None if kwargs["key"] == "T_AAA" else real(**kwargs)
+
+    monkeypatch.setattr(decide_mod, "expected_pnl", declined)
+    w = _world(tmp_path, monkeypatch, _history() + TARGETS)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    row = _only(w).loc["T_AAA"]
+    assert (row["status"], row["reason"], row["take"]) == ("undetermined", "unsimulable", None)
+    assert row["score"] is None and row["cutoff"] is None
