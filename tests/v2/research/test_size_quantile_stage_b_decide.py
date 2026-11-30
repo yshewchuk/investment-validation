@@ -737,6 +737,19 @@ def test_the_walking_skeleton_publishes_both_documents_with_consistent_hashes_fo
     assert inputs["m0_table_hash"] == "m0-hash" and inputs["crush_snapshot_id"] == "crush-1"
     assert inputs["sealed_binding"] == "sealed-1"
     assert inputs["fill_inputs_hash"] == fill["content_hash"] and inputs["run_inputs_hash"] == run["content_hash"]
+    assert inputs["spec_hash"] == w.fx["digest"] and inputs["variant"] == "primary"
+    assert isinstance(inputs["m0_binding"], str) and inputs["m0_binding"]
+    # The A1b model pin the fixture wrote into its spec, read back from the spec file (as in the arm-id test below).
+    spec = yaml.safe_load(w.fx["paths"]["spec_path"].read_text(encoding="utf-8"))
+    model = spec["amendments"][0]["f6_fill"]["model"]
+    assert inputs["fvf_id"] == model["fvf_id"] and inputs["constants_id"] == model["constants_id"]
+    p0_of = {(r["event_id"], r["source"]): (r["p0_status"], r["p0_reason"]) for r in tf["rows"]}
+    for s in SOURCES:
+        assert p0_of[("T_AAA", s)] == ("taken", None)
+        assert p0_of[("T_BBB", s)] == ("non_trade", "below_cutoff")
+        assert p0_of[("T_CCC", s)] == ("non_trade", "universe_filter")
+        assert p0_of[("T_NOM0", s)] == ("undetermined", "forecast_missing")
+        assert p0_of[("T_W05", s)] == ("non_trade", "width_declined")
     p0, tq, tr = _rows_of(w, "P0"), _rows_of(w, "TF", "Q"), _rows_of(w, "TF", "Q_raw")
     assert _pick(p0, "T_AAA") == ("taken", None, True)
     assert _pick(tq, "T_AAA") == ("taken", None, True)                    # R equal to the median takes
@@ -751,6 +764,13 @@ def test_the_walking_skeleton_publishes_both_documents_with_consistent_hashes_fo
     for arm, source in ALL_ARMS:
         assert _pick(_rows_of(w, arm, source), "T_NOM0") == ("undetermined", "forecast_missing", None)
         assert _pick(_rows_of(w, arm, source), "T_W05") == ("non_trade", "width_declined", False)
+    # Every arm carries the P0 score, cutoff and debit for T_AAA and T_BBB; the TF cutoff is the P0 bar, not the R median.
+    for arm, source in ALL_ARMS:
+        rows = _rows_of(w, arm, source)
+        for eid, score, debit in (("T_AAA", S_A, DEBIT["AAA"]), ("T_BBB", S_B, DEBIT["BBB"])):
+            assert rows.loc[eid, "score"] == pytest.approx(score, abs=1e-9)
+            assert rows.loc[eid, "cutoff"] == pytest.approx(S_A, abs=1e-9)
+            assert rows.loc[eid, "debit"] == pytest.approx(debit, abs=1e-9)
 
 
 def test_a_99_event_universe_history_is_thin_for_every_arm(tmp_path, monkeypatch):
@@ -809,9 +829,10 @@ def test_a_known_outside_universe_target_with_no_quantile_row_is_still_universe_
 def test_the_r_median_is_causal_and_universe_only(tmp_path, monkeypatch):
     # The 100 universe history events (79 BBB, 21 AAA) are split for both sources: the first 51 at R 0.50 and the other
     # 49 at R 1.50. The 0.5 quantile is 0.50 (sorted indices 49 and 50 both fall in the 0.50 block); a mean would be
-    # 0.99 and a 0.8 quantile 1.50. The 30 CCC history events and all five February targets are at R 99.0, so leaking
-    # either group into the history (30 high CCC values, or the 5 high in-month values) moves the median to 1.50 alone.
-    # T_AAA's Q is R 0.50, equal to the median (TF Q takes), and its Q_raw is R 0.51, above it (TF Q_raw does not).
+    # 0.99 and a 0.8 quantile 1.50. The 30 CCC history events and the four February targets T_BBB, T_CCC, T_NOM0 and
+    # T_W05 are at R 99.0, so leaking either group into the history (30 high CCC values, or the 4 high in-month values)
+    # moves the median to 1.50 alone. T_AAA is not at 99.0: its Q is R 0.50, equal to the median (TF Q takes), and its
+    # Q_raw is R 0.51, above it (TF Q_raw does not).
     universe = [e for e, t, *_ in _history() if t in ("AAA", "BBB")]
     assert len(universe) == 100
     low = set(universe[:51])
