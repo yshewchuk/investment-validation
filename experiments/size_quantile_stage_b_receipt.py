@@ -8,11 +8,12 @@ import re
 from pathlib import Path
 
 from engine.v2.foundation import content_hash
-from engine.v2.ops.errors import fail
+from engine.v2.ops.errors import OpsError, fail
 from engine.v2.research.progress import decision
 from experiments.size_pnl_prereg import _read_bounded
 from experiments.size_quantile_amendment import SCHEMA as AMENDMENT_SCHEMA
-from experiments.size_quantile_stage_a import MAX_REPORT_BYTES, REPORT, SCHEMA as REPORT_SCHEMA, _refuse
+from experiments.size_quantile_stage_a import (MAX_REPORT_BYTES, REPORT, SCHEMA as REPORT_SCHEMA, _refuse, stage_a_windows,
+                                               walk_start)
 
 ARMS = ("Q", "Q_raw")
 PIN_KEYS = ("amended_report_content_hash", "amendment_spec_hash", "original_report_content_hash",
@@ -60,8 +61,12 @@ def _bind_rerun(spec, stage_a_dir) -> dict:
         label, y0 = entry["label"], spec["walk_forward"]["y0"]
     except (KeyError, TypeError, AttributeError, ValueError):
         raise refuse("spec has no single A1d entry with a label and walk_forward.y0") from None
-    if not (isinstance(label, str) and label and type(y0) is int):
-        raise refuse("the A1d entry needs a non-empty str label and an int walk_forward.y0")
+    if not (isinstance(label, str) and label):
+        raise refuse("the A1d entry needs a non-empty str label")
+    try:
+        walk_start(spec, stage_a_windows(spec))
+    except (OpsError, KeyError, TypeError, AttributeError, ValueError, IndexError):
+        raise refuse("walk_forward.y0 must be an int from 1900 to the emit_from year; the windows must be valid") from None
     found = [a for a in amendments if isinstance(a, dict) and a.get("id") == "A1e"]
     if not found:
         raise refuse("no A1e entry pins the new Stage A run yet; the A1b pass no longer opens Stage B")

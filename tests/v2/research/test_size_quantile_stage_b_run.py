@@ -717,6 +717,14 @@ def test_a_new_run_that_fails_the_a1e_binding_is_not_passed(tmp_path, kwargs, me
     assert message in str(err)
 
 
+@pytest.mark.parametrize("value", [2024, 1899, True, "2021"], ids=["after_emit_from", "before_1900", "bool", "str"])
+def test_a_walk_forward_y0_that_is_not_a_valid_int_is_not_passed(tmp_path, value):
+    stage, spec = _rerun(tmp_path, spec_edit=lambda s: s["walk_forward"].update(y0=value))
+    err = _refusal(lambda: receipt_module.bind_pass_receipt(spec, stage))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "walk_forward.y0 must be an int from 1900 to the emit_from year" in str(err)
+
+
 @pytest.mark.parametrize("name", FILES)
 def test_a_stored_file_at_the_size_limit_passes_and_one_byte_more_is_a_resource_limit(tmp_path, monkeypatch, name):
     _gate_open(monkeypatch)

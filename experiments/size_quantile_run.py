@@ -32,7 +32,7 @@ from experiments.size_quantile_b3 import bind_series
 from experiments.size_quantile_binding import bind_b3
 from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
 from experiments.size_quantile_sources import load_sealed_panel
-from experiments.size_quantile_stage_a import _publish, check_decision_dates, run_stage_a, stage_a_windows
+from experiments.size_quantile_stage_a import _publish, check_decision_dates, run_stage_a, stage_a_windows, walk_start
 from experiments.size_quantile_walk import fit_walk_forward
 from experiments.size_quantile_y0 import y0_report
 
@@ -67,20 +67,6 @@ def load_inputs(cfg, conn, store, binding_mode=None):
           "m3_candidate_id": binding["m3_candidate_id"]}
     return {"sealed": sealed, "admitted": admitted, "fetch": fetch, "production": production,
             "table_hash": tables.table_hash, "b3": b3, "b3_read": read, "b3_admit": admit}
-
-
-def walk_start(spec, windows) -> int:
-    """The walk-forward's first year: walk_forward.y0 when the spec pins it (A1d), else the emit_from year. A pinned
-    value must be an int (not a bool) from 1900 to the emit_from year; refused windows_invalid otherwise."""
-    first = int(windows.emit_from[:4])
-    walk = spec.get("walk_forward")
-    if isinstance(walk, dict) and "y0" in walk:
-        value = walk["y0"]
-        if not (type(value) is int and 1900 <= value <= first):
-            raise fail("INVALID_EXPERIMENT_SPEC", f"windows invalid: walk_forward.y0 must be an int from 1900 to {first}",
-                       details={"reason": "windows_invalid"})
-        return value
-    return first
 
 
 def smoke_subset(sealed, count):
