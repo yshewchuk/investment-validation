@@ -266,7 +266,7 @@ def test_the_happy_run_publishes_the_loaded_forecasts_and_binds_the_file_hashes(
     out = tmp_path / "out"
     prepare.run(sources(), out, prereg=lambda: _receipt(pins), fits_dir=str(directory))
     frame = pd.read_parquet(out / "population.parquet")
-    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_M3", "f_E-log", "f_N-log", "f_Q_raw", "pred_crush"]
+    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_BC", "f_M3", "f_E-log", "f_N-log", "f_Q_raw", "pred_crush"]
     assert frame["event_id"].tolist() == ["E1", "E2", "E3", "E4"]
     assert frame["f_Q_raw"].tolist() == [6.0, 3.0, 0.0, 4.0]
     body = json.loads((out / "receipts" / "population.json").read_text(encoding="utf-8"))
@@ -421,7 +421,7 @@ def test_a_q_raw_model_id_alone_that_differs_refuses_population_changed(stage, r
 def test_an_outer_stage_needs_the_q_raw_inner_too(tmp_path, monkeypatch, m0, stubbed):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
-    for arm in ("M0", "M3", "E-log", "N-log"): _inner(src, out, frames, pins, receipt, model=arm)  # Q_raw's inner is missing
+    for arm in ("M0", "BC", "M3", "E-log", "N-log"): _inner(src, out, frames, pins, receipt, model=arm)  # Q_raw's inner is missing
     calls = []
     exc = _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, model="M0", calls=calls))
     assert exc.code == CONFLICT and calls == []

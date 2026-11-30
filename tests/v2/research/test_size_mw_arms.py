@@ -28,7 +28,7 @@ def _narrow_grid(monkeypatch):
 
 
 def _per_arm(m0_=0, m3=0, elog=0, nlog=0):
-    return {"M0": m0_, "M3": m3, "E-log": elog, "N-log": nlog}
+    return {"M0": m0_, "BC": m0_, "M3": m3, "E-log": elog, "N-log": nlog}  # BC's coverage is M0's
 
 
 def _one_m3_event_short(monkeypatch):
@@ -57,10 +57,11 @@ def test_the_population_is_the_intersection_of_every_arms_own_coverage(tmp_path,
                 "2025": {"admitted": 2, "common": 1, "own": _per_arm(2, 2, 1, 2), "lost_only": _per_arm(elog=1)}}  # E3 is lost_only E-log
     assert summary == {"stage": "prepare", "events": 1, "coverage": coverage}
     frame = pd.read_parquet(out / "population.parquet")
-    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_M3", "f_E-log", "f_N-log", "f_Q_raw", "pred_crush"]
+    assert list(frame.columns) == ["event_id", "event_date", "f_M0", "f_BC", "f_M3", "f_E-log", "f_N-log", "f_Q_raw", "pred_crush"]
     assert frame["event_id"].tolist() == ["E4"]
     assert frame[["f_M0", "f_M3", "f_E-log", "f_N-log", "f_Q_raw", "pred_crush"]].to_numpy().tolist() == [[6.0, 5.5, 6.5, 7.0, 6.25, -12.0]]
-    assert "[size_mw] coverage 2025 admitted=2 common=1 excluded=1 own={'M0': 2, 'M3': 2, 'E-log': 1, 'N-log': 2} lost_only={'M0': 0, 'M3': 0, 'E-log': 1, 'N-log': 0}" in capsys.readouterr().err
+    assert frame["f_BC"].isna().all()  # E4 is dated 2025-02: after the fixed months, so BC has no value until the outer stage
+    assert "[size_mw] coverage 2025 admitted=2 common=1 excluded=1 own={'M0': 2, 'BC': 2, 'M3': 2, 'E-log': 1, 'N-log': 2} lost_only={'M0': 0, 'BC': 0, 'M3': 0, 'E-log': 1, 'N-log': 0}" in capsys.readouterr().err
     body = receipts.load_receipt(out / "receipts" / "population.json")
     assert body["coverage"] == coverage
     assert body["arms"]["M3"] == {"model_id": "id-M3", "run_as": "M3", "names": ["M3"], "bindings": {"inner": {"model": "M3"}, "outer": {"model": "M3"}}}
@@ -266,7 +267,7 @@ def test_an_arm_before_m0s_outer_refuses_reference_missing_and_writes_nothing(tm
 def test_an_outer_stage_needs_every_arms_inner_and_then_each_arm_runs(tmp_path, monkeypatch, m0, stubbed):
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)
-    for arm in ("M0", "M3", "E-log", "Q_raw"): _inner(src, out, frames, pins, receipt, model=arm)  # N-log's inner is missing
+    for arm in ("M0", "BC", "M3", "E-log", "Q_raw"): _inner(src, out, frames, pins, receipt, model=arm)  # N-log's inner is missing
     calls = []
     exc = _refused("inner_incomplete", lambda: _outer(src, out, frames, pins, receipt, model="M0", calls=calls))
     assert exc.code == CONFLICT
@@ -436,6 +437,7 @@ def test_an_arm_event_m0_lacks_is_never_simulated_pooled_or_scored(tmp_path, mon
     inner_pools = []
     monkeypatch.setattr(inner, "build_pool", lambda rows, labels, **kw: inner_pools.append(rows.copy()))
     _inner(src, out, frames, pins, receipt, model="M0")
+    _inner(src, out, frames, pins, receipt, model="BC")  # BC's inner runs after M0's; the pool mark below is taken after it
     pool_mark = len(inner_pools)
     m3_inner = _simulated_during(seen, lambda: _inner(src, out, frames, pins, receipt, model="M3"))
     m3_inner_pools = inner_pools[pool_mark:]

@@ -55,7 +55,7 @@ def test_every_explicit_research_pattern_matches_a_file():
     for name in ("research-a", "research-b", "research-c", "research-d",
                  "research-e", "research-f", "research-g", "research-h",
                  "research-i", "research-j", "research-k", "research-l",
-                 "research-m"):
+                 "research-m", "research-n"):
         for pattern in by_name[name].patterns:
             assert any(fnmatch.fnmatchcase(path, pattern) for path in REAL_FILES), (
                 f"{name}: {pattern}"
@@ -76,10 +76,15 @@ def test_new_research_shards_keep_full_intended_membership():
                 "tests/v2/research/test_size_width_f_run.py",
                 "tests/v2/research/test_size_width_choices.py",
                 "tests/v2/research/test_size_width_fallback.py",
+                "tests/v2/research/test_size_width_a_run.py",
+                "tests/v2/research/test_size_search_v6.py",
+                "tests/v2/research/test_size_width_driver.py",
+                "tests/v2/research/test_size_width_sweep.py",
             }
         },
         "research-h": {
             "tests/v2/research/test_size_run_single_collect.py",
+            "tests/v2/research/test_size_quantile_stage_a_walks.py",
         },
         "research-i": {
             "tests/v2/research/test_size_quantile_stage_a.py",
@@ -100,6 +105,13 @@ def test_new_research_shards_keep_full_intended_membership():
             path for path in REAL_FILES
             if path.startswith("tests/v2/research/test_size_quantile_")
             and path != "tests/v2/research/test_size_quantile_stage_a.py"
+            and path != "tests/v2/research/test_size_quantile_stage_a_walks.py"
+        },
+        "research-n": {
+            "tests/v2/research/test_size_width_a_run.py",
+            "tests/v2/research/test_size_search_v6.py",
+            "tests/v2/research/test_size_width_driver.py",
+            "tests/v2/research/test_size_width_sweep.py",
         },
         "research-e": {
             "tests/v2/research/test_iv_crush_search_execution.py",
@@ -144,7 +156,7 @@ def test_new_research_shards_keep_full_intended_membership():
 def test_the_size_files_are_partitioned_over_the_size_shards():
     parts = ci_shards.assign(REAL_FILES, REAL_SHARDS)
     size_shards = ("research-d", "research-h", "research-i", "research-j",
-                   "research-k", "research-l", "research-m")
+                   "research-k", "research-l", "research-m", "research-n")
     concatenation = [p for name in size_shards for p in parts[name]]
     assert sorted(concatenation) == [
         p for p in REAL_FILES if p.startswith("tests/v2/research/test_size_")
@@ -307,6 +319,11 @@ def test_ownership_matches_an_independently_written_table(tmp_path):
     ("tests/v2/research/test_size_width_choices.py", "research-k"),
     ("tests/v2/research/test_size_width_fallback.py", "research-j"),
     ("tests/v2/research/test_size_run_single_collect.py", "research-h"),
+    ("tests/v2/research/test_size_quantile_stage_a_walks.py", "research-h"),
+    ("tests/v2/research/test_size_width_a_run.py", "research-n"),
+    ("tests/v2/research/test_size_search_v6.py", "research-n"),
+    ("tests/v2/research/test_size_width_driver.py", "research-n"),
+    ("tests/v2/research/test_size_width_sweep.py", "research-n"),
     ("tests/v2/research/test_size_width_f_fills.py", "research-d"),
     ("tests/v2/research/test_size_mw_outer.py", "research-l"),
     ("tests/v2/research/test_size_mw_brand_new.py", "research-l"),
@@ -383,6 +400,25 @@ def test_investing_plan_root_override_is_where_the_cli_reads_shards_and_tests(tm
                           capture_output=True, text=True, timeout=60, cwd=ROOT)
     names = ",".join('{"shard":"%s"}' % s.name for s in REAL_SHARDS)
     assert real.stdout == '{"include":[' + names + ']}\n'
+
+
+def test_cli_prints_the_split_shards():
+    # The real CLI, as CI runs it: no override, so it reads the checkout's own declaration.
+    env = {k: v for k, v in os.environ.items() if k != "INVESTING_PLAN_ROOT"}
+    want = {
+        "research-h": "tests/v2/research/test_size_quantile_stage_a_walks.py\n"
+                      "tests/v2/research/test_size_run_single_collect.py\n",
+        "research-i": "tests/v2/research/test_size_quantile_stage_a.py\n",
+        "research-n": "tests/v2/research/test_size_search_v6.py\n"
+                      "tests/v2/research/test_size_width_a_run.py\n"
+                      "tests/v2/research/test_size_width_driver.py\n"
+                      "tests/v2/research/test_size_width_sweep.py\n",
+    }
+    for shard, stdout in want.items():
+        run = subprocess.run([sys.executable, str(ROOT / "tools" / "ci_shards.py"), "files", shard],
+                             env=env, capture_output=True, text=True, timeout=60, cwd=ROOT)
+        assert run.returncode == 0, run.stderr
+        assert run.stdout == stdout, shard
 
 
 def test_pr_selection_universe_matches_shard_discovery_on_both_naming_conventions():

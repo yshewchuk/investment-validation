@@ -944,6 +944,50 @@ def _scoring_context(parameters, *, action):
     return sorted(set(context_tickers)), years
 
 
+def _walk_back_days(requested, resolved) -> int:
+    """Calendar days finality walked back from ``requested`` to ``resolved`` (#2170).
+
+    ``resolve_effective_session`` refuses a resolved date after the requested one, so
+    this is never negative.
+    """
+    import pandas as pd
+
+    return (pd.Timestamp(requested).normalize() - pd.Timestamp(resolved).normalize()).days
+
+
+def _score_horizon(parameters, session):
+    """The horizon ``score_calendar`` needs to end where the plan's window ends (#2170).
+
+    The plan enumerates ``[requested, requested + horizon_days]``; scoring from the
+    resolved session needs the walk-back added back to reach the same end.
+    """
+    walk_back = _walk_back_days(parameters["session"], session)
+    return int(parameters.get("horizon_days", 35)) + walk_back
+
+
+def _drop_unplanned_walk_back_rows(frame, expected, requested, resolved):
+    """Drop walked-back pre-session rows the plan never listed (#2170).
+
+    The plan starts at ``requested``, so a row dated in ``[resolved, requested)`` is
+    unplanned unless its (ticker, event_date) pair is planned. Pair-based, so an
+    operator-planned earlier event keeps its derived DYN-SV row. Returns
+    ``(frame, dropped_events, dropped_rows)``.
+    """
+    import pandas as pd
+
+    if _walk_back_days(requested, resolved) == 0 or frame.empty:
+        return frame, 0, 0
+    planned = {(parts[0], parts[2]) for parts in (
+        key.split("|") for key in expected if isinstance(key, str)) if len(parts) == 3}
+    days = pd.to_datetime(frame["event_date"]).dt.normalize()
+    pairs = list(zip(frame["ticker"].astype(str), days.dt.strftime("%Y-%m-%d")))
+    start, end = pd.Timestamp(resolved).normalize(), pd.Timestamp(requested).normalize()
+    drop = [start <= day < end and pair not in planned for day, pair in zip(days, pairs)]
+    keep = [i for i, gone in enumerate(drop) if not gone]
+    dropped_events = {pair for pair, gone in zip(pairs, drop) if gone}
+    return frame.iloc[keep].reset_index(drop=True), len(dropped_events), len(drop) - len(keep)
+
+
 def _action_score(parameters, root):
     import pandas as pd
 
@@ -968,14 +1012,23 @@ def _action_score(parameters, root):
     worker_progress.step_end("scorer_build")
     worker_progress.step_start("score_calendar")
     frame = score_calendar(pd.Timestamp(session),
-                          horizon_days=int(parameters.get("horizon_days", 35)),
+                          horizon_days=_score_horizon(parameters, session),
                           alt_strikes=0, scorer=scorer, tickers=tickers,
                           progress_every=10)
     worker_progress.step_end("score_calendar", units=len(tickers))
+    expected = tuple(parameters.get("expected_population", ()))
+    frame, dropped_events, dropped_rows = _drop_unplanned_walk_back_rows(
+        frame, expected, parameters["session"], session)
+    if _walk_back_days(parameters["session"], session):
+        planned_end = (pd.Timestamp(parameters["session"])
+                       + pd.Timedelta(days=int(parameters.get("horizon_days", 35)))).date()
+        print(f"[score] finality walked back: requested {parameters['session']}, "
+              f"resolved {session}; planned window ends {planned_end}; dropped "
+              f"{dropped_events} unplanned pre-session events ({dropped_rows} rows)",
+              file=sys.stderr)
     rows = json_safe(frame.to_dict(orient="records"), round_to=None)
     for row in rows:
         row["row_id"] = _score_row_id(row)
-    expected = tuple(parameters.get("expected_population", ()))
     if not expected:
         raise fail("VALIDATION_FAILED", "score population must be planned before execution")
     if len(set(expected)) != len(expected):
@@ -1126,11 +1179,13 @@ def _action_decision_replay(parameters, root):
     eligible_tickers = sorted({str(row["ticker"]) for row in population})
     worker_progress.step_start("replay")
     frame = score_calendar(pd.Timestamp(session),
-                          horizon_days=int(parameters.get("horizon_days", 35)),
+                          horizon_days=_score_horizon(parameters, session),
                           alt_strikes=0, scorer=scorer, tickers=eligible_tickers)
     rows = json_safe(frame.to_dict(orient="records"), round_to=None)
     for row in rows:
         row["row_id"] = _score_row_id(row)
+    # Keys include event_date and come from score.json rows, so a pre-session row that
+    # legacy_score dropped (#2170) can never be replayed.
     eligible_keys = {_population_key(row) for row in population}
     replayed = [row for row in rows if _population_key(row) in eligible_keys]
     worker_progress.step_end("replay", units=len(eligible_tickers))
@@ -1320,7 +1375,9 @@ def _action_render(parameters, root):
     artifact placed at its legacy path, the bound ledger generation staged as
     ``legacy/ledger`` (never the mutable staged copy), and ``meta``/``health``
     built from those same legacy helpers — mirroring
-    ``engine/dashboard/nightly.py:1580-1622``.
+    ``engine/dashboard/nightly.py:1580-1622``. After a finality walk-back the render
+    window is widened to the planned end (#2170), a deliberate departure from the
+    legacy nightly's horizon.
     """
     import tarfile
 
@@ -1366,7 +1423,7 @@ def _action_render(parameters, root):
     scorer = Scorer(context=FeatureContext.load(context_tickers, years=years))
 
     as_of = resolved_as_of
-    horizon_days = int(parameters.get("horizon_days", 35))
+    horizon_days = _score_horizon(parameters, resolved_as_of)  # #2170: planned window end
     alt_strikes = int(parameters.get("alt_strikes", 1))
     board = pd.DataFrame(score_document.get("rows") or [])
     fill_alpha = float(board["fill"].iloc[0]) if len(board) and "fill" in board else 0.5
