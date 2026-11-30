@@ -2,6 +2,7 @@
 enter_twin_p and decide_twin_p, on synthetic chains, donors and M0 rows written here (tmp_path only, never data/). The
 frame the real decide_twin_p returns is captured by a wrapper on run_module.decide_twin_p. Expected values are literals
 or the hand oracle below, never computed by the code under test."""
+import math
 import types
 
 import pandas as pd
@@ -50,18 +51,18 @@ def _frames(events):
     return frames
 
 
-def _donor_frames(spec):
+def _donor_frames(spec, event_day="2023-03-01"):
     """Donor events outside the plan, as (event frame, label rows) with predictions 6.0 / -12.0; ``spec`` is
-    (available, abs_move) per donor."""
+    (available, abs_move) per donor. Each label's available date must be strictly after ``event_day`` (read_labels)."""
     ids = [f"D{i:03d}" for i in range(len(spec))]
-    events = pd.DataFrame({"event_id": ids, "event_date": pd.Timestamp("2023-03-01")})
+    events = pd.DataFrame({"event_id": ids, "event_date": pd.Timestamp(event_day)})
     labels = pd.DataFrame({"event_id": ids, "abs_move": [m for _, m in spec], "crush_pct_iv30": -12.0,
                            readers.AVAILABLE: [d for d, _ in spec]})
     return events, labels
 
 
-def _world(tmp_path, monkeypatch, events, *, donors=DEFAULT_DONORS, bad_lead=(), facts=None, facts_error=None,
-           frames=None):
+def _world(tmp_path, monkeypatch, events, *, donors=DEFAULT_DONORS, donor_day="2023-03-01", bad_lead=(), facts=None,
+           facts_error=None, frames=None):
     """The real driver over the fills fixtures. M0 pred is 6.0 for every plan event except T_NOM0 (no row) and T_W05
     (0.5). Facts: pre_iv30 30.0 and mcap 5e10, the CCC history and T_CCC mcap 1e9, then ``facts`` (event -> column
     overrides). Labels are donor labels only. ``bad_lead`` events have a horizon-2 forecast instead of lead 1."""
@@ -78,7 +79,7 @@ def _world(tmp_path, monkeypatch, events, *, donors=DEFAULT_DONORS, bad_lead=(),
         return frame
 
     monkeypatch.setattr(run_module, "decide_twin_p", capture)
-    donor_events, w.labels = _donor_frames(donors)
+    donor_events, w.labels = _donor_frames(donors, donor_day)
     plan_rows = pd.DataFrame({"event_id": list(pred), "pred_abs_move": list(pred.values()),
                               "pred_iv_crush_30": -12.0, "horizon_sessions": 1})
     donor_rows = pd.DataFrame({"event_id": donor_events["event_id"], "pred_abs_move": 6.0, "pred_iv_crush_30": -12.0,
@@ -302,3 +303,126 @@ def test_another_structures_universe_scores_do_not_move_the_twin_p_cutoff(tmp_pa
     others = rows[rows["structure"] == "OTHER"]
     assert sorted(others.index) == sorted(e for e, *_ in second)
     assert list(others["score"]) == pytest.approx([S_C] * 60, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# j. the monthly cutoff window opens on the first of the target's month, six months back. Both sets of history carry
+# S_C (above S_A): 30 CCC events entered Feb 1 (event Feb 2, in the target's own month, before the Feb 6 targets) and
+# 30 CCC events entered 2023-07-09 (event Jul 10, older than the window, which opens Aug 1 2023). Only the 100 January
+# events (79 S_B, 21 S_A) may count, so the 0.8 quantile is S_A. Donors are available from 2023-01-03 so that the
+# July events have a donor pool at their own decision date; their event date is 2022-12-30, before availability,
+# as read_labels requires.
+# ---------------------------------------------------------------------------
+OLD_DONORS = [("2023-01-03", 6.0)] * 300
+OLD_DONOR_DAY = "2022-12-30"
+
+
+def test_the_monthly_cutoff_counts_only_the_six_months_before_the_first_of_the_targets_month(tmp_path, monkeypatch):
+    feb_prior = [(f"F{i:02d}", "CCC", "2024-02-01", FEB[1]) for i in range(30)]
+    old = [(f"O{i:02d}", "CCC", "2023-07-09", JAN[1]) for i in range(30)]
+    w = _world(tmp_path, monkeypatch, _history() + feb_prior + old + TARGETS, donors=OLD_DONORS,
+               donor_day=OLD_DONOR_DAY)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    rows = _only(w)
+    assert rows.loc["F00", "score"] == pytest.approx(S_C, abs=1e-9)
+    assert _pick(rows, "T_AAA") == ("taken", None, True)
+    assert rows.loc["T_AAA", "cutoff"] == pytest.approx(S_A, abs=1e-9)
+    assert rows.loc["T_AAA", "score"] == pytest.approx(S_A, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# k. the spread cap (MAX_REL_SPREAD 25%). NNN quotes only the ATM strike (mean relative spread 22.9%, debit 3.85663),
+# so its 100 January scores set the bar at S_NARROW. WWW quotes 96 and 104 (mean relative spread 29.6%, debit 3.77263),
+# so its scores are above the bar. The 30 January WWW events must stay out of the February cutoff, and the February
+# WWW event (above the bar, mcap 5e10) must be universe_filter.
+# ---------------------------------------------------------------------------
+SPREAD_HALVES = {"NNN": {100.0: 0.8}, "WWW": {96.0: 0.6, 104.0: 0.6}}
+NARROW_DEBIT, WIDE_DEBIT = 3.85663, 3.77263
+S_NARROW, S_WIDE = 8 / NARROW_DEBIT - 1, 8 / WIDE_DEBIT - 1
+
+
+def _shaped_frames(events, halves):
+    """The chains _frames builds, but each ticker's half-spread is set per strike: ``halves`` maps a ticker to
+    {strike: half}; every other strike is quoted with half 0.0005."""
+    frames = {}
+    for _, ticker, entry, exit_ in events:
+        quotes = {}
+        for k in SEVEN:
+            half = halves.get(ticker, {}).get(k, 0.0005)
+            for r in ("P", "C"):
+                quotes[(r, k)] = (qt._mid(k) - half, qt._mid(k) + half)
+        for day in (entry, exit_):
+            frame = qt._listing(ticker, day, expiry=qt.EXPIRY, strikes=SEVEN, quotes=quotes)
+            frames[(ticker, pd.Timestamp(day))] = frame.assign(dte=0) if day in EXIT_DAYS else frame
+    return frames
+
+
+def test_a_wide_spread_event_above_the_bar_is_universe_filtered_and_its_score_stays_out_of_the_cutoff(
+        tmp_path, monkeypatch):
+    narrow = [(f"N{i:03d}", "NNN", *JAN) for i in range(100)]
+    wide_jan = [(f"W{i:02d}", "WWW", *JAN) for i in range(30)]
+    wide_feb = [("WF00", "WWW", "2024-02-01", FEB[1])]
+    shaped = narrow + wide_jan + wide_feb
+    frames = {**_frames(TARGETS), **_shaped_frames(shaped, SPREAD_HALVES)}
+    w = _world(tmp_path, monkeypatch, shaped + TARGETS, frames=frames)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    rows = _only(w)
+    assert _pick(rows, "WF00") == ("non_trade", "universe_filter", False)
+    assert rows.loc["WF00", "score"] == pytest.approx(S_WIDE, abs=1e-9)
+    assert rows.loc["WF00", "cutoff"] == pytest.approx(S_NARROW, abs=1e-9)
+    assert _pick(rows, "T_AAA") == ("taken", None, True)
+    assert rows.loc["T_AAA", "cutoff"] == pytest.approx(S_NARROW, abs=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# l. dte fallback with a positive day count: the exit chain is missing and expiry is 7 days after the exit (2024-02-08).
+# The fallback gives dte_exit 7. The exit is valued at spot 94 and 106 (a zero-error move of 6.0 and a zero-error crush
+# of -12 give vol 0.30 * 0.88 = 0.264). Each branch's value depends on the day count, and the sign of the move is drawn,
+# so the score must lie in the two-branch oracle envelope at 7 days. That envelope must sit more than 1e-4 away from
+# S_A, the 0-day oracle (a constant-0 fallback), and a sign-flipped fallback (dte -7) is refused, so its score is None.
+# ---------------------------------------------------------------------------
+PRE_IV, CRUSH = 30.0, -12.0
+EXPIRY_7_DAYS_AFTER_EXIT = "2024-02-15"
+
+
+def _norm_cdf(x):
+    return 0.5 * (1.0 + math.erf(x / math.sqrt(2.0)))
+
+
+def _bs_put(spot, strike, days):
+    """Independent Black-Scholes put, zero rate and dividend; intrinsic at zero days."""
+    if days == 0:
+        return max(strike - spot, 0.0)
+    t, vol = days / 365.0, (PRE_IV / 100.0) * (1.0 + CRUSH / 100.0)
+    d1 = (math.log(spot / strike) + 0.5 * vol * vol * t) / (vol * math.sqrt(t))
+    d2 = d1 - vol * math.sqrt(t)
+    return strike * _norm_cdf(-d2) - spot * _norm_cdf(-d1)
+
+
+def _oracle_returns(days):
+    """Sorted returns over the AAA debit at spot 94 and 106 (the two spots a move of 6.0 can reach). The TWIN-P position
+    is long 2x100, 116, 84 puts and short 104, 108, 96, 92 puts (the LEGS of the entry fixtures)."""
+    def value(spot):
+        longs = 2 * _bs_put(spot, 100.0, days) + _bs_put(spot, 116.0, days) + _bs_put(spot, 84.0, days)
+        shorts = sum(_bs_put(spot, k, days) for k in (104.0, 108.0, 96.0, 92.0))
+        return longs - shorts
+    return tuple(sorted((value(s) - DEBIT["AAA"]) / DEBIT["AAA"] for s in (94.0, 106.0)))
+
+
+def test_a_missing_exit_chain_with_expiry_after_the_exit_scores_at_the_seven_day_oracle(tmp_path, monkeypatch):
+    quotes = {(r, k): (qt._mid(k) - HALF["AAA"], qt._mid(k) + HALF["AAA"]) for k in SEVEN for r in ("P", "C")}
+    frames = {("AAA", pd.Timestamp(FEB[0])): qt._listing("AAA", FEB[0], expiry=EXPIRY_7_DAYS_AFTER_EXIT,
+                                                         strikes=SEVEN, quotes=quotes)}
+    w = _world(tmp_path, monkeypatch, TARGETS[:1], frames=frames)
+    out = tmp_path / "out"
+    assert sbe._drive_to_refusal(w, out) == "stage_b_stage_not_built"
+    row = _only(w).loc["T_AAA"]
+    assert (row["status"], row["reason"]) == ("undetermined", "thin_history")
+    assert row["score"] is not None
+    lo, hi = _oracle_returns(7)
+    assert lo - 1e-9 <= row["score"] <= hi + 1e-9
+    zero_lo, zero_hi = _oracle_returns(0)
+    assert zero_lo == pytest.approx(S_A, abs=1e-9) and zero_hi == pytest.approx(S_A, abs=1e-9)
+    assert S_A < lo - 1e-4 or S_A > hi + 1e-4
