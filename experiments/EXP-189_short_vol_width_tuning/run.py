@@ -80,10 +80,10 @@ def main(argv: list[str] | None = None) -> int:
         with contextlib.redirect_stdout(sys.stderr):  # library prints go to stderr; stdout is one JSON document
             receipt = size_width_prereg.require_preregistration()  # refuses first, with or without --no-ledger
             print(json.dumps(receipt), file=sys.stderr)
-            if args.stage != "report":  # the spec the sources factory reads its selection binding from: hash-checked, its windows parsed
-                args.experiment_spec, digest = size_width_prereg.load_spec()
-                if digest != receipt["spec_hash"]: raise Refusal(_CONFLICT, "the spec differs from the preregistered one", {"reason": "spec_not_preregistered"})
-                experiment_windows.parse_windows(args.experiment_spec)
+            # the spec, for every stage (report included): hash-checked against the preregistered one, its windows parsed (design R1)
+            args.experiment_spec, digest = size_width_prereg.load_spec()
+            if digest != receipt["spec_hash"]: raise Refusal(_CONFLICT, "the spec differs from the preregistered one", {"reason": "spec_not_preregistered"})
+            windows = experiment_windows.parse_windows(args.experiment_spec)
             if args.stage != "report" and os.environ.get("BOUNDED_RUN_NESTED") != "1":  # refuse before reading inputs or importing --sources
                 raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
             args.expected_identities = _read_json(args.expected)
@@ -95,7 +95,7 @@ def main(argv: list[str] | None = None) -> int:
             if args.stage == "report":
                 from experiments import size_width_report  # after the gates; no sources are read
                 size_width_f_select.check_report(receipt, args.out_dir)  # the report reads only inputs that bind the registered selection (F, or model A with its constants_id and a known variant)
-                summary = size_width_report.assemble(args.out_dir, expected=args.expected_identities)
+                summary = size_width_report.assemble(args.out_dir, expected=args.expected_identities, windows=windows)
             else:
                 from experiments import size_pnl_driver, size_width_driver  # after the gates, so a missing PLANNED row refuses first
                 if (args.f_pins is None) != (args.f_quotes is None): raise fail(_INVALID, "--f-pins and --f-quotes must be given together", details={"reason": "f_inputs_incomplete"})
