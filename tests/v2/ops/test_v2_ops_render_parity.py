@@ -30,6 +30,7 @@ import engine.score as score_module
 from checks.phase2_render_oracle import legacy_way_bundle, v1_flags_for_scenario
 from engine.score import ScoreResult
 from engine.v2.ledger.export import export_generation
+from engine.v2.ops import legacy_adapter
 from engine.v2.ops.errors import OpsError
 from engine.v2.ops.legacy_adapter import _action_render
 from engine.v2.ops.nightly import build_legacy_job_requests, build_nightly_plan
@@ -747,3 +748,60 @@ def test_prior_selfcheck_ref_binds_only_when_the_caller_supplies_one():
     # every other binding on this job is unaffected
     assert set(bindings) == {"score.json", "model_evidence.json", "finality.json",
                              "ledger_generation.tar", "prior_selfcheck.json"}
+
+
+# --------------------------------------------------------------------------
+# #2170: the render's calendar window and meta end at the planned window end
+# --------------------------------------------------------------------------
+
+
+def _render_with_calendar_spy(monkeypatch, tmp_path, *, session):
+    """Run the real ``_action_render`` with the real ``_calendar_conflict_flags`` (its
+    ``read_table`` stubbed to one conflicted event on 2026-09-15) and record the horizon
+    each call receives. AS_OF + 35 days = 2026-09-14; AS_OF + 36 days = 2026-09-15."""
+    import engine.calendar as calendar_module
+    import engine.data.store as store_module
+
+    _patch_scorer(monkeypatch, _panel())
+    monkeypatch.setattr(features_module, "load_panel", lambda *a, **k: _stale_panel())
+    monkeypatch.setattr(calendar_module, "trading_calendar", lambda *a, **k: _FakeCalendar())
+    monkeypatch.setattr(
+        store_module, "read_table",
+        lambda name, **k: _conflict_events("2026-09-15") if name == "earnings_events"
+        else pd.DataFrame())
+    seen = []
+    real_flags = legacy_adapter._calendar_conflict_flags
+
+    def spy(tickers, as_of, horizon_days):
+        seen.append(horizon_days)
+        return real_flags(tickers, as_of, horizon_days)
+
+    monkeypatch.setattr(legacy_adapter, "_calendar_conflict_flags", spy)
+    root = _stage(tmp_path)  # finality is AS_OF (2026-08-10)
+    params = dict(_PARAMETERS)
+    params["session"] = session
+    _action_render(params, root)
+    meta = json.loads((root / "bundle" / "data" / "meta.json").read_text())
+    flags = json.loads((root / "bundle" / "data" / "flags.json").read_text())["flags"]
+    conflicts = [f for f in flags if f["kind"] == "calendar_date_conflict"]
+    return seen, meta, conflicts
+
+
+def test_walk_back_render_widens_the_calendar_window_to_the_planned_end(monkeypatch, tmp_path):
+    # requested 2026-08-11, resolved 2026-08-10 (walk-back 1): 35 + 1 = 36 days.
+    seen, meta, conflicts = _render_with_calendar_spy(
+        monkeypatch, tmp_path, session="2026-08-11")
+
+    assert seen == [36]
+    assert meta["horizon_days"] == 36
+    assert [f["tickers"] for f in conflicts] == [{TICKER: ["2026-09-15"]}]
+
+
+def test_no_walk_back_render_keeps_the_35_day_window(monkeypatch, tmp_path):
+    # requested == resolved == 2026-08-10: the 2026-09-15 event is outside 35 days.
+    seen, meta, conflicts = _render_with_calendar_spy(
+        monkeypatch, tmp_path, session=str(AS_OF.date()))
+
+    assert seen == [35]
+    assert meta["horizon_days"] == 35
+    assert conflicts == []
