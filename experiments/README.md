@@ -949,15 +949,25 @@ native storage/children; it does not establish private-data readiness or authori
 
 `python -m experiments.widen_coverage --sources-config config15.json --out coverage.json` is a manual CLI
 (widening design section 8). It takes the SIZE sources config, opens the catalog read-only and counts, per year
-2016-2025 over admitted sealed-panel events, those whose `windows()` entry and exit chain keys both exist. It reads
-no outcome and moves no window. Part 1 covers chain keys only (`stages: ["chain_keys"]`); the nested tier-4 forecast
-and crush-label counts are not in it yet. `coverage.json` (`widen_coverage.v1`) holds per-year events, drops by
-reason, shares, `years_below_floor` (share under 0.45 or no events; reported, exit stays 0), the plan and snapshot
-ids, and the panel, sealed-binding, snapshot, production-table and event-id hashes. It does not read the crush snapshot. Refusals exit 2 and publish nothing:
+2016-2025 over admitted sealed-panel events, three nested sets: (1) both `windows()` chain keys exist; (2) also both
+`pred_abs_move` and `pred_iv_crush_30` non-null in the snapshot's `tier4_forecasts`, validated as
+`size_pnl_tables` does and never stored; (3) also a crush label: the crush snapshot's event-context check, an
+`iv_crush_targets` fragment, then an event-isolated read of `ticker, event_date, skipped` only (a skipped row does
+not count; the contract makes the value null exactly when skipped). It reads no outcome or crush value and moves no
+window. `coverage.json` (`widen_coverage.v1`, `stages` `chain_keys`, `tier4_forecasts`, `crush_label`) holds per
+year `events`; `with_chains`, `with_forecasts`, `with_crush_label` and their shares of `events`; one drop reason per
+other event (`no_window`, `no_chains`, `forecast_missing`, `crush_context_conflict`, `crush_label_missing`,
+`crush_label_skipped`); and `years_below_floor` (chain share under 0.45 or no events; reported, exit stays 0).
+`inputs` holds the plan, panel and sealed-binding ids or hashes, both snapshot ids and hashes, the production,
+crush-target and crush-event table hashes and the event-id hash. Refusals exit 2 and publish nothing:
 `output_exists`, `output_dir_missing`, the sources-config and input reasons, `catalog_unavailable`,
-`snapshot_mismatch`, `production_hash_mismatch`, the sealed-panel refusals, `POPULATION_COLLAPSED` (no admitted
-event in 2016-2025), `RESOURCE_LIMIT_EXCEEDED` (out of memory, or a chain object over the decode cap) and
-`RESULT_LIMIT_EXCEEDED` (another object over a decode cap). The report is published atomically and never overwritten. Real runs are the supervisor's.
+`snapshot_mismatch`, `production_hash_mismatch`, the crush snapshot's `snapshot_missing`,
+`snapshot_metadata_too_large`, `crush_snapshot_invalid` or `source_table_missing` (all before the sealed panel
+loads), the sealed-panel refusals, `POPULATION_COLLAPSED` (no admitted event in 2016-2025), `source_value_invalid`
+(a bad or repeated forecast or label row), planner `HOLDOUT_ACCESS_DENIED`, `RESOURCE_LIMIT_EXCEEDED` (out of
+memory, or a chain object over the decode cap) and `RESULT_LIMIT_EXCEEDED` (another object over a decode cap).
+The report is published atomically and never overwritten. There is no `workers` option; real runs are the
+supervisor's.
 
 ## Tier-4 out-of-sample check (W0b)
 
