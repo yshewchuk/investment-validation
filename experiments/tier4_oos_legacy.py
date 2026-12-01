@@ -5,12 +5,15 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 
 from engine.v2.models.frozen_state_io import BoundedStateReadError, read_bounded_state
 from experiments.tier4_oos_refit import Failed, _log
 
 MAX_LEGACY_BYTES = 256 << 20
+MAX_LEGACY_DECODED_BYTES = 512 << 20
+BATCH_ROWS = 1024
 
 
 def load_legacy(path, pinned_sha256, required, key, max_rows, record):
@@ -32,9 +35,22 @@ def load_legacy(path, pinned_sha256, required, key, max_rows, record):
         raise Failed("legacy_column_missing", json.dumps(missing))
     if pf.metadata.num_rows > max_rows:
         raise Failed("legacy_too_large", f"{pf.metadata.num_rows} rows exceed {max_rows}")
+    expanded = sum(pf.metadata.row_group(i).total_byte_size for i in range(pf.metadata.num_row_groups))
+    if expanded > MAX_LEGACY_DECODED_BYTES:
+        raise Failed("legacy_too_large", f"footer says {expanded} uncompressed bytes, cap {MAX_LEGACY_DECODED_BYTES}")
+    # The footer check alone does not bound dictionary-encoded values, so the streamed running total is the real decode budget.
     try:
-        frame = pf.read(columns=list(required)).to_pandas(ignore_metadata=True)
+        batches, decoded = [], 0
+        for batch in pf.iter_batches(batch_size=BATCH_ROWS, columns=list(required)):
+            decoded += batch.nbytes
+            if decoded > MAX_LEGACY_DECODED_BYTES:
+                raise Failed("legacy_too_large", f"decoded bytes exceed {MAX_LEGACY_DECODED_BYTES}")
+            batches.append(batch)
+        table = pa.Table.from_batches(batches) if batches else pf.schema_arrow.empty_table()
+        frame = table.select(list(required)).to_pandas(ignore_metadata=True)
         frame = frame.assign(ticker=frame["ticker"].astype(str), event_date=pd.to_datetime(frame["event_date"]).dt.normalize())
+    except Failed:
+        raise
     except Exception as exc:
         raise Failed("legacy_unreadable", f"decode: {type(exc).__name__}") from None
     record["rows"] = len(frame)

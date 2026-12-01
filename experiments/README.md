@@ -969,7 +969,8 @@ CLI (widening design sections 3 and 8). Stages: `inputs`, `fold_rows`, `v2_equal
 contract lacks any `model_id`/`fold_start` column; the contract must still have keys and forecasts. Otherwise the file
 is never opened and `v2_equality` is `not_needed`. In the fallback, `inputs` reads the bytes once, matches the pin, then
 parses those bytes (fail-receipt reasons, exit 1: `legacy_unreadable`, `legacy_hash_mismatch`, `legacy_column_missing`,
-`legacy_too_large`, `legacy_duplicate_keys`; without the flags, `column_missing`). `fold_rows` (and its
+`legacy_too_large`, `legacy_duplicate_keys`; without the flags, `column_missing`). `legacy_too_large` covers the
+file bytes, the row count, the footer's uncompressed size and the running decoded size. `fold_rows` (and its
 `row_checks`) runs on the legacy table; `v2_equality` then needs the same keys and exact equality (null equals null) on every non-key v2 column,
 else `v2_mismatch` with counts; `refit` uses v2. `inputs.legacy_tier4` records absent columns, sha256 and rows.
 One process, no `workers` option; `refit` time on a full store is unmeasured.

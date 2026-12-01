@@ -32,12 +32,12 @@ def _legacy_rows(rows):
     return [_complete(contract, row) for row in rows]
 
 
-def _write_legacy(path, rows, drop=()):
+def _write_legacy(path, rows, drop=(), **write_kwargs):
     contract = contract_for(TABLE)
     schema = pa.schema([pa.field(c.name, ARROW_TYPES.get(c.physical_type, pa.string()), nullable=c.nullable)
                         for c in contract.columns if c.name not in drop])
     table = pa.Table.from_pylist([{k: row[k] for k in schema.names} for row in _legacy_rows(rows)], schema=schema)
-    pq.write_table(table, path)
+    pq.write_table(table, path, **write_kwargs)
     return path
 
 
@@ -73,6 +73,29 @@ def _fallback(tmp_path, monkeypatch, legacy_rows, narrow=PROV, v2_rows=None):
 def _refused_at_inputs(doc, reason):
     assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("inputs", reason)
     assert doc["row_checks"] is None and doc["v2_equality"] is None and doc["refit"] is None
+
+
+class NoRead(pq.ParquetFile):
+    """Stands in for legacy.pq: any decode call records its name and arguments, then fails. Tests reset `calls` with monkeypatch."""
+    calls = []
+
+    def read(self, *args, **kwargs):
+        type(self).calls.append(("read", args))
+        raise AssertionError("legacy file decoded before the check")
+
+    def iter_batches(self, *args, **kwargs):
+        type(self).calls.append(("iter_batches", args))
+        raise AssertionError("legacy file decoded before the check")
+
+
+def _big_legacy(tmp_path, monkeypatch, **write_kwargs):
+    """The v2 snapshot is the clean fixture; the legacy file has 11 rows each carrying a 100_000-byte tier3_snapshot, under a 500_000-byte decode cap."""
+    _narrow(monkeypatch, PROV)
+    monkeypatch.setattr(legacy, "MAX_LEGACY_DECODED_BYTES", 500_000)
+    snap = _snapshot(tmp_path, _clean_rows())
+    big = [{**row, "tier3_snapshot": "s" * 100_000} for row in _clean_rows()]
+    path = _write_legacy(tmp_path / "legacy.parquet", big, **write_kwargs)
+    return snap, path
 
 
 def test_complete_v2_with_flags_passes_and_never_opens_the_legacy_file(tmp_path):
@@ -239,21 +262,40 @@ def test_legacy_lacking_a_required_column_is_refused(tmp_path, monkeypatch):
 
 
 def test_legacy_over_the_row_cap_is_refused_before_decode(tmp_path, monkeypatch):
-    reads = []
-
-    class NoRead(pq.ParquetFile):
-        def read(self, *args, **kwargs):
-            reads.append(args)
-            raise AssertionError("legacy file decoded before the row cap check")
-
+    monkeypatch.setattr(NoRead, "calls", [])
     monkeypatch.setattr(tier4, "MAX_TABLE_ROWS", 11)
     monkeypatch.setattr(legacy, "pq", types.SimpleNamespace(ParquetFile=NoRead))
     extra = _forecast("EXTRA", "2016-06-01", _pred(2), pd.Timestamp("2016-06-01"))
     code, path = _fallback(tmp_path, monkeypatch, _clean_rows() + [extra])
     assert code == 1
-    assert reads == []
+    assert NoRead.calls == []
     doc = _receipt(tmp_path)
     _refused_at_inputs(doc, "legacy_too_large")
+    assert doc["inputs"]["legacy_tier4"] == {"absent_columns": PROV, "sha256": _sha(path), "rows": None}
+
+
+def test_legacy_whose_footer_expands_past_the_cap_is_refused_before_decode(tmp_path, monkeypatch):
+    snap, path = _big_legacy(tmp_path, monkeypatch, use_dictionary=False, compression="zstd")
+    assert path.stat().st_size < 500_000
+    monkeypatch.setattr(NoRead, "calls", [])
+    monkeypatch.setattr(legacy, "pq", types.SimpleNamespace(ParquetFile=NoRead))
+    assert tier4.main(_legacy_argv(tmp_path, snap, path, _sha(path))) == 1
+    assert NoRead.calls == []
+    doc = _receipt(tmp_path)
+    _refused_at_inputs(doc, "legacy_too_large")
+    assert "footer says" in doc["failure"]["detail"]
+    assert doc["inputs"]["legacy_tier4"] == {"absent_columns": PROV, "sha256": _sha(path), "rows": None}
+
+
+def test_legacy_whose_decoded_bytes_pass_the_cap_is_refused_by_the_running_budget(tmp_path, monkeypatch):
+    snap, path = _big_legacy(tmp_path, monkeypatch)
+    meta = pq.ParquetFile(path).metadata
+    assert sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups)) <= 500_000
+    monkeypatch.setattr(legacy, "BATCH_ROWS", 2)
+    assert tier4.main(_legacy_argv(tmp_path, snap, path, _sha(path))) == 1
+    doc = _receipt(tmp_path)
+    _refused_at_inputs(doc, "legacy_too_large")
+    assert doc["failure"]["detail"] == "decoded bytes exceed 500000"
     assert doc["inputs"]["legacy_tier4"] == {"absent_columns": PROV, "sha256": _sha(path), "rows": None}
 
 
