@@ -727,6 +727,81 @@ def test_a_walk_forward_y0_that_is_not_a_valid_int_is_not_passed(tmp_path, value
     assert "walk_forward.y0 must be an int from 1900 to the emit_from year" in str(err)
 
 
+def _rerun_fx(tmp, **kwargs):
+    """_rerun's stage dir and spec, with the spec written as the registered EXP-190_x/spec.yaml and its ledger."""
+    stage, spec = _rerun(tmp, **kwargs)
+    exps = tmp / "exps"
+    (exps / "EXP-190_x").mkdir(parents=True)
+    spec_path = exps / "EXP-190_x" / "spec.yaml"
+    spec_path.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
+    digest = prereg.load_spec(spec_path)[1]
+    ledger = tmp / "LEDGER.csv"
+    lib.ledger_append([_planned("b" * 64) for _ in spec["amendments"]] + [_planned(digest)], path=ledger)
+    paths = {"spec_path": spec_path, "ledger_path": ledger, "run_log_path": tmp / "run_log.jsonl",
+             "experiments_dir": exps}
+    return {"stage": stage, "paths": paths}
+
+
+@pytest.mark.parametrize("kwargs", [
+    pytest.param({"run": _with(years=["2023", "2024", "2025"])}, id="run_starts_2023"),
+    pytest.param({"run": _with(years=["2021", "2022", "2023", "2024"])}, id="run_missing_last_year"),
+    pytest.param({"run": _with(years=["2021", "2022", "2023", "2024", "2025", "2026"])}, id="run_extra_year"),
+    pytest.param({"run": _with(years=["2021", "2023", "2022", "2024", "2025"])}, id="run_reordered"),
+    pytest.param({"run": lambda b: {k: v for k, v in b.items() if k != "years"}}, id="run_no_years_key"),
+    pytest.param({"run": _with(years=None)}, id="run_years_none"),
+    pytest.param({"run": _with(years="2021")}, id="run_years_string"),
+    pytest.param({"run": _with(years=[2021, 2022, 2023, 2024, 2025])}, id="run_years_ints"),
+    pytest.param({"report": _inputs(years=["2021", "2022"])}, id="report_tail_differs"),
+    pytest.param({"run": _with(years=["2021", 2022]), "report": _inputs(years=["2021", 2022])},
+                 id="both_mixed_int"),
+    pytest.param({"run": _with(years=["2021", "x"]), "report": _inputs(years=["2021", "x"])}, id="both_non_year"),
+    pytest.param({"run": _with(years=["2021", None]), "report": _inputs(years=["2021", None])}, id="both_none"),
+])
+def test_driver_refuses_years_that_differ_between_run_inputs_and_report(tmp_path, kwargs):
+    fx = _rerun_fx(tmp_path, **kwargs)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "run_inputs.json years differ from stage_a_report.json's inputs.years" in str(err)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("report", [
+    pytest.param(lambda b: {**b, "inputs": {k: v for k, v in b["inputs"].items() if k != "years"}}, id="years_absent"),
+    pytest.param(_inputs(years=None), id="years_none"),
+    pytest.param(_inputs(years="2021"), id="years_string"),
+    pytest.param(_inputs(years=[]), id="years_empty"),
+])
+def test_driver_refuses_a_report_with_missing_or_malformed_years(tmp_path, report):
+    fx = _rerun_fx(tmp_path, report=report)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "first year is not walk_forward.y0 2021" in str(err)
+    assert not out.exists()
+
+
+def test_driver_accepts_matching_years_and_publishes_the_a1e_pins(tmp_path, monkeypatch):
+    # the stages after the receipt are stubbed; the F6 gate and the receipt are the real ones
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: QUANTILES)
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
+    monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
+    monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
+    fx = _rerun_fx(tmp_path)
+    out = tmp_path / "out"
+    _drive(fx, out)
+    doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
+    run_hash = content_hash({**RUN_BODY, "years": RERUN_YEARS})
+    assert doc["pins"] == {"original_report_content_hash": content_hash(_rerun_report(run_hash)),
+                           "run_inputs_content_hash": run_hash, "original_spec_hash": ORIG}
+    assert doc["sources"] == {"Q": {"deciding": True}, "Q_raw": {"deciding": False}}
+    assert doc["label"] == A1D_LABEL
+
+
 @pytest.mark.parametrize("name", FILES)
 def test_a_stored_file_at_the_size_limit_passes_and_one_byte_more_is_a_resource_limit(tmp_path, monkeypatch, name):
     _gate_open(monkeypatch)

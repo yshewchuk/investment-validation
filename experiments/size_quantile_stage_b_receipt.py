@@ -1,8 +1,8 @@
 """EXP-190 Stage B pass receipt (K1). Two paths, chosen by the spec. Without an A1d entry: binds the A1b pins to the stored
 amended report, original report and run inputs, in that order, each bounded and content-hash checked. With an A1d
 entry (A1d, A1e): _bind_rerun binds the one A1e entry's pins to the new Stage A run's stage_a_report.json (passed, its
-first year equal to walk_forward.y0, a pass arm) and run_inputs.json (full mode); the A1b pass no longer opens Stage B.
-Reads only these files."""
+first year equal to walk_forward.y0, a pass arm) and run_inputs.json (full mode, the same four-digit year strings
+as the report's inputs.years); the A1b pass no longer opens Stage B. Reads only these files."""
 import json
 import re
 from pathlib import Path
@@ -98,6 +98,10 @@ def _bind_rerun(spec, stage_a_dir) -> dict:
     run = _load(base / "run_inputs.json", "run_inputs.json", "size_quantile_run_inputs.v2", run_hash)
     if run.get("mode") != "full" or run.get("spec_hash") != spec_hash:
         raise refuse("run_inputs.json is not the full run of the pinned spec")
+    run_years = run.get("years")
+    if not (isinstance(run_years, list) and run_years == years
+            and all(isinstance(year, str) and re.fullmatch(r"[0-9]{4}", year) for year in run_years)):
+        raise refuse(f"run_inputs.json years differ from {REPORT}'s inputs.years, or are not four-digit year strings")
     deciding = {arm: arms[arm] == "pass" for arm in ARMS}
     decision("stage B receipt", f"deciding={[arm for arm in ARMS if deciding[arm]]} label={label} path=A1d")
     pins = {"original_report_content_hash": report_hash, "run_inputs_content_hash": run_hash,
