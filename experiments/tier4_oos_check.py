@@ -1,7 +1,8 @@
 """Tier-4 out-of-sample check, parts 1-3b of W0b (guides/experiment_widening_design.md). Each row needs fold_start = event month's first day
 Never after event; champion model id. Part 2 (tier4_oos_refit) refits each champion: each fold trains only on rows dated strictly before fold_start <= event date.
-Part 3a (tier4_oos_late) counts late-printing labels per fold and per year as a caveat, never a failure. Part 3b (tier4_oos_legacy) falls back to a
-pinned legacy tier4 table for the provenance columns the v2 contract lacks, and checks that it equals the v2 table (v2_equality). Exit 0 pass, 1 fail,
+Part 3a (tier4_oos_late) counts late-printing labels per fold and per year as a caveat, never a failure. Part 3b (tier4_oos_legacy): when the v2 contract lacks
+any model_id/fold_start column, a pinned legacy tier4 table is read; fold_rows then runs on the legacy table, and v2_equality requires
+its keys and every non-key v2 column to equal v2; refit runs on v2. Exit 0 pass, 1 fail,
 2 refused. Manual CLI, bounded_run."""
 import argparse, contextlib, hashlib, json, os, resource, sqlite3, sys, tempfile, time
 from pathlib import Path
@@ -18,7 +19,7 @@ from engine.v2.research._scan import _scan_interval
 from experiments import tier4_oos_late as late, tier4_oos_legacy as legacy, tier4_oos_refit as refit
 from experiments.tier4_oos_refit import Failed, _log
 
-SCHEMA, YEARS, TABLE, KEY = "tier4_oos.v2", (2015, 2025), "tier4_forecasts", ["ticker", "event_date"]
+SCHEMA, YEARS, TABLE, KEY = "tier4_oos.v1", (2015, 2025), "tier4_forecasts", ["ticker", "event_date"]
 PRODUCERS = {"pred_abs_move": "size", "pred_iv_crush_30": "iv_crush"}
 PROVENANCE = [f"{p}_{s}" for p in PRODUCERS for s in ("model_id", "fold_start")]
 COLUMNS = [*KEY, *PRODUCERS, *PROVENANCE]

@@ -21,7 +21,6 @@ from tests.v2.research.test_tier4_oos_check import (  # noqa: F401  (models and 
     CLEAN_CHECKS, PROV, TABLE, _argv, _clean_rows, _complete, _forecast, _pred, _receipt, _snapshot, models, stub_registry,
 )
 
-KEY = ["ticker", "event_date"]
 # Real matching values for both sides: an int, a float, a string and a timestamp, with every other column null.
 FOLD_2016 = {"pred_abs_move_resid_n": 40, "pred_abs_move_p10": 2.5, "pred_im_t1_d14_model_id": "im_v1",
              "pred_im_t1_d14_fold_start": pd.Timestamp("2016-03-01")}
@@ -160,6 +159,24 @@ def test_key_sets_that_differ_fail_at_v2_equality(tmp_path, monkeypatch):
     assert doc["row_checks"] == CLEAN_CHECKS
 
 
+@pytest.mark.parametrize("drift, compared, only_v2, only_legacy", [
+    ("extra_in_legacy", 11, 0, 1),
+    ("missing_from_legacy", 10, 1, 0),
+], ids=["extra_in_legacy", "missing_from_legacy"])
+def test_one_sided_key_drift_fails_at_v2_equality(tmp_path, monkeypatch, drift, compared, only_v2, only_legacy):
+    if drift == "extra_in_legacy":
+        rows = _clean_rows() + [_forecast("EXTRA", "2017-06-01", _pred(2), pd.Timestamp("2017-06-01"))]
+    else:
+        rows = [r for r in _clean_rows() if r["ticker"] != "EVT2017"]
+    code, _ = _fallback(tmp_path, monkeypatch, rows)
+    assert code == 1
+    doc = _receipt(tmp_path)
+    assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("v2_equality", "v2_mismatch")
+    assert doc["v2_equality"] == {"status": "mismatch", "keys_compared": compared, "keys_only_v2": only_v2,
+                                  "keys_only_legacy": only_legacy, "columns_compared": 25, "mismatches": {}}
+    assert doc["refit"] is None
+
+
 def test_bad_legacy_provenance_fails_at_fold_rows_on_the_legacy_table(tmp_path, monkeypatch):
     code, _ = _fallback(tmp_path, monkeypatch, _clean_rows({2017: {"pred_abs_move_model_id": "other_v9"}}))
     assert code == 1
@@ -223,6 +240,14 @@ def test_legacy_over_the_row_cap_is_refused_before_decode(tmp_path, monkeypatch)
     doc = _receipt(tmp_path)
     _refused_at_inputs(doc, "legacy_too_large")
     assert doc["inputs"]["legacy_tier4"] == {"absent_columns": PROV, "sha256": _sha(path), "rows": None}
+
+
+def test_legacy_at_the_row_cap_is_clean(tmp_path, monkeypatch):
+    monkeypatch.setattr(tier4, "MAX_TABLE_ROWS", 11)
+    code, _ = _fallback(tmp_path, monkeypatch, _clean_rows())
+    assert code == 0
+    doc = _receipt(tmp_path)
+    assert doc["status"] == "pass" and doc["inputs"]["legacy_tier4"]["rows"] == 11
 
 
 def test_legacy_over_the_byte_cap_is_refused_before_hashing(tmp_path, monkeypatch):

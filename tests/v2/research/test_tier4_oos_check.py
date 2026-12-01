@@ -224,7 +224,7 @@ def test_clean_run_passes(tmp_path, capsys, stub_registry):
     assert "all stages passed" in captured.err
     doc = _receipt(tmp_path)
     assert doc["status"] == "pass" and doc["failure"] is None
-    assert "stages_not_run" not in doc and doc["schema"] == "tier4_oos.v2"
+    assert "stages_not_run" not in doc and doc["schema"] == "tier4_oos.v1"
     assert doc["v2_equality"] == {"status": "not_needed"} and doc["inputs"]["legacy_tier4"] is None
     assert doc["years"] == [2015, 2025]
     assert doc["row_checks"] == CLEAN_CHECKS

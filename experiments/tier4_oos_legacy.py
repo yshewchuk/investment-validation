@@ -1,5 +1,5 @@
-"""W0b part 3b: the legacy tier-4 fallback. A pinned legacy tier4_forecasts.parquet supplies the provenance columns the v2 contract lacks,
-and v2_equality checks it row for row against the v2 frame. Imported by tier4_oos_check; never imports it."""
+"""W0b part 3b: the legacy tier-4 fallback. The pinned legacy tier4_forecasts.parquet is what fold_rows checks in the fallback, and v2_equality
+checks its keys and every non-key v2 column against v2 (the absent provenance columns have no v2 counterpart). Imported by tier4_oos_check; never imports it."""
 import hashlib, io, json
 from pathlib import Path
 
