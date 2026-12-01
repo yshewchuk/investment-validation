@@ -25,7 +25,7 @@ def load_legacy(path, pinned_sha256, required, key, max_rows, record):
     except OSError as exc:
         raise Failed("legacy_unreadable", type(exc).__name__) from None
     record["sha256"] = hashlib.sha256(raw).hexdigest()
-    if record["sha256"] != pinned_sha256:
+    if record["sha256"] != pinned_sha256.lower():
         raise Failed("legacy_hash_mismatch", f"sha256 {record['sha256']} is not the pinned value")
     try:
         pf = pq.ParquetFile(io.BytesIO(raw))

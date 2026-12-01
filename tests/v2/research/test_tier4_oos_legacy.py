@@ -111,10 +111,11 @@ def test_complete_v2_with_flags_passes_and_never_opens_the_legacy_file(tmp_path)
 
 
 @pytest.mark.parametrize("flag", ["--legacy-tier4", "--legacy-tier4-sha256"])
-def test_one_legacy_flag_alone_is_refused(tmp_path, flag):
+def test_one_legacy_flag_alone_is_refused(tmp_path, flag, capsys):
     snap = _snapshot(tmp_path, _clean_rows())
     value = str(tmp_path / "legacy.parquet") if flag == "--legacy-tier4" else "0" * 64
     assert tier4.main(_argv(tmp_path, snap) + [flag, value]) == 2
+    assert "must be given both or neither" in capsys.readouterr().err
     assert not (tmp_path / "tier4_oos.json").exists()
 
 
@@ -129,7 +130,18 @@ def test_fallback_with_every_provenance_column_absent_passes(tmp_path, monkeypat
     assert doc["v2_equality"] == {"status": "equal", "keys_compared": 11, "keys_only_v2": 0, "keys_only_legacy": 0,
                                   "columns_compared": 25, "mismatches": {}}
     assert doc["row_checks"] == CLEAN_CHECKS
-    assert doc["refit"] is not None
+    for p in ("pred_abs_move", "pred_iv_crush_30"):
+        assert (doc["refit"][p]["rows"], doc["refit"][p]["mismatches"], len(doc["refit"][p]["folds"])) == (11, 0, 11)
+
+
+def test_fallback_with_uppercase_pin_passes_and_records_the_lowercase_hash(tmp_path, monkeypatch):
+    _narrow(monkeypatch, PROV)
+    snap = _snapshot(tmp_path, _clean_rows({2016: FOLD_2016}))
+    path = _write_legacy(tmp_path / "legacy.parquet", _clean_rows({2016: FOLD_2016}))
+    assert tier4.main(_legacy_argv(tmp_path, snap, path, _sha(path).upper())) == 0
+    doc = _receipt(tmp_path)
+    assert doc["status"] == "pass" and doc["failure"] is None
+    assert doc["inputs"]["legacy_tier4"]["sha256"] == _sha(path)
 
 
 @pytest.mark.parametrize("column, legacy_value", [
