@@ -79,7 +79,7 @@ def test_clean_fixture_has_no_late_labels(tmp_path, capsys):
     # Training rows of each March fold are the 2014-06-02 base and earlier March 1 events (prints 2014-06-02 .. 2016-03-02),
     # all before any later March 1 entry close, so no fold has a late row.
     snap = _snapshot(tmp_path, _clean_rows())
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     err = capsys.readouterr().err
     assert "pred_abs_move late labels (caveat, not a failure): none" in err
     assert "pred_iv_crush_30 late labels (caveat, not a failure): none" in err
@@ -169,16 +169,16 @@ def test_crush_post_row_is_the_label_print_not_the_calendar(tmp_path):
 
 def test_late_labels_never_fail_the_run(tmp_path, capsys, monkeypatch):
     # Constant fits, and every stored forecast in every year equals its producer's constant (size 4, crush -10), so the training
-    # extras cannot change any prediction. Every fold matches, and the run stays exit 3 despite late labels in the 2017 fold.
+    # extras cannot change any prediction. Every fold matches, and the run passes (exit 0) despite late labels in the 2017 fold.
     monkeypatch.setattr(size_model, "fit", lambda X, y, seed: _Mean(4.0))
     monkeypatch.setattr(iv_crush, "fit", lambda X, y, seed: _Mean(-10.0))
     constant = {"pred_abs_move": 4.0, "pred_iv_crush_30": -10.0}
     panel, events, daily = _training_2017()
     snap = _snapshot_2017(tmp_path, over={y: constant for y in YEARS}, bmo_pred=constant, panel=panel, events=events, daily=daily)
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     err = capsys.readouterr().err
     doc = _receipt(tmp_path)
-    assert doc["status"] == "incomplete" and doc["failure"] is None
+    assert doc["status"] == "pass" and doc["failure"] is None
     for p in PRODUCERS:
         assert doc["refit"][p]["mismatches"] == 0 and doc["refit"][p]["failed_years"] == []
         assert _fold(doc, p)["late_labels"] == BOUNDARY_FOLD

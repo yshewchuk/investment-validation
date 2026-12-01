@@ -1,6 +1,9 @@
-"""Tier-4 out-of-sample check, parts 1-3a of W0b (guides/experiment_widening_design.md). Each row needs fold_start = event month's first day
+"""Tier-4 out-of-sample check, parts 1-3b of W0b (guides/experiment_widening_design.md). Each row needs fold_start = event month's first day
 Never after event; champion model id. Part 2 (tier4_oos_refit) refits each champion: each fold trains only on rows dated strictly before fold_start <= event date.
-Part 3a (tier4_oos_late) counts late-printing labels per fold and per year as a caveat, never a failure. v2_equality not built yet, so exit 3 = incomplete, never pass. Manual CLI, bounded_run."""
+Part 3a (tier4_oos_late) counts late-printing labels per fold and per year as a caveat, never a failure. Part 3b (tier4_oos_legacy): when the v2 contract lacks
+any model_id/fold_start column, a pinned legacy tier4 table is read; fold_rows then runs on the legacy table, and v2_equality requires
+its keys and every non-key v2 column to equal v2; refit runs on v2. Exit 0 pass, 1 fail,
+2 refused. Manual CLI, bounded_run."""
 import argparse, contextlib, hashlib, json, os, resource, sqlite3, sys, tempfile, time
 from pathlib import Path
 
@@ -13,12 +16,13 @@ from engine.v2.data.repository import Repository
 from engine.v2.foundation import ArtifactStore
 from engine.v2.models.frozen_state_io import read_bounded_state
 from engine.v2.research._scan import _scan_interval
-from experiments import tier4_oos_late as late, tier4_oos_refit as refit
+from experiments import tier4_oos_late as late, tier4_oos_legacy as legacy, tier4_oos_refit as refit
 from experiments.tier4_oos_refit import Failed, _log
 
 SCHEMA, YEARS, TABLE, KEY = "tier4_oos.v1", (2015, 2025), "tier4_forecasts", ["ticker", "event_date"]
 PRODUCERS = {"pred_abs_move": "size", "pred_iv_crush_30": "iv_crush"}
-COLUMNS = [*KEY, *PRODUCERS, *(f"{p}_{s}" for p in PRODUCERS for s in ("model_id", "fold_start"))]
+PROVENANCE = [f"{p}_{s}" for p in PRODUCERS for s in ("model_id", "fold_start")]
+COLUMNS = [*KEY, *PRODUCERS, *PROVENANCE]
 ALL_TIME = TimeInterval(column="event_date", start_inclusive="1900-01-01", end_exclusive="2100-01-01")
 MAX_REGISTRY_BYTES, MAX_OBJECT_BYTES, MAX_TABLE_ROWS, MAX_SOURCE_BYTES = 16 << 20, 512 << 20, 2_000_000, 1 << 20
 
@@ -49,14 +53,18 @@ def _load(args, inputs):
             raise Failed("table_missing", TABLE)
         inputs.update(snapshot_id=args.snapshot_id, table_manifest_hashes={TABLE: snap.table_versions[TABLE].manifest_hash})
         contract = repo.table_contract(snap, TABLE)
-        if absent := [c for c in COLUMNS if c not in {x.name for x in contract.columns}]:
-            raise Failed("column_missing", json.dumps(absent))
+        names = [x.name for x in contract.columns]
+        if absent := [c for c in COLUMNS if c not in names]:
+            # Fallback only when every absent column is provenance and both legacy flags were given (main refuses a lone flag).
+            if not set(absent) <= set(PROVENANCE) or args.legacy_tier4 is None:
+                raise Failed("column_missing", json.dumps(absent))
+        read = names if absent else COLUMNS
         expected = sum(r.row_count for r in repo.fragment_records(snap, TABLE))
         if expected > MAX_TABLE_ROWS:
             raise Failed("table_too_large", f"{expected} manifest rows exceed {MAX_TABLE_ROWS}")
         # No partition column, and key filters only take eq/in over a ticker list we would have to get elsewhere.
-        frames = _scan_interval(repo, snap, TABLE, contract, COLUMNS, (), ALL_TIME, max_object_bytes=MAX_OBJECT_BYTES)
-        t4 = pd.concat(frames or [pd.DataFrame(columns=COLUMNS)], ignore_index=True)
+        frames = _scan_interval(repo, snap, TABLE, contract, read, (), ALL_TIME, max_object_bytes=MAX_OBJECT_BYTES)
+        t4 = pd.concat(frames or [pd.DataFrame(columns=read)], ignore_index=True)
         t4 = t4.assign(ticker=t4["ticker"].astype(str), event_date=pd.to_datetime(t4["event_date"]).dt.normalize())
         if len(t4) != expected:
             raise Failed("incomplete_read", f"read {len(t4)} of {expected} manifest rows")
@@ -66,10 +74,17 @@ def _load(args, inputs):
         for p in PRODUCERS:
             if not set(range(2016, 2026)) <= set(t4.loc[t4[p].notna(), "event_date"].dt.year):
                 raise Failed("empty_year", f"{p}: a year 2016-2025 has no stored forecast")
+        legacy_frame = None
+        if absent:
+            _log(f"fallback: contract lacks {', '.join(absent)}; reading the pinned legacy tier4 table for them")
+            inputs["legacy_tier4"] = {"absent_columns": absent, "sha256": None, "rows": None}
+            required = [*KEY, *absent, *(c for c in names if c not in KEY)]
+            legacy_frame = legacy.load_legacy(args.legacy_tier4, args.legacy_tier4_sha256, required, KEY, MAX_TABLE_ROWS,
+                                              inputs["legacy_tier4"])
         inputs["module_sha256"] = {Path(m.__file__).name: hashlib.sha256(read_bounded_state(Path(m.__file__), MAX_SOURCE_BYTES)).hexdigest()
-                                   for m in (size_model, iv_crush, common, refit, late, sys.modules[__name__])}
+                                   for m in (size_model, iv_crush, common, refit, late, legacy, sys.modules[__name__])}
         rows = refit.load_refit(repo, snap, champs, inputs)
-    return (t4, inputs["champions"], *rows)
+    return (t4, legacy_frame, inputs["champions"], *rows)
 
 
 def _fold_rows(t4, champions, rec):
@@ -92,8 +107,10 @@ def _fold_rows(t4, champions, rec):
 
 def _run(args, rec):
     state, failure = [], None
-    stages = (("inputs", lambda: state.extend(_load(args, rec["inputs"]))), ("fold_rows", lambda: _fold_rows(*state[:2], rec)),
-              ("refit", lambda: refit.refit(*state, rec)))
+    stages = (("inputs", lambda: state.extend(_load(args, rec["inputs"]))),
+              ("fold_rows", lambda: _fold_rows(state[0] if state[1] is None else state[1], state[2], rec)),
+              ("v2_equality", lambda: legacy.v2_equality(state[0], state[1], KEY, rec)),
+              ("refit", lambda: refit.refit(state[0], state[2], *state[3:], rec)))
     for stage, run in stages:
         started = time.monotonic()
         _log(f"stage {stage} start")
@@ -109,8 +126,8 @@ def _run(args, rec):
             _log(f"failed at stage {stage}: {failure['reason']}")
             break
     else:
-        _log(f"not implemented: {', '.join(rec['stages_not_run'])}")
-    rec["failure"], rec["status"] = failure, ("fail" if failure else "incomplete")
+        _log("all stages passed; late-printing label counts are a caveat to read, not a failure")
+    rec["failure"], rec["status"] = failure, ("fail" if failure else "pass")
 
 
 def _publish(out, doc):
@@ -126,16 +143,22 @@ def _publish(out, doc):
 
 
 def main(argv=None) -> int:
-    parser = argparse.ArgumentParser(description="Tier-4 out-of-sample check, parts 1-3a: writes one tier4_oos.json receipt.")
+    parser = argparse.ArgumentParser(description="Tier-4 out-of-sample check: writes one tier4_oos.json receipt.")
     for flag in ("--catalog", "--store-root", "--snapshot-id", "--out"):
         parser.add_argument(flag, required=True)
+    parser.add_argument("--legacy-tier4", help="pinned legacy tier4_forecasts.parquet, for provenance columns the v2 contract lacks")
+    parser.add_argument("--legacy-tier4-sha256", help="sha256 hex pinned for --legacy-tier4")
     args = parser.parse_args(argv)
+    if (args.legacy_tier4 is None) != (args.legacy_tier4_sha256 is None):
+        _log("refused: --legacy-tier4 and --legacy-tier4-sha256 must be given both or neither. Nothing read or written.")
+        return 2
     out = Path(args.out)
     if out.exists() or not out.parent.is_dir():
         _log(f"refused: {out} exists or its parent is not a directory. Nothing read or written.")
         return 2
-    rec = {"schema": SCHEMA, "status": None, "failure": None, "stages_not_run": ["v2_equality"], "years": list(YEARS),
-        "row_checks": None, "refit": None, "inputs": dict.fromkeys(["snapshot_id", "table_manifest_hashes", "registry_sha256", "champions", "table_rows", "module_sha256", "refit_rows"])}
+    rec = {"schema": SCHEMA, "status": None, "failure": None, "years": list(YEARS), "row_checks": None, "v2_equality": None, "refit": None,
+           "inputs": dict.fromkeys(["snapshot_id", "table_manifest_hashes", "registry_sha256", "champions", "table_rows", "module_sha256",
+                                    "refit_rows", "legacy_tier4"])}
     _run(args, rec)
     try:
         _publish(out, rec)
@@ -143,7 +166,7 @@ def main(argv=None) -> int:
         _log(f"refused: {out} appeared during the run. No receipt written.")
         return 2
     print(f"{rec['status']} {out}")
-    return 1 if rec["status"] == "fail" else 3
+    return 1 if rec["status"] == "fail" else 0
 
 
 if __name__ == "__main__":
