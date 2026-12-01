@@ -77,7 +77,8 @@ def _setup(tmp, monkeypatch, *, pinned=None, written=None, skip_fit=False, input
     report_inputs = {"years": ["2023"], "fit_receipt_hashes": {"2023": pinned["content_hash"]},
                      "sealed_binding": BINDING, "evaluation_labels_before": CUTOFF, "evaluation_labels_hash": EVAL_HASH,
                      "b1b2_labels_hash": B1B2_HASH, **(inputs or {})}
-    fx = _build(tmp, edits={"orig": _orig_edit(_arms(rows), report_inputs)})
+    edits = {"run": lambda b: {**b, "years": report_inputs["years"]}, "orig": _orig_edit(_arms(rows), report_inputs)}
+    fx = _build(tmp, edits=edits)
     if not skip_fit:
         (fx["stage"] / "fits").mkdir()
         (fx["stage"] / "fits" / "fit_2023.json").write_text(json.dumps(written, sort_keys=True), encoding="utf-8")
