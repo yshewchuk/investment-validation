@@ -68,7 +68,7 @@ def _build(tmp, edits=None, spec_edit=None, amend=AMEND):
     run_hash = content_hash(run)
     orig = fix("orig", {"schema_version": REPORT_SCHEMA, "status": "not_passed", "reasons": ["Q:fit_failed"],
                         "arm_verdicts": {"Q": "not_testable", "Q_raw": "not_testable"},
-                        "inputs": {"run_inputs_hash": run_hash, "spec_hash": ORIG}})
+                        "inputs": {"run_inputs_hash": run_hash, "spec_hash": ORIG, "years": ["2023", "2024", "2025"]}})
     orig_hash = content_hash(orig)
     amended = fix("amended", {"schema_version": AMEND_SCHEMA, "label": LABEL, "status": "passed",
                               "arm_verdicts": {"Q": "pass", "Q_raw": "pass"},
@@ -447,6 +447,27 @@ def test_committed_spec_with_the_gate_open_and_an_empty_stage_a_dir_is_not_passe
     err = _refusal(lambda: run_module.run(CFG, stage_dir, tmp_path / "out", 50, **_committed(tmp_path)))
     assert _reason(err) == "stage_a_not_passed"
     assert "A1e" in str(err)
+
+
+@pytest.mark.parametrize("edits", [
+    pytest.param({"run": _with(years=["2023", "2024"])}, id="run_years_differ"),
+    pytest.param({"run": lambda b: {k: v for k, v in b.items() if k != "years"}}, id="run_no_years_key"),
+    pytest.param({"orig": lambda b: {**b, "inputs": {k: v for k, v in b["inputs"].items() if k != "years"}}},
+                 id="orig_no_years_key"),
+    pytest.param({"run": _with(years=[]), "orig": _inputs(years=[])}, id="both_empty"),
+    pytest.param({"run": _with(years=["2023", "x"]), "orig": _inputs(years=["2023", "x"])}, id="both_non_year"),
+])
+def test_a1b_refuses_run_years_that_differ_from_the_original_report(tmp_path, monkeypatch, edits):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path, edits=edits)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_a_not_passed"
+    assert (
+        "run_inputs.json years differ from stage_a_report.json's inputs.years, "
+        "or are not four-digit year strings"
+    ) in str(err)
+    assert not out.exists()
 
 
 def test_an_a1b_only_spec_opens_the_amendment_file_named_by_its_a1b_pin(tmp_path, monkeypatch):

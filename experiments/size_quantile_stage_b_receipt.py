@@ -1,8 +1,10 @@
 """EXP-190 Stage B pass receipt (K1). Two paths, chosen by the spec. Without an A1d entry: binds the A1b pins to the stored
 amended report, original report and run inputs, in that order, each bounded and content-hash checked. With an A1d
 entry (A1d, A1e): _bind_rerun binds the one A1e entry's pins to the new Stage A run's stage_a_report.json (passed, its
-first year equal to walk_forward.y0, a pass arm) and run_inputs.json (full mode, the same four-digit year strings
-as the report's inputs.years); the A1b pass no longer opens Stage B. Reads only these files."""
+first year equal to walk_forward.y0, a pass arm) and run_inputs.json (full mode); the A1b pass no longer opens Stage B.
+Reads only these files. Both paths require
+run_inputs.json to carry the same four-digit year strings as the pinned report's inputs.years (A1d path:
+stage_a_report.json; A1b path: the original report)."""
 import json
 import re
 from pathlib import Path
@@ -38,6 +40,11 @@ def _has_a1d(spec):
         return any(isinstance(a, dict) and a.get("id") == "A1d" for a in spec.get("amendments", []))
     except (TypeError, AttributeError):
         return False
+
+def _same_years(run_years, report_years):
+    """True when both are the same non-empty list, in order, of four-digit year strings."""
+    return (isinstance(run_years, list) and bool(run_years) and run_years == report_years
+            and all(isinstance(year, str) and re.fullmatch(r"[0-9]{4}", year) for year in run_years))
 
 def _load(path, name, schema, pinned):
     try:
@@ -98,9 +105,7 @@ def _bind_rerun(spec, stage_a_dir) -> dict:
     run = _load(base / "run_inputs.json", "run_inputs.json", "size_quantile_run_inputs.v2", run_hash)
     if run.get("mode") != "full" or run.get("spec_hash") != spec_hash:
         raise refuse("run_inputs.json is not the full run of the pinned spec")
-    run_years = run.get("years")
-    if not (isinstance(run_years, list) and run_years == years
-            and all(isinstance(year, str) and re.fullmatch(r"[0-9]{4}", year) for year in run_years)):
+    if not _same_years(run.get("years"), years):
         raise refuse(f"run_inputs.json years differ from {REPORT}'s inputs.years, or are not four-digit year strings")
     deciding = {arm: arms[arm] == "pass" for arm in ARMS}
     decision("stage B receipt", f"deciding={[arm for arm in ARMS if deciding[arm]]} label={label} path=A1d")
@@ -132,6 +137,9 @@ def bind_pass_receipt(spec, stage_a_dir) -> dict:
                 pins["run_inputs_content_hash"])
     if run.get("mode") != "full" or run.get("spec_hash") != spec_hash:
         raise _refuse("stage_a_not_passed", "run_inputs.json is not the full run of the original spec")
+    if not _same_years(run.get("years"), stored.get("years")):
+        raise _refuse("stage_a_not_passed",
+                      f"run_inputs.json years differ from {REPORT}'s inputs.years, or are not four-digit year strings")
     deciding = {arm: arms[arm] == "pass" for arm in ARMS}
     decision("stage B receipt", f"deciding={[arm for arm in ARMS if deciding[arm]]} label={label}")
     return {"pins": pins, "sources": {arm: {"deciding": deciding[arm]} for arm in ARMS}, "label": label}
