@@ -27,9 +27,10 @@ walk_forward:
   folds: "annual; refit yearly per level and configuration"
   range: "Y0 through 2025"
   y0_rule: "earliest year where every year Y0..2025 has at least chain_share_min admitted panel events with stored entry and exit option chains, and at least training_years_min earlier calendar years of training rows. A year counts only with at least one label training_labels qualifies (usable labels, after v14's label-end cutoff and embargo; user, 2026-11-26); these label reads are allowed before registration. A year whose annual_folds raises POPULATION_COLLAPSED fails the test and does not refuse the report. No year qualifies: refuse, reason y0_none, no fits, no report"
+  y0: 2021  # A1d: the walk-forward start; supersedes y0_late's "after 2023" stop
   y0_late: "user, 2026-11-27: Y0 after 2023 keeps the full run's refusal stage_a_years_invalid (after run_inputs.json, before any fit): no fits, report or verdict; the smoke path does not make this check. The supervisor runs the Y0 report before the PLANNED row (experiments.size_quantile_y0.y0_report, a library call with no command line); if Y0 is after 2023, stop and return to the user, no registration; the guard does not enforce this stop, it is a supervisor step only"
-  chain_share_min: 0.45
-  chain_share_min_disclosure: "chain_share_min lowered from 0.50 (a judgement value set before coverage was counted) to 0.45 by the user on 2026-11-27, before registration, after the Y0 coverage count (2023 at 47.7%). No outcome or score was read. The gap is a capture-scope limit: ORATS holds 47 of 50 sampled missing chains, and a chain backfill is planned separately."
+  chain_share_min: 0.30
+  chain_share_min_disclosure: "chain_share_min lowered from 0.50 (a judgement value set before coverage was counted) to 0.45 by the user on 2026-11-27, before registration, after the Y0 coverage count (2023 at 47.7%). No outcome or score was read. The gap is a capture-scope limit: ORATS holds 47 of 50 sampled missing chains, and a chain backfill is planned separately. Lowered again, from 0.45 to 0.30, by the user on 2026-11-30 (issue 3410, option D; amendment A1d), AFTER Stage A's original and amended results were seen."
   training_years_min: 3
   label_rule: "training row needs label available before fold cutoff (data dates, never computed_at)"
   check: "Q2 prints per-year counts and Y0 before any fit; refuses unless rule reproduces sealed 2023-2025 training ids"
@@ -67,6 +68,16 @@ baselines:
   B2: {name: "option-implied", rule: "panel implied_move times trailing earlier quantiles of y / implied_move: trailing 12 months, at least 500 donors, anchored at month start with labels before it; donors with null, zero, negative or non-finite implied_move dropped and counted; event abstains if its own is invalid"}
   B3: {name: "best v14 point model, own pool", rule: "sealed lead-1 predictions of M3 (v14 MAE winner, per sealed selection record); B0's construction on M3's own strictly earlier residuals (from 2023). If M3 lacks HMOSXLP, lowest inner-MAE HMOSXLP candidate with stored predictions; missing year: not_testable; donors filtered by baselines.donor_eligibility"}
   donor_eligibility: "B0 and B3 residual-pool donors, Stage A (user, 2026-11-27): a donor counts only if its label's available_as_of_date is on or before the target's lead-1 decision date (the source_session_ceiling of the sealed target's horizon-1 forecast); data dates, never computed_at; still strictly earlier by event date. Filter before the pool is formed, so bucket edges, the MIN_POOL fallback and sampled rows use eligible donors only; a pool then too small is the same refused draw (unscored, counted). A target without that date refuses EXPERIMENT_IDENTITY_CONFLICT before any fit; no report. Experiment-side only: experiments/size_pnl_pool.py, engine/pnl_sim.py and EXP-188/189 files do not change"
+
+windows:  # A1d: Stage A's gate periods, unchanged; the walk-forward starts earlier, at walk_forward.y0
+  data_start: "2023-01-01"
+  emit_from: "2023-07-01"
+  inner_end: "2025-01-01"
+  outer_year: 2025
+  periods:
+    - {name: "2023H2", start: "2023-07-01", end: "2024-01-01"}
+    - {name: "2024", start: "2024-01-01", end: "2025-01-01"}
+    - {name: "2025", start: "2025-01-01", end: "2026-01-01"}
 
 stage_a:
   min_scored_share: 0.80  # per period/arm; below: not_testable (scored_share_below_floor); always reported
@@ -369,3 +380,36 @@ amendments:
         rule: "model A, as pinned in A1b.f6_fill.model, satisfies stage_b.f6_amendment.gate's 'F recalibrated from real fills'; no separate recalibration of F. With A1b's fill part and these answers the F6 Stage B amendment is complete"
     implementation: "none in this entry: spec and docs only, 0 production lines; no merged code runs Stage B"
     planned_rows: "Four EXP-190 PLANNED rows: the original, A1's, A1b's, then this entry's spec hash, appended by the supervisor after merge. Until then the guard refuses"
+  - id: "A1d"
+    title: "Amendment A1d (2026-11-30): walk-forward from 2021; a new Stage A run decides whether Stage B opens. Design text: this entry and design section 12."
+    post_hoc: true
+    post_hoc_note: "POST-HOC: written AFTER Stage A's original and amended results (Y0 = 2023) were seen. The one Stage B smoke on record (2026-11-30, 6687ea815) stopped in TWIN-P entry: no Stage B decision or return exists. No earlier amendment entry is edited."
+    label: "POST-HOC (Amendment A1d, Y0 = 2021)"
+    decided_by:
+      user: "2026-11-30, issue 3410: option D; original floor; new run's verdicts count; two amendments"
+      owner: "judgement: the y0 pin and check, windows block, A1e shape and refusal"
+    changed_fields:
+      "walk_forward.chain_share_min": "0.45 -> 0.30"
+      "walk_forward.chain_share_min_disclosure": "one sentence appended"
+      "walk_forward.y0": "new: 2021"
+      "windows": "new: the unchanged gate periods, which merged Stage A code requires"
+    why: "With Y0 = 2023 the 2023 N1/N2 fit has no training rows. Fill vols (v4 smvVol) are zero until mid-2020 and 2020 is below the new floor, so 2021 is the earliest usable Y0."
+    coverage: "stored chain share: 2019 0.319, 2020 0.286, 2021 0.330, 2022 0.312, 2023 0.477, 2024 0.650, 2025 0.648. 0.30 was chosen to give Y0 = 2021 (any threshold in (0.286, 0.312] does), with Stage A's results already known."
+    changes:
+      walk_forward: "folds, selection, histories and arm S start in 2021"
+      stage_a: "gate periods, floor and pass rule unchanged; 2023H2 results may differ (2023 now has earlier selection and histories). B3 has no forecast before 2023"
+      stage_b: "prices from 2021; the 2023 N1/N2 fit trains on 2021-2022 rows (selection_burn_in sufficiency unmeasured); fit years, tau windows and success rule unchanged"
+    stage_a_rerun:
+      floor: "the ORIGINAL scored-share floor judges the new run: stage_a.settlements.s4, denominator all admitted events, min_scored_share 0.80. A1's amended denominator does NOT carry over, and A1's re-read is not run on it (it stays bound to the A1 pins and refuses the new run)"
+      expectation: "owner's inference, not a measurement: earlier shares 0.69, 0.73 and 0.78 reflect B0 gaps independent of Y0, so Stage B probably does not open on this run if the shares stay below 0.80"
+      verdicts: "the new run's verdicts for Q and Q_raw count and replace the earlier ones for Stage B. A source is deciding only if its verdict in the new run is pass. If neither passes, Stage B stays closed. The earlier registered and A1-amended results stay on record"
+      out_dir: "fresh; the earlier run's artifacts are not touched"
+    stage_b_gate:
+      supersedes: "A1b.stage_b_opening (decision, pass_receipt and sources): the A1-amended pass no longer opens Stage B. A1b.f6_fill and A1c stay in force"
+      pass_receipt: "the new run's stage_a_report.json with status passed, pinned by exactly one later entry with id A1e and a stage_a_pins mapping with report_content_hash, run_inputs_content_hash and spec_hash (the spec hash the run used). Until then Stage B refuses stage_a_not_passed. The pinned run's first walk-forward year must equal walk_forward.y0"
+    y0_check: "Stage A refuses windows_invalid before any artifact unless computed Y0 equals walk_forward.y0, an integer from 1900 to the emit_from year checked before any input is read. The supervisor runs the Y0 report before the PLANNED row and stops if Y0 is not 2021 (supersedes y0_late's after-2023 condition)"
+    failure_semantics:
+      R1_order: "Stage A: guard, windows, walk_forward.y0, computed Y0. Stage B: guard, stage_b_amendment_pending, then stage_a_not_passed: A1d, one A1e with exactly three string pins, report, run inputs. No Stage B output after a refusal"
+      R2_R6: "unchanged: atomic receipts bound to what was loaded; 8 GiB watchdog (five-year peak unmeasured)"
+    implementation: "size_quantile_run and size_quantile_stage_b_receipt; A1e needs no code"
+    planned_rows: "A1d: the fifth PLANNED row, appended by the supervisor after merge and the Y0 report; A1e: the sixth"

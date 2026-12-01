@@ -351,7 +351,7 @@ def test_the_committed_spec_passes_the_real_f6_gate_and_stops_at_the_pass_receip
     out = tmp_path / "out"
     err = _refusal(lambda: run_module.run(CFG, stage_dir, out, 50, **_committed(tmp_path)))
     assert _reason(err) == "stage_a_not_passed"
-    assert "stage_a_report_amendment1_d67c35665cbe.json" in str(err)
+    assert "A1e" in str(err)  # the A1d spec binds the new run's A1e pins, not the A1b pins
     assert not out.exists()
     assert "constants_id=22e1bc6823ee05ffd3b08130c39f9b48a9c22364e0e256d7482bb4ecb19d67fb" in capsys.readouterr().err
 
@@ -446,17 +446,16 @@ def test_committed_spec_with_the_gate_open_and_an_empty_stage_a_dir_is_not_passe
     stage_dir.mkdir()
     err = _refusal(lambda: run_module.run(CFG, stage_dir, tmp_path / "out", 50, **_committed(tmp_path)))
     assert _reason(err) == "stage_a_not_passed"
-    assert "stage_a_report_amendment1_d67c35665cbe.json" in str(err)
+    assert "A1e" in str(err)
 
 
-def test_committed_spec_opens_the_amendment_file_named_by_its_a1b_pin(tmp_path, monkeypatch):
+def test_an_a1b_only_spec_opens_the_amendment_file_named_by_its_a1b_pin(tmp_path, monkeypatch):
     _gate_open(monkeypatch)
-    stage_dir = tmp_path / "stage_a"
-    stage_dir.mkdir()
-    (stage_dir / "stage_a_report_amendment1_d67c35665cbe.json").write_text("{}", encoding="utf-8")
-    err = _refusal(lambda: run_module.run(CFG, stage_dir, tmp_path / "out", 50, **_committed(tmp_path)))
+    fx = _build(tmp_path)  # a spec without A1d: the A1b path
+    (fx["stage"] / AMENDED).write_text("{}", encoding="utf-8")
+    err = _refusal(lambda: _drive(fx, tmp_path / "out"))
     assert _reason(err) == "stage_a_not_passed"
-    assert "stage_a_report_amendment1_d67c35665cbe.json" in str(err)
+    assert AMENDED in str(err)
 
 
 # --------------------------------------------------------------------------
@@ -618,6 +617,114 @@ def test_two_a1b_entries_are_not_passed(tmp_path, monkeypatch):
     assert _reason(err) == "stage_a_not_passed"
     assert "single A1b" in str(err)
     assert not out.exists()
+
+
+# the A1d path: the new Stage A run, pinned by one A1e entry (bind_pass_receipt on the spec; no run is started)
+
+RERUN_YEARS = ["2021", "2022", "2023", "2024", "2025"]
+A1D_LABEL = "POST-HOC (Amendment A1d, Y0 = 2021)"
+
+
+def _rerun_report(run_hash):
+    return {"schema_version": REPORT_SCHEMA, "status": "passed", "reasons": [],
+            "arm_verdicts": {"Q": "pass", "Q_raw": "fail"},
+            "inputs": {"run_inputs_hash": run_hash, "spec_hash": ORIG, "years": RERUN_YEARS}}
+
+
+def _rerun(tmp, *, report=lambda body: body, run=lambda body: body, spec_edit=None):
+    """A stage-A dir holding the new run's report and run inputs, as their bodies are edited, and the committed spec
+    with one A1e entry pinning them. The pins are the hashes of the bodies written, so a case edits one thing."""
+    stage = tmp / "stage_a"
+    stage.mkdir()
+    run_body = run({**RUN_BODY, "years": RERUN_YEARS})
+    run_hash = content_hash(run_body)
+    report_body = report(_rerun_report(run_hash))
+    _write_doc(stage / RUN, run_body)
+    _write_doc(stage / REPORT, report_body)
+    spec = copy.deepcopy(prereg.load_spec()[0])
+    spec["amendments"].append({"id": "A1e", "stage_a_pins": {
+        "report_content_hash": content_hash(report_body), "run_inputs_content_hash": run_hash, "spec_hash": ORIG}})
+    if spec_edit is not None:
+        spec_edit(spec)
+    return stage, spec
+
+
+def _second_a1e(spec):
+    spec["amendments"].append(copy.deepcopy(spec["amendments"][-1]))
+
+
+def _without_a1e(spec):
+    spec["amendments"] = [a for a in spec["amendments"] if a["id"] != "A1e"]
+
+
+def test_the_committed_spec_refuses_a_dir_that_satisfies_the_a1b_receipt_naming_a1e(tmp_path):
+    fx = _build(tmp_path)  # a directory that would satisfy the old A1b receipt
+    err = _refusal(lambda: receipt_module.bind_pass_receipt(prereg.load_spec()[0], fx["stage"]))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "no A1e entry pins the new Stage A run yet" in str(err)
+
+
+def test_no_a1e_entry_says_the_a1b_pass_no_longer_opens_stage_b(tmp_path):
+    stage, spec = _rerun(tmp_path, spec_edit=_without_a1e)
+    err = _refusal(lambda: receipt_module.bind_pass_receipt(spec, stage))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "no A1e entry pins the new Stage A run yet" in str(err)
+    assert "the A1b pass no longer opens Stage B" in str(err)
+
+
+def test_a1e_binds_the_new_run_and_returns_its_literal_pins_flags_and_the_a1d_label(tmp_path):
+    stage, spec = _rerun(tmp_path)
+    run_hash = content_hash({**RUN_BODY, "years": RERUN_YEARS})
+    report_hash = content_hash(_rerun_report(run_hash))
+    assert receipt_module.bind_pass_receipt(spec, stage) == {
+        "pins": {"original_report_content_hash": report_hash, "run_inputs_content_hash": run_hash,
+                 "original_spec_hash": ORIG},
+        "sources": {"Q": {"deciding": True}, "Q_raw": {"deciding": False}},
+        "label": A1D_LABEL}
+
+
+@pytest.mark.parametrize("kwargs, message", [
+    pytest.param({"report": lambda b: {**b, "inputs": {**b["inputs"], "years": ["2023", "2024", "2025"]}}},
+                 "first year is not walk_forward.y0 2021", id="pinned_run_starts_2023"),
+    pytest.param({"report": lambda b: {**b, "status": "not_passed"}},
+                 "is not passed, or no arm has verdict pass", id="status_not_passed"),
+    pytest.param({"report": lambda b: {**b, "arm_verdicts": {"Q": "fail", "Q_raw": "fail"}}},
+                 "is not passed, or no arm has verdict pass", id="no_arm_pass"),
+    pytest.param({"run": lambda b: {**b, "mode": "smoke"}},
+                 "run_inputs.json is not the full run of the pinned spec", id="run_mode_smoke"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(spec_hash="b" * 64)},
+                 "is not bound to the pinned run inputs and spec", id="spec_hash_mismatch"),
+    pytest.param({"spec_edit": _second_a1e}, "more than one A1e entry pins a Stage A run", id="two_a1e_entries"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1].update(stage_a_pins="x")},
+                 "the A1e entry needs a stage_a_pins mapping", id="pins_not_a_mapping"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].pop("spec_hash")},
+                 "the A1e entry needs a stage_a_pins mapping", id="pin_missing"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(report_content_hash=1)},
+                 "the A1e stage_a_pins values must be str", id="pin_not_a_str"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(extra_pin="x")},
+                 "the A1e stage_a_pins must have exactly the three pin keys", id="pin_extra_key"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(spec_hash="A" * 64)},
+                 "the A1e spec_hash must be 64 lowercase hex characters", id="spec_hash_not_lowercase_hex"),
+    # only the report-to-run-inputs binding can refuse: the report's spec_hash is the pin and the run file is the pinned one
+    pytest.param({"report": lambda b: {**b, "inputs": {**b["inputs"], "run_inputs_hash": "c" * 64}}},
+                 "is not bound to the pinned run inputs and spec", id="report_run_inputs_hash_differs"),
+    # only the run_inputs spec check can refuse: the report binds this altered run file and the spec pin
+    pytest.param({"run": lambda b: {**b, "spec_hash": "d" * 64}},
+                 "run_inputs.json is not the full run of the pinned spec", id="run_inputs_spec_hash_differs"),
+])
+def test_a_new_run_that_fails_the_a1e_binding_is_not_passed(tmp_path, kwargs, message):
+    stage, spec = _rerun(tmp_path, **kwargs)
+    err = _refusal(lambda: receipt_module.bind_pass_receipt(spec, stage))
+    assert _reason(err) == "stage_a_not_passed"
+    assert message in str(err)
+
+
+@pytest.mark.parametrize("value", [2024, 1899, True, "2021"], ids=["after_emit_from", "before_1900", "bool", "str"])
+def test_a_walk_forward_y0_that_is_not_a_valid_int_is_not_passed(tmp_path, value):
+    stage, spec = _rerun(tmp_path, spec_edit=lambda s: s["walk_forward"].update(y0=value))
+    err = _refusal(lambda: receipt_module.bind_pass_receipt(spec, stage))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "walk_forward.y0 must be an int from 1900 to the emit_from year" in str(err)
 
 
 @pytest.mark.parametrize("name", FILES)

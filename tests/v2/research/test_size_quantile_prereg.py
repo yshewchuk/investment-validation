@@ -11,6 +11,7 @@ from engine.v2.models.frozen_state_io import read_bounded_state
 from engine.v2.ops.errors import OpsError
 from experiments import lib, size_quantile_prereg
 from experiments.size_quantile_prereg import check_id_free, load_spec
+from experiments.size_quantile_stage_a import stage_a_windows
 
 REAL_SPEC = size_quantile_prereg.SPEC_PATH
 STAMP = "2026-11-25T12:00:00+00:00"
@@ -83,7 +84,7 @@ def _own_dir(case):
 
 
 def _real_ledger(path):
-    """A ledger with the four PLANNED rows the real spec needs: the original, A1, A1b, and the spec itself."""
+    """A ledger with the five PLANNED rows the real spec needs: the original, A1, A1b, A1c, and the spec itself."""
     spec = yaml.safe_load(read_bounded_state(REAL_SPEC, 1 << 20).decode("utf-8"))
     digests = [lib.spec_hash({**spec, "amendments": spec["amendments"][:n]}) for n in range(len(spec["amendments"]) + 1)]
     return _write_ledger(path, [_planned_row(digest) for digest in digests])
@@ -209,14 +210,15 @@ def test_non_dict_stage_b_refuses_even_with_a_matching_planned_row(tmp_path):
 
 
 def test_real_spec_with_a_planned_row_passes_stage_b_and_the_stamp_check(tmp_path):
-    # one PLANNED row per amendment plus one: the original spec, then A1, then A1b, then the real spec (with A1c)
+    # one PLANNED row per amendment plus one: the original spec, then A1, A1b, A1c, then the real spec (with A1d)
     spec = yaml.safe_load(read_bounded_state(REAL_SPEC, 1 << 20).decode("utf-8"))
     original = lib.spec_hash({**spec, "amendments": []})
     with_a1 = lib.spec_hash({**spec, "amendments": spec["amendments"][:1]})
     with_a1b = lib.spec_hash({**spec, "amendments": spec["amendments"][:2]})
+    with_a1c = lib.spec_hash({**spec, "amendments": spec["amendments"][:3]})
     ledger = _write_ledger(tmp_path / "LEDGER.csv",
                            [_planned_row(original), _planned_row(with_a1), _planned_row(with_a1b),
-                            _planned_row(_digest(REAL_SPEC))])
+                            _planned_row(with_a1c), _planned_row(_digest(REAL_SPEC))])
     receipt = _check(tmp_path, REAL_SPEC, ledger)
     assert receipt["spec_hash_checked"] is True
     assert receipt["spec_hash"] == _digest(REAL_SPEC)
@@ -224,13 +226,15 @@ def test_real_spec_with_a_planned_row_passes_stage_b_and_the_stamp_check(tmp_pat
     assert receipt["first_run_ts"] is None
 
 
-def test_real_spec_without_the_a1c_row_refuses_planned_row_ambiguous(tmp_path):
+def test_real_spec_with_only_four_planned_rows_refuses_planned_row_ambiguous(tmp_path):
     spec = yaml.safe_load(read_bounded_state(REAL_SPEC, 1 << 20).decode("utf-8"))
     original = lib.spec_hash({**spec, "amendments": []})
     with_a1 = lib.spec_hash({**spec, "amendments": spec["amendments"][:1]})
     with_a1b = lib.spec_hash({**spec, "amendments": spec["amendments"][:2]})
+    with_a1c = lib.spec_hash({**spec, "amendments": spec["amendments"][:3]})
     ledger = _write_ledger(tmp_path / "LEDGER.csv",
-                           [_planned_row(original), _planned_row(with_a1), _planned_row(with_a1b)])
+                           [_planned_row(original), _planned_row(with_a1), _planned_row(with_a1b),
+                            _planned_row(with_a1c)])
     assert refusal(lambda: _check(tmp_path, REAL_SPEC, ledger)) == "planned_row_ambiguous"
 
 
@@ -420,15 +424,26 @@ def test_real_spec_records_the_2026_11_26_decisions():
     assert "its own common subset" in spec["stage_a"]["flags"]
 
 
-def test_real_spec_chain_share_min_is_the_user_lowered_0_45_with_disclosure():
+def test_real_spec_chain_share_min_is_the_user_lowered_0_30_with_disclosure():
     walk_forward = load_spec()[0]["walk_forward"]
-    assert walk_forward["chain_share_min"] == 0.45
+    assert walk_forward["chain_share_min"] == 0.30
     assert walk_forward["chain_share_min_disclosure"] == (
         "chain_share_min lowered from 0.50 (a judgement value set before coverage was counted) to 0.45 by the user "
         "on 2026-11-27, before registration, after the Y0 coverage count (2023 at 47.7%). No outcome or score was "
         "read. The gap is a capture-scope limit: ORATS holds 47 of 50 sampled missing chains, and a chain backfill "
-        "is planned separately."
+        "is planned separately. Lowered again, from 0.45 to 0.30, by the user on 2026-11-30 (issue 3410, option D; "
+        "amendment A1d), AFTER Stage A's original and amended results were seen."
     )
+
+
+def test_real_spec_walk_starts_in_2021_and_its_windows_block_is_the_stage_a_periods():
+    spec = load_spec()[0]
+    assert spec["walk_forward"]["y0"] == 2021
+    assert stage_a_windows(spec).block() == {
+        "data_start": "2023-01-01", "emit_from": "2023-07-01", "inner_end": "2025-01-01", "outer_year": 2025,
+        "periods": [{"name": "2023H2", "start": "2023-07-01", "end": "2024-01-01"},
+                    {"name": "2024", "start": "2024-01-01", "end": "2025-01-01"},
+                    {"name": "2025", "start": "2025-01-01", "end": "2026-01-01"}]}
 
 
 def test_real_spec_records_the_2026_11_27_decisions():

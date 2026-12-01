@@ -290,6 +290,46 @@ def test_y0_refusal_starts_no_fit_and_writes_nothing(monkeypatch, tmp_path):
     assert not out.exists()
 
 
+def test_a_pinned_walk_y0_before_emit_from_runs_full_mode_from_that_year(monkeypatch, tmp_path):
+    world, out = _world(), tmp_path / "out"
+    guard = base._guard(tmp_path, windows=base.WINDOWS, quarters=10, walk_y0=2022)  # emit_from 2023, so y0 is earlier
+    _env(monkeypatch, world, out)  # the stubbed computed Y0 is 2022
+    result = run_mod.run("cfg.json", out, **_paths(guard))
+    run_inputs = json.loads((out / "run_inputs.json").read_text(encoding="utf-8"))
+    report = json.loads((out / base.REPORT).read_text(encoding="utf-8"))
+    assert result == {"mode": "full", "status": report["status"], "reasons": report["reasons"],
+                      "content_hash": report["content_hash"], "report": str(out / base.REPORT)}
+    assert run_inputs["mode"] == "full" and run_inputs["years"] == ALL_YEARS
+    assert report["inputs"]["years"] == ALL_YEARS
+    assert run_inputs["windows"] == base.WINDOWS and report["inputs"]["windows"] == base.WINDOWS
+
+
+def test_a_computed_y0_other_than_the_pinned_walk_y0_refuses_windows_invalid_with_no_file(monkeypatch, tmp_path):
+    world, out = _world(), tmp_path / "out"
+    guard = base._guard(tmp_path, windows=base.WINDOWS, quarters=10, walk_y0=2021)
+    _env(monkeypatch, world, out)  # the stub computes 2022
+    with pytest.raises(OpsError) as exc:
+        run_mod.run("cfg.json", out, **_paths(guard))
+    assert base._refusal(exc) == ("INVALID_EXPERIMENT_SPEC", "windows_invalid")
+    assert exc.value.problem.message == "windows invalid: computed Y0 2022 differs from the spec's Y0 2021"
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("pinned", [True, "2021", 2024], ids=["bool", "str", "after_emit_from"])
+def test_a_walk_y0_that_is_not_an_int_or_is_after_emit_from_refuses_before_the_inputs_open(monkeypatch, tmp_path,
+                                                                                           pinned):
+    guard, out = base._guard(tmp_path, windows=base.WINDOWS, quarters=10, walk_y0=pinned), tmp_path / "out"
+
+    def no_inputs(*_args, **_kwargs):
+        raise AssertionError("the inputs must not be opened")
+    monkeypatch.setattr(run_mod.sources, "_config", _no_config)
+    monkeypatch.setattr(run_mod, "load_inputs", no_inputs)
+    with pytest.raises(OpsError) as exc:
+        run_mod.run("cfg.json", out, **_paths(guard))
+    assert base._refusal(exc) == ("INVALID_EXPERIMENT_SPEC", "windows_invalid")
+    assert not out.exists()
+
+
 def _spoil_lead1(world, match):
     """Make the lead-1 decision date of the first target that matches equal to its event date (not before it)."""
     target = next(t for t in world["sealed"]["context"]["target_events"] if match(t))

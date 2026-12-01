@@ -73,6 +73,20 @@ def stage_a_windows(spec):
     return w
 
 
+def walk_start(spec, windows) -> int:
+    """The walk-forward's first year: walk_forward.y0 when the spec pins it (A1d), else the emit_from year. A pinned
+    value must be an int (not a bool) from 1900 to the emit_from year; refused windows_invalid otherwise."""
+    first = int(windows.emit_from[:4])
+    walk = spec.get("walk_forward")
+    if isinstance(walk, dict) and "y0" in walk:
+        value = walk["y0"]
+        if not (type(value) is int and 1900 <= value <= first):
+            raise fail("INVALID_EXPERIMENT_SPEC", f"windows invalid: walk_forward.y0 must be an int from 1900 to {first}",
+                       details={"reason": "windows_invalid"})
+        return value
+    return first
+
+
 def _in_period(sealed, targets, windows=REGISTERED):
     """Admitted event ids whose event date is in the windows (emit_from up to outer_end); ``targets`` is the target
     events indexed by event_id."""

@@ -221,15 +221,19 @@ def _planned_row(digest):
             "sharpe_trade": "", "promoted": "False"}
 
 
-def _guard(case, *, settled=True, min_donors=30, declare=None, windows=WINDOWS, quarters=10):
+def _guard(case, *, settled=True, min_donors=30, declare=None, windows=WINDOWS, quarters=10, walk_y0=None):
     """A tmp copy of the real spec (settled unless told otherwise, tail minimum set to min_donors), its PLANNED ledger
     row and one EXP-190 directory. stage_b.status is set explicitly either way. declare, when given, is the spec's
     top-level selection_binding (hash-covered). windows is the spec's windows block (None: no block); stage_a's
-    periods and quarters are set to agree with it, before the PLANNED row is hashed."""
+    periods and quarters are set to agree with it, before the PLANNED row is hashed. The real spec pins
+    walk_forward.y0 (A1d); the copy drops that pin unless walk_y0 is given, so the Y0 is the emit_from year."""
     spec = yaml.safe_load(REAL_SPEC.read_text(encoding="utf-8"))
     spec["distribution_tails"]["min_donors"] = min_donors
     spec["stage_b"] = {**spec["stage_b"], "status": "settled" if settled else "pending_decisions"}
     spec["amendments"] = []
+    spec["walk_forward"] = {k: v for k, v in spec["walk_forward"].items() if k != "y0"}
+    if walk_y0 is not None:
+        spec["walk_forward"]["y0"] = walk_y0
     if windows is None:
         spec.pop("windows", None)
     else:
