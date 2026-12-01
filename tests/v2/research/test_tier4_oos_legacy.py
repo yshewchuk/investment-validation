@@ -5,6 +5,7 @@ The legacy file is written from the same fixture rows as the v2 table, through t
 """
 import dataclasses
 import hashlib
+import types
 from pathlib import Path
 
 import pandas as pd
@@ -134,13 +135,17 @@ def test_partial_absence_passes_and_compares_the_present_provenance_columns(tmp_
 
 
 def test_value_differences_fail_at_v2_equality_before_any_fit(tmp_path, monkeypatch, models):
-    over = {2018: {"pred_abs_move": _pred(3)["pred_abs_move"] + 1e-9}, 2019: {"pred_abs_move_p10": 1.5}}
+    over = {2018: {"pred_abs_move": _pred(3)["pred_abs_move"] + 1e-9},
+            2019: {"pred_abs_move_p10": 1.5},
+            2020: {"pred_abs_move_p10": 1.5},
+            2021: {"pred_iv_crush_30": _pred(6)["pred_iv_crush_30"] + 1e-9}}
     code, _ = _fallback(tmp_path, monkeypatch, _clean_rows(over))
     assert code == 1
     doc = _receipt(tmp_path)
     assert (doc["failure"]["stage"], doc["failure"]["reason"]) == ("v2_equality", "v2_mismatch")
     assert doc["v2_equality"] == {"status": "mismatch", "keys_compared": 11, "keys_only_v2": 0, "keys_only_legacy": 0,
-                                  "columns_compared": 25, "mismatches": {"pred_abs_move": 1, "pred_abs_move_p10": 1}}
+                                  "columns_compared": 25,
+                                  "mismatches": {"pred_abs_move": 1, "pred_abs_move_p10": 2, "pred_iv_crush_30": 1}}
     assert doc["row_checks"] == CLEAN_CHECKS
     assert doc["refit"] is None
     assert models["size"] == [] and models["crush"] == []
@@ -160,14 +165,15 @@ def test_key_sets_that_differ_fail_at_v2_equality(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("drift, compared, only_v2, only_legacy", [
-    ("extra_in_legacy", 11, 0, 1),
-    ("missing_from_legacy", 10, 1, 0),
+    ("extra_in_legacy", 11, 0, 2),
+    ("missing_from_legacy", 9, 2, 0),
 ], ids=["extra_in_legacy", "missing_from_legacy"])
 def test_one_sided_key_drift_fails_at_v2_equality(tmp_path, monkeypatch, drift, compared, only_v2, only_legacy):
     if drift == "extra_in_legacy":
-        rows = _clean_rows() + [_forecast("EXTRA", "2017-06-01", _pred(2), pd.Timestamp("2017-06-01"))]
+        rows = _clean_rows() + [_forecast("EXTRA", "2017-06-01", _pred(2), pd.Timestamp("2017-06-01")),
+                                _forecast("EXTRA2", "2018-06-01", _pred(3), pd.Timestamp("2018-06-01"))]
     else:
-        rows = [r for r in _clean_rows() if r["ticker"] != "EVT2017"]
+        rows = [r for r in _clean_rows() if r["ticker"] not in ("EVT2017", "EVT2018")]
     code, _ = _fallback(tmp_path, monkeypatch, rows)
     assert code == 1
     doc = _receipt(tmp_path)
@@ -233,10 +239,19 @@ def test_legacy_lacking_a_required_column_is_refused(tmp_path, monkeypatch):
 
 
 def test_legacy_over_the_row_cap_is_refused_before_decode(tmp_path, monkeypatch):
+    reads = []
+
+    class NoRead(pq.ParquetFile):
+        def read(self, *args, **kwargs):
+            reads.append(args)
+            raise AssertionError("legacy file decoded before the row cap check")
+
     monkeypatch.setattr(tier4, "MAX_TABLE_ROWS", 11)
+    monkeypatch.setattr(legacy, "pq", types.SimpleNamespace(ParquetFile=NoRead))
     extra = _forecast("EXTRA", "2016-06-01", _pred(2), pd.Timestamp("2016-06-01"))
     code, path = _fallback(tmp_path, monkeypatch, _clean_rows() + [extra])
     assert code == 1
+    assert reads == []
     doc = _receipt(tmp_path)
     _refused_at_inputs(doc, "legacy_too_large")
     assert doc["inputs"]["legacy_tier4"] == {"absent_columns": PROV, "sha256": _sha(path), "rows": None}
