@@ -962,8 +962,17 @@ event in 2016-2025), `RESOURCE_LIMIT_EXCEEDED` (out of memory, or a chain object
 ## Tier-4 out-of-sample check (W0b)
 
 `python -m experiments.tier4_oos_check --catalog C --store-root S --snapshot-id ID --out DIR/tier4_oos.json` is a manual
-CLI (widening design sections 3 and 8). Exit 1 = fail receipt, 2 = refused (nothing published), 3 = `incomplete`.
-It cannot pass yet: legacy fallback and v2 equality are not built.
+CLI (widening design sections 3 and 8). Stages: `inputs`, `fold_rows`, `v2_equality`, `refit`. The receipt
+(`tier4_oos.v2`) is `pass` (exit 0) or `fail` (exit 1); exit 2 = refused, nothing published.
+
+**Legacy fallback.** `--legacy-tier4 PATH --legacy-tier4-sha256 HEX` (both or neither) is used only when the v2
+contract lacks `model_id`/`fold_start` columns; keys and forecasts must come from v2. Otherwise the file is never
+opened and `v2_equality` is `not_needed`. In the fallback, `inputs` reads the bytes once, matches the pin, then
+parses those bytes (refusals `legacy_unreadable`, `legacy_hash_mismatch`, `legacy_column_missing`,
+`legacy_too_large`, `legacy_duplicate_keys`; without the flags, `column_missing`). `fold_rows` checks the legacy
+provenance; `v2_equality` then needs the same keys and exact equality (null equals null) on every non-key v2 column,
+else `v2_mismatch` with counts; `refit` uses v2. `inputs.legacy_tier4` records absent columns, sha256 and rows.
+One process, no `workers` option; `refit` time on a full store is unmeasured.
 
 **Late-printing labels (a caveat, never a failure).** Per producer, `refit.<producer>.folds[].late_labels` and
 `late_labels_by_year` count training rows dated before `fold_start` whose own label prints on or after the entry close

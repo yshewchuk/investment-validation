@@ -18,6 +18,7 @@ from engine.v2.data.query import ARROW_TYPES
 from engine.v2.data.repository import Repository
 from experiments import tier4_oos_check as tier4
 from experiments import tier4_oos_late as late
+from experiments import tier4_oos_legacy as legacy
 from experiments import tier4_oos_refit as refit
 from tests.data_scan_support import catalog_and_store, commit_tables, contract_for, contract_ref_for, publish_and_inspect
 
@@ -210,20 +211,21 @@ def _strip(fold):
     return {k: v for k, v in fold.items() if k not in ("max_abs_diff", "late_labels")}
 
 
-def test_clean_run_is_incomplete_never_pass(tmp_path, capsys, stub_registry):
+def test_clean_run_passes(tmp_path, capsys, stub_registry):
     snap = _snapshot(tmp_path, _clean_rows())
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     captured = capsys.readouterr()
-    assert captured.out.strip() == f"incomplete {tmp_path / 'tier4_oos.json'}"
-    for stage in ("inputs", "fold_rows", "refit"):
+    assert captured.out.strip() == f"pass {tmp_path / 'tier4_oos.json'}"
+    for stage in ("inputs", "fold_rows", "v2_equality", "refit"):
         assert f"[tier4_oos] stage {stage} start" in captured.err
         assert f"[tier4_oos] stage {stage} end" in captured.err
     assert "producers done 2/2" in captured.err
     assert "folds done 22/22" in captured.err
-    assert "not implemented: v2_equality" in captured.err
+    assert "all stages passed" in captured.err
     doc = _receipt(tmp_path)
-    assert doc["status"] == "incomplete" and doc["failure"] is None
-    assert doc["stages_not_run"] == ["v2_equality"]
+    assert doc["status"] == "pass" and doc["failure"] is None
+    assert "stages_not_run" not in doc and doc["schema"] == "tier4_oos.v2"
+    assert doc["v2_equality"] == {"status": "not_needed"} and doc["inputs"]["legacy_tier4"] is None
     assert doc["years"] == [2015, 2025]
     assert doc["row_checks"] == CLEAN_CHECKS
     assert doc["inputs"]["snapshot_id"] == snap.snapshot_id
@@ -233,7 +235,7 @@ def test_clean_run_is_incomplete_never_pass(tmp_path, capsys, stub_registry):
     assert doc["inputs"]["table_rows"] == 11
     assert doc["inputs"]["refit_rows"] == {PANEL: 611, EARN: 611, DAILY: 1222}
     shas = {Path(m.__file__).name: hashlib.sha256(Path(m.__file__).read_bytes()).hexdigest()
-            for m in (size_model, iv_crush, common, tier4, refit, late)}
+            for m in (size_model, iv_crush, common, tier4, refit, late, legacy)}
     assert doc["inputs"]["module_sha256"] == shas
     for p in PRODUCERS:
         assert (doc["refit"][p]["rows"], doc["refit"][p]["mismatches"], doc["refit"][p]["failed_years"]) == (11, 0, [])
@@ -242,7 +244,7 @@ def test_clean_run_is_incomplete_never_pass(tmp_path, capsys, stub_registry):
 
 def test_refit_fold_records_and_seeds(tmp_path, models):
     snap = _snapshot(tmp_path, _clean_rows())
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     size = _receipt(tmp_path)["refit"]["pred_abs_move"]["folds"]
     assert _strip(size[0]) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
                                "no_features": 0, "mismatches": 0}
@@ -272,7 +274,7 @@ def test_training_excludes_rows_dated_on_the_fold_start(tmp_path, models):
     assert y.mean() == pytest.approx((600 * 4.0 + 2 * 100.0) / 602)
 
 
-@pytest.mark.parametrize("delta, code", [(2e-6, 1), (5e-7, 3)], ids=["2e-6_mismatch", "5e-7_clean"])
+@pytest.mark.parametrize("delta, code", [(2e-6, 1), (5e-7, 0)], ids=["2e-6_mismatch", "5e-7_clean"])
 def test_small_offsets_on_two_producers(tmp_path, delta, code):
     over = {2018: {"pred_abs_move": _pred(3)["pred_abs_move"] + delta},
             2021: {"pred_iv_crush_30": _pred(6)["pred_iv_crush_30"] + delta}}
@@ -313,7 +315,7 @@ def test_missing_size_label_is_not_a_no_features_row(tmp_path):
     # The stored event's abs_move is missing, features complete: the row stays scorable, its label is simply not trained on.
     # 2025 is the last fold, so no later fold sees the missing label. Expected: 610 training rows (600 base + 2015-2024).
     snap = _snapshot(tmp_path, _clean_rows(), edits={"EVT2025": {"abs_move": np.nan}})
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     doc = _receipt(tmp_path)
     last = doc["refit"]["pred_abs_move"]["folds"][-1]
     assert _strip(last) == {"fold_start": "2025-03-01", "rows": 1, "train_rows": 610, "latest_train_date": "2024-03-01",
@@ -335,7 +337,7 @@ def test_crush_pair_without_post_label_is_not_no_features(tmp_path):
     # The 2025 pair exists but its post-print iv30 is NaN, so the crush target is NaN. The row stays scorable.
     # 2025 is the last fold, so no later fold sees the missing label. Expected: 610 training rows (600 base + 2015-2024).
     snap = _snapshot(tmp_path, _clean_rows(), post_nan={"EVT2025"})
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     doc = _receipt(tmp_path)
     last = doc["refit"]["pred_iv_crush_30"]["folds"][-1]
     assert _strip(last) == {"fold_start": "2025-03-01", "rows": 1, "train_rows": 610, "latest_train_date": "2024-03-01",
@@ -347,7 +349,7 @@ def test_training_era_nan_size_label_is_excluded_not_mismatch(tmp_path, models):
     # A 2014 panel row with no stored forecast and NaN abs_move: features complete, so it is scorable but untrainable.
     extra = [_panel("NAN14", BASE, np.nan)]
     snap = _snapshot(tmp_path, _clean_rows(), extra_panel=extra)
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     first = _receipt(tmp_path)["refit"]["pred_abs_move"]["folds"][0]
     assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
                              "no_features": 0, "mismatches": 0}
@@ -390,7 +392,7 @@ def test_size_label_over_bounds_is_excluded_from_training(tmp_path, models):
     # BIG's abs_move 500 exceeds the size BOUNDS of 200 and LOW's -1 falls below them, so prepare nulls both targets and the 2015 fold trains on 600 rows only.
     extra = [_panel("BIG", BASE, 500.0), _panel("LOW", BASE, -1.0)]
     snap = _snapshot(tmp_path, _clean_rows(), extra_panel=extra)
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     first = _receipt(tmp_path)["refit"]["pred_abs_move"]["folds"][0]
     assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
                              "no_features": 0, "mismatches": 0}
@@ -436,7 +438,7 @@ def test_multi_row_fold_aggregates(tmp_path):
     assert (crush_last["rows"], crush_last["no_features"], crush_last["mismatches"]) == (2, 0, 0)
 
 
-@pytest.mark.parametrize("n_base, code, mismatches, failed", [(500, 3, 0, []), (499, 1, 1, [2015])],
+@pytest.mark.parametrize("n_base, code, mismatches, failed", [(500, 0, 0, []), (499, 1, 1, [2015])],
                          ids=["500_base_fits", "499_base_skips"])
 def test_default_min_train_rows_floor(tmp_path, n_base, code, mismatches, failed):
     # Default floor (no monkeypatch). At 499 base rows the 2015 fold has too few rows to fit, so its stored value is a mismatch;
@@ -456,7 +458,7 @@ def test_default_min_train_rows_floor(tmp_path, n_base, code, mismatches, failed
 def test_exactly_min_train_rows_is_fitted(tmp_path, monkeypatch, models):
     monkeypatch.setattr(refit, "MIN_TRAIN_ROWS", 600)
     snap = _snapshot(tmp_path, _clean_rows())
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     doc = _receipt(tmp_path)
     first = doc["refit"]["pred_abs_move"]["folds"][0]
     assert _strip(first) == {"fold_start": "2015-03-01", "rows": 1, "train_rows": 600, "latest_train_date": "2014-06-02",
@@ -576,14 +578,14 @@ def test_panel_rows_reach_fit_in_ticker_date_order(tmp_path, monkeypatch, models
 
     monkeypatch.setattr(refit, "_scan_interval", reversed_scan)
     snap = _snapshot(tmp_path, _clean_rows())
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     X = models["size"][0][0]
     assert np.array_equal(X[:, SIZE_F.index("mcap_log")], np.arange(600.0))
 
 
 def test_derived_features_in_fit_inputs(tmp_path, models):
     snap = _snapshot(tmp_path, _clean_rows())
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     crush_F = list(iv_crush.FEATURES)
 
     def cell(X, features, mcap, column):
@@ -608,7 +610,7 @@ def test_derived_features_in_fit_inputs(tmp_path, models):
 
 def test_cutoff_equal_to_event_on_first_day_is_clean(tmp_path):
     snap = _snapshot(tmp_path, _clean_rows(edge=True))
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     doc = _receipt(tmp_path)
     clean = {"rows": 12, "bad_fold_start": 0, "bad_model_id": 0, "cutoff_not_before_event": 0, "failed_years": []}
     assert doc["row_checks"] == {"pred_abs_move": clean, "pred_iv_crush_30": clean}
@@ -623,7 +625,7 @@ def test_rows_outside_the_check_are_not_counted(tmp_path):
         _forecast("NUL", "2020-06-01", np.nan, pd.Timestamp("2001-01-01"), GARBAGE_IDS),
     ]
     snap = _snapshot(tmp_path, rows)
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
     assert _receipt(tmp_path)["row_checks"] == CLEAN_CHECKS
 
 
@@ -850,7 +852,7 @@ def test_row_budget_refused_before_scan(tmp_path, monkeypatch):
 def test_row_budget_at_cap_is_clean(tmp_path, monkeypatch):
     snap = _snapshot(tmp_path, _clean_rows())
     monkeypatch.setattr(tier4, "MAX_TABLE_ROWS", 11)
-    assert tier4.main(_argv(tmp_path, snap)) == 3
+    assert tier4.main(_argv(tmp_path, snap)) == 0
 
 
 def test_object_cap_refused_through_repository(tmp_path, monkeypatch):
