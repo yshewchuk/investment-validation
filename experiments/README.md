@@ -307,6 +307,93 @@ before catalog access; shared admission repeats smoke validation for direct call
 Submission creates jobs; supervised execution produces staged child evidence.
 Neither grants scientific collection or ledger authority.
 
+## EXP-191 runbook
+
+Contract: `guides/size_model_width_design.md`. Only the supervisor runs real-data jobs: one heavy job at a time, never beside the nightly. Every stage takes `--no-ledger`; no code or other agent writes `experiments/LEDGER.csv`, only the supervisor.
+
+### Before the real run
+
+All must be done before the pinned commit, in this order:
+
+- [ ] **`windows` block** ([#3395](https://github.com/yshewchuk/investment-validation/issues/3395)). `spec.yaml` has none, so every stage refuses `windows_invalid`. The report requires exactly the registered periods (it does not check `data_start`). Registered: `data_start: "2023-01-01"`, `emit_from: "2023-07-01"`, `inner_end: "2025-01-01"`, `outer_year: 2025`, and `periods` (`name`, `start`, `end`) `2023H2` 2023-07-01 to 2024-01-01, `2024` to 2025-01-01, `2025` to 2026-01-01. **Supervisor decision:** the [widening design](../guides/experiment_widening_design.md) instead puts EXP-191's first PLANNED row on a widened spec (P4, v15). That also needs [#3326](https://github.com/yshewchuk/investment-validation/issues/3326) (report periods; its `Q_raw` fit-year question, which the widening design does not list as open) and [#3279](https://github.com/yshewchuk/investment-validation/issues/3279). This runbook's dates and month counts are for the registered periods.
+- [ ] **Smoke support** ([#3424](https://github.com/yshewchuk/investment-validation/issues/3424)): build it, or the user amends the design.
+- [ ] **Stage resume, `model_stage_partial`, T1** ([#3245](https://github.com/yshewchuk/investment-validation/issues/3245), needed before the full run): none is built.
+- [ ] **Memory:** each model's sweep of eleven width arms (ten widths and E) is unmeasured against the 8 GB cap ([#3301](https://github.com/yshewchuk/investment-validation/issues/3301) G12).
+- [ ] **F pins:** EXP-191 has no pin preflight ([#3285](https://github.com/yshewchuk/investment-validation/issues/3285)): a missing table can refuse mid-stage, after writes. Check that the pins list every quote and rate month that 2023-01 to 2025-12 entries and exits read.
+- [ ] **Q10 wording** in `spec.yaml` and the design ([#3177](https://github.com/yshewchuk/investment-validation/issues/3177), [#3399](https://github.com/yshewchuk/investment-validation/issues/3399)): both still say open; the user settled `Q_raw` last (2026-11-30, comment on #3177).
+- [ ] **Spec PR** with the above and `preregistered_at`; then the supervisor appends one PLANNED row with its hash. Check: `python3 -c "from experiments import size_mw_prereg as p; print(p.require_preregistration())"`.
+
+Not run blockers, but check: the report's decode budget is untested on real files ([#3236](https://github.com/yshewchuk/investment-validation/issues/3236)); D1-D4, T1 and forecast level, which design section 7 requires, are not in the report ([#3413](https://github.com/yshewchuk/investment-validation/issues/3413)).
+
+### Inputs and run time
+
+Run every stage of a run from one pinned commit in a checkout nobody else changes: receipts hash `experiments/` sources (not `engine/`). Use a fresh `OUT` under `experiments/EXP-191_model_x_width_short_vol/results/`, and keep logs. `EXPECTED` and `CFG` follow the [EXP-188 runbook](../guides/size_pnl_runbook.md); `CFG` adds `exp190_fits_dir`, the directory of the three pinned `fit_YYYY.json`. `F_PINS` is EXP-189's Amendment 1 pins format.
+
+Estimate: **about 35-40 h heavy** (supervisor's figure; not in the design). The design's planning ceiling is 48 h, about 5 GB peak per model (from EXP-189); `spread050` doubles the time. The widening design estimates about 140 h if widened. None is measured on EXP-191.
+
+### Smoke: not runnable yet
+
+The design requires a 50-ticker `--no-ledger` smoke (EXP-189's rule, tag `exp191`) after the PLANNED row, recording time and peak RSS per stage. `run.py` has no ticker or event option ([#3424](https://github.com/yshewchuk/investment-validation/issues/3424), which owes the commands). Do not use a full-population stage as a smoke: it is part of the registered run and scores outcomes.
+
+### Full run
+
+Set `OUT`, `LOGS`, `EXPECTED`, `CFG`, `F_PINS`; run from the repository root:
+
+    mkdir -p "$LOGS"
+    RUN="python3 experiments/EXP-191_model_x_width_short_vol/run.py --no-ledger --out-dir $OUT --expected $EXPECTED --sources experiments.size_pnl_sources:build_sources --sources-config $CFG"
+    HEAVY="python3 tools/bounded_run.py --heavy --max-rss-gb 8 --"
+    $HEAVY $RUN --stage prepare > "$LOGS/prepare.log" 2>&1
+
+Then list the arms to run. Arms sharing a `model_id` run once: run only names that equal their `run_as` (an alias would recompute it).
+
+    python3 -c "import sys; from experiments import size_pnl_receipts as r; print({a: v['run_as'] for a, v in r.load_receipt(sys.argv[1])['arms'].items()})" "$OUT/receipts/population.json"
+
+Run all inners, then all outers, M0 first, one stage at a time. Remove any alias from `ARMS`. The loop stops at the first nonzero exit; check M0's inner log and receipts while it runs.
+
+    ARMS="M0 BC M3 E-log N-log Q_raw"
+    F="--f-pins $F_PINS --f-quotes experiments.size_width_f_chains:build_f_quotes"
+    for STAGE in inner outer; do for M in $ARMS; do
+      $HEAVY $RUN --stage $STAGE --model $M $F > "$LOGS/${STAGE}_$M.log" 2>&1 || break 2
+    done; done
+
+Only after every stage's summary exists:
+
+    $RUN --stage report > "$LOGS/report.log" 2>&1
+
+After a stop (see Resume), do not restart the whole loop: run only the unfinished stages, in the same order.
+
+### What to check
+
+After each command: exit 0; the log's `[bounded] exited 0` line (heavy stages); the final JSON line; the artifact. A refusal exits 2 with `{"refused", "message", "reason"}`. Record each stage's elapsed time and last `rss=` (`size_mw` lines report the process peak).
+
+| Stage | Expected outputs | Check in the log |
+| --- | --- | --- |
+| `prepare` | `population.parquet`; `receipts/bias_ratio.json`; `receipts/population.json`, written last | `window` line shows the registered dates; three `Q_raw loaded` lines; 25 `bias` month lines (2023-01 to 2025-01) and `fallback_months` in `bias end`, each fallback explained; `coverage` per year: `common` above 0, `excluded` and `lost_only` plausible (design section 3: M0 lacks about 20% over a wider window); `stage=prepare end` |
+| `inner` | under `models/<arm>/`: `scored/`, `labels/`, `e_choices/`, report inputs, `receipts/tuning_A/B/D/E.json`, `receipts/inner_summary.json`, written last | early, before waiting hours: `receipts/inputs_inner.json` has `fill_model.variant` as intended; `[f_store] entry coverage` precedes month lines; `size_mw inner month done/total`, rate, ETA (about 24 months, 18 output); each month's `C=`, `pool_rows`, `simulated=N of M`; `tuning model=` factors and E `same_k`; `stage=inner end`; JSON `output_months` |
+| `outer` | under `models/<arm>/`: `months/` (outer only), `scored/`, `labels/`, `e_choices/`, report inputs, `receipts/outer_summary.json`, written last | `tuning receipts verified=` is 4 per distinct model; 2025 `C=` dates; any `outer gap labels` line; about 18 months, 12 output; BC: 2025-02 onward `bias` lines; `stage=outer end` |
+| `report` | `REPORT.md`, `proposed_rule.json` | `stages bound models=` matches the distinct arms; `unavailable=none`; `verdict candidates=29`, `passed=`, `recommendation=`, `variant=`; `stage=report end`; both files carry **POST-HOC (EXP-191, model A)**; 2025 titles say **2025 NOT blind for widths or models** |
+
+`population_mismatch` means an arm simulated other events than M0: stop and report it.
+
+### `spread050`
+
+Required only if a candidate passes in `primary`. It is a second full run of all arms: same commit and inputs, a fresh `OUT` and `LOGS` (reset `RUN`), `prepare` again, and `--fill-variant spread050` appended to `F`, so **every** inner and outer gets it (not `prepare` or `report`). Check the variant in each `inputs_inner.json` and `variant=spread050` in the report. Compare both pass tables and recommendations by hand. `primary` decides; report any difference as sensitive to wide-leg cost.
+
+### Resume
+
+Nothing retries or skips automatically: design section 6's completed-stage skip and `model_stage_partial` are not built (#3245).
+
+- **Completed stage** (its summary exists): do not rerun it; today's code would recompute it.
+- **`prepare` without `population.json`:** start again in a fresh `OUT`.
+- **Partial inner or outer** (files, no summary): **nothing refuses a rerun in place** (`model_stage_partial` is unbuilt, #3245). It writes into the old directory; old and new files can mix, or differing ones refuse late. So **before any rerun**, rename `models/<arm>/` to `models/<arm>.partial-1` (new suffix each time; keep, never read), then rerun that arm's inner and, after all inners, its outer. Find the cause first; a memory kill needs the supervisor, not a quietly raised cap.
+- **`reference_missing`, `inner_incomplete`:** a required stage may simply be unfinished (M0's, or an arm's inner); finish it. Otherwise treat as changed.
+- **Changed commit, spec, sources or inputs** (`population_changed`, `tuning_receipt_changed`): restore them, or start a fresh `OUT`. A changed spec first needs an amendment and a new PLANNED row. Never delete or edit a receipt.
+- **Report:** a refusal writes nothing. Before rerunning over an earlier report, copy both files ([#3394](https://github.com/yshewchuk/investment-validation/issues/3394)). A decode-budget refusal (`population_changed`, "budget") is the #3236 limit: keep `OUT`.
+
+### Parallelisation
+
+The run far exceeds 15 minutes; `workers=N` is **not built** ([#3425](https://github.com/yshewchuk/investment-validation/issues/3425)). Independent: after M0's inner, other inners; after all inners and M0's outer, other outers (each writes only its `models/<arm>/`). Serial: `prepare`, M0 first, all inners before outers, months within a stage, tuning, summaries, report. Per width: one sweep scores all ten widths and E, which chooses across them, so there is no per-width arm to split off. Memory: each arm process loads its own data, about 5 GB each (EXP-189 figure, unmeasured here), and the one-heavy-job rule applies. So arms run one at a time today. Only if that rule changed, with equal arm times (assumed), six distinct arms would gain 1.5x at N=2 and 3x at N=5.
+
 ## RUNUP daily exit comparison
 
 Run `python -m experiments.v2_runup_exits --catalog CATALOG --store-root STORE
