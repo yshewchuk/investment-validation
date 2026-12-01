@@ -756,13 +756,20 @@ def _rerun_fx(tmp, **kwargs):
                  id="both_mixed_int"),
     pytest.param({"run": _with(years=["2021", "x"]), "report": _inputs(years=["2021", "x"])}, id="both_non_year"),
     pytest.param({"run": _with(years=["2021", None]), "report": _inputs(years=["2021", None])}, id="both_none"),
+    pytest.param({"run": _with(years=["2021", "202"]), "report": _inputs(years=["2021", "202"])},
+                 id="both_three_digits"),
+    pytest.param({"run": _with(years=["2021", "20255"]), "report": _inputs(years=["2021", "20255"])},
+                 id="both_five_digits"),
 ])
 def test_driver_refuses_years_that_differ_between_run_inputs_and_report(tmp_path, kwargs):
     fx = _rerun_fx(tmp_path, **kwargs)
     out = tmp_path / "out"
     err = _refusal(lambda: _drive(fx, out))
     assert _reason(err) == "stage_a_not_passed"
-    assert "run_inputs.json years differ from stage_a_report.json's inputs.years" in str(err)
+    assert (
+        "run_inputs.json years differ from stage_a_report.json's inputs.years, "
+        "or are not four-digit year strings"
+    ) in str(err)
     assert not out.exists()
 
 
