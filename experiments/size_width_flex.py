@@ -9,7 +9,7 @@ from experiments.size_pnl_shortvol import NAMES, Refusal
 from experiments.size_width_band import PHIS, WINDOW, adopt, choose_phi
 from experiments.size_width_fallback import FallbackSweep, accounts, recovery, t9
 from experiments.experiment_windows import REGISTERED
-from experiments.size_width_sweep import E_ARM, WINDOWS, inner_names, inner_span, period_spans, pooled_label, tuning_label
+from experiments.size_width_sweep import E_ARM, inner_names, inner_span, period_spans, pooled_label, tuning_label
 
 LABELS = ("production", "A", "B", "C", "D")  # arms with fixed per-structure factors (E has none)
 
@@ -104,26 +104,27 @@ def inner(factor_sets, months, total, base, out, inputs_hash, sessions, pricing,
     return result
 
 
-def outer(frozen, flex_inner, rec, months, total, base, out, inputs_hash, sessions, pricing, stats):
-    """The 2025 stage on the recommended factors, with the inner phi (flex_inner was admitted against the frozen factors by admit, before this)."""
+def outer(frozen, flex_inner, rec, months, total, base, out, inputs_hash, sessions, pricing, stats, windows=REGISTERED):
+    """The outer stage on the recommended factors, with the inner phi (flex_inner was admitted against the frozen factors by admit, before this)."""
     label_t = target(rec)
     labels = ["production"] + ([label_t] if label_t not in (None, "production") else [])
-    window = WINDOWS["2025"]
+    name = windows.periods[-1][0]
+    window = period_spans(windows)[name]
     fbs = _run({label: frozen[label] for label in labels}, months, total, out, inputs_hash, sessions, pricing, True, "outer",
-               getattr(base, "store", None))
+               getattr(base, "store", None), window=tuning_label(windows))
     sets = {}
     for label in labels:
         phis = {}
         for phi in PHIS:
             fb = fbs[label][phi]
-            phis[str(phi)] = {"accounts": {**flex_inner[label]["phis"][str(phi)]["accounts"], **accounts(fb, base, {"2025": window})},
+            phis[str(phi)] = {"accounts": {**flex_inner[label]["phis"][str(phi)]["accounts"], **accounts(fb, base, {name: window})},
                               "alpha": {"fallback": stats(fb, {n: E_ARM for n in NAMES}, window)["x"], "base": stats(base, fb.factors, window)["x"]},
                               "t9": t9(fb, base, phi, window)}
         sets[label] = {"factors": {n: float(frozen[label][n]) for n in NAMES}, "choice": flex_inner[label]["choice"], "phis": phis}
     phi = None if label_t is None else sets[label_t]["choice"]["phi"]
     cell = None if phi is None else sets[label_t]["phis"][str(phi)]
     adoption = ({"adopt": False, "phi": None, "reason": "recommended_arm_e_has_no_fixed_factors"} if label_t is None
-                else adopt(phi, cell and cell["accounts"], cell and cell["alpha"]))
+                else adopt(phi, cell and cell["accounts"], cell and cell["alpha"], keys=(name, *inner_names(windows))))
     return {"recommendation": rec or "no_change", "factors_label": label_t, "sets": sets, "adoption": adoption}
 
 

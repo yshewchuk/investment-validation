@@ -130,11 +130,11 @@ def choose_phi(recovery):
     return {"phi": None, "flags": ["insufficient_recovery"]}
 
 
-def adopt(phi, accounts, alpha):
-    """The pre-stated rule: the fallback beats base in every window, and its 2025 breakeven alpha is within ALPHA_MARGIN of base's."""
+def adopt(phi, accounts, alpha, keys=WINDOW_KEYS):
+    """The pre-stated rule: the fallback beats base in every window, and its outer-period breakeven alpha is within ALPHA_MARGIN of base's."""
     if phi is None:
         return {"adopt": False, "phi": None, "beats": False, "alpha_ok": False, "reason": "insufficient_recovery"}
-    beats = all([accounts[w]["fallback"] > accounts[w]["base"] for w in WINDOW_KEYS])
+    beats = all([accounts[w]["fallback"] > accounts[w]["base"] for w in keys])
     fb, base = alpha["fallback"], alpha["base"]
     alpha_ok = fb is not None and base is not None and fb <= base + ALPHA_MARGIN + 1e-12
     return {"adopt": beats and alpha_ok, "phi": phi, "beats": beats, "alpha_ok": alpha_ok, "reason": None}

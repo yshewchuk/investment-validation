@@ -12,7 +12,7 @@ from experiments import experiment_windows, size_width_f_counts
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from experiments.size_width_errmodel import MIN_EVENTS
 from experiments.size_width_sizing import GRID
-from experiments.size_width_sweep import E_ARM, INNER, WINDOWS, admit_k, inner_names, inner_span, period_spans, tuning_label
+from experiments.size_width_sweep import E_ARM, INNER, admit_k, inner_names, inner_span, period_spans, tuning_label
 
 MIN_TRADES, SAME_K_SHARE = 300, 0.8
 FAKE_DRAWS = 20
@@ -193,9 +193,10 @@ def frozen(out, arm, inputs_hash, windows=experiment_windows.REGISTERED):
     return factors(arm, receipt["body"])
 
 
-def run_outer(sweep, out, arms, inputs_hash, window=WINDOWS["2025"]):
-    """2025 (2025 NOT blind for widths): every arm's receipt is loaded first (a missing one refuses before any account is walked), then production
+def run_outer(sweep, out, arms, inputs_hash, windows=experiment_windows.REGISTERED):
+    """The outer period (2025 NOT blind for widths): every arm's receipt is loaded first (a missing one refuses before any account is walked), then production
     (k = 1) and each arm are evaluated on its frozen factors. Returns {label: evaluate}."""
-    by = {arm: frozen(out, arm, inputs_hash) for arm in arms}
+    by = {arm: frozen(out, arm, inputs_hash, windows) for arm in arms}
     by = {"production": {n: 1.0 for n in NAMES}, **by}
+    window = period_spans(windows)[windows.periods[-1][0]]
     return {label: evaluate(sweep, f, window) for label, f in by.items()}

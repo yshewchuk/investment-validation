@@ -217,20 +217,6 @@ def test_run_fake_writes_the_shifted_window_label_into_tuning_c(tmp_path, monkey
     assert receipts.load_receipt(tmp_path / "receipts" / "tuning_C.json")["window"] == "2019H2-2020"
 
 
-# ---- 4. outer refusal ------------------------------------------------------------
-
-def test_the_outer_stage_refuses_shifted_windows_before_any_source_call_and_writes_nothing(tmp_path, monkeypatch, shifted_spec, capsys):
-    monkeypatch.delenv("BOUNDED_RUN_NESTED", raising=False)  # the spec refusal comes before the bounded check
-    touched, out = [], tmp_path / "out"
-    with pytest.raises(OpsError) as caught:
-        driver.run(_touching(touched), "outer", out, prereg=OK)
-    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
-    assert caught.value.problem.details["reason"] == "outer_windows_unsupported"
-    assert caught.value.problem.message == "the outer stage covers the registered windows only until its widening lands"
-    assert touched == [] and not out.exists()
-    assert "outer_windows_unsupported" in capsys.readouterr().err
-
-
 # ---- 5. spec refusals -------------------------------------------------------------
 
 def test_an_old_shape_windows_block_refuses_windows_invalid_before_any_source_call(tmp_path, monkeypatch):
