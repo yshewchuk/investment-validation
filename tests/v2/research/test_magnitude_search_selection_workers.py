@@ -151,12 +151,13 @@ class _FakeTrials:
     def __init__(self, records, failures):
         self.records, self.failures, self.calls = records, failures, []
 
-    def _terminal(self, plan, outer_year, inner_year, candidate_id):
+    def verified_terminal(self, plan, outer_year, inner_year, candidate_id):
         args = (outer_year, inner_year, candidate_id)
         self.calls.append(args)
         if args in self.failures:
             raise self.failures[args]
-        return "key", self.records[args]
+        record = self.records[args]
+        return record, content_hash(record), len(canonical_json(record).encode("utf-8"))
 
 
 @pytest.fixture

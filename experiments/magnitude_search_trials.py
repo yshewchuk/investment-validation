@@ -656,6 +656,11 @@ class SearchTrials:
             self._execution_receipt(plan, outer_year, inner_year, candidate_id, record, attempt)
         return key, record
 
+    def verified_terminal(self, plan, outer_year, inner_year, candidate_id):
+        """Verify one trial's evidence chain; returns (record, content_hash(record), canonical byte size)."""
+        _, record = self._terminal(plan, outer_year, inner_year, candidate_id)
+        return record, content_hash(record), len(canonical_json(record).encode("utf-8"))
+
     def _terminal_record(self, plan, outer_year, inner_year, candidate_id):
         """Verify terminal evidence; the caller also verifies any native receipt."""
         key, inner, candidate = self._trial(plan, outer_year, inner_year, candidate_id)

@@ -26,7 +26,6 @@ from engine.v2.foundation import (
     ArtifactStore,
     DocumentError,
     SystemClock,
-    canonical_json,
     content_hash,
     from_document,
     iter_canonical_json,
@@ -239,8 +238,7 @@ def _parallel_verify_task(task):
 
     def work():
         trials, plan = _PARALLEL[2], _PARALLEL[4]
-        _, record = trials._terminal(plan, *args)
-        out.append((record, content_hash(record), len(canonical_json(record).encode("utf-8"))))
+        out.append(trials.verified_terminal(plan, *args))
     receipt = _guarded(cpu_id, work)
     return receipt if receipt is not None else ("ok", out[0])
 
