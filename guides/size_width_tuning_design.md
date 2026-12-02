@@ -219,7 +219,7 @@ Re-split (supervisor, user 2026-11-26): W7e (spec and runbook) starts at once, i
 
 ### A3.1 Labelling and decisions
 
-**Post-hoc:** 2023-2025 results were seen; nothing is blind. Registered rows, receipts and reports stay and reproduce from pinned commits. Label: "POST-HOC (Amendment 3, widened years 2016-2025)". Widening design section 9: the user's Q3 decision of 2026-11-29 (issue #3219) replaces its default. A pre-2023 M0 forecast counts only if its weights were fitted on data dated before the event (training rows and fit cutoff, walk-forward per fold); failing years must not pass and are named; feature and configuration look-ahead is accepted and printed. Q1 and Q4-Q10 take their defaults: sealed unrun v15 first (Q1), entry at the last pre-print close (Q4), every scored period in sign rules (Q6).
+**Post-hoc:** 2023-2025 results were seen; nothing is blind. Registered rows, receipts and reports stay and reproduce from pinned commits. Label: "POST-HOC (Amendment 3, widened years 2016-2025)". Widening design section 9: the user's Q3 decision of 2026-11-29 (issue #3219) replaces its default. A pre-2023 M0 forecast counts only if its weights were fitted on data dated before the event (training rows and fit cutoff, walk-forward per fold); failing years must not pass and are named; feature and configuration look-ahead is accepted and printed. Q1 and Q4-Q10 take their defaults: the design's order, with EXP-189 on the sealed, unrun v15 through the pre-selection binding (Q1), entry at the last pre-print close (Q4), every scored period in sign rules (Q6).
 
 ### A3.2 What changes
 
@@ -234,7 +234,7 @@ Re-split (supervisor, user 2026-11-26): W7e (spec and runbook) starts at once, i
 | Sources | selected search | `selection_binding: pre_selection`: sealed, unrun v15, M0 only, read-only catalog |
 | Model A re-import | `orats_smoothed_vol_v4` | `orats_smoothed_vol_v5` |
 
-`spec.yaml` edits two values in place, the top-level `windows` (new shape) and the A2 block's `fill_model.reingest`, and adds `selection_binding`. `preregistered_original` keeps both old values; restoring them reproduces the Amendment 2 hash (tested). The A1 block keeps v4. `preregistered_at` is unchanged. Other registered text naming years is superseded by the A3 entry's `changes`, not edited.
+`spec.yaml` edits two values in place, the top-level `windows` (new shape) and the A2 block's `fill_model.reingest`, and adds `selection_binding`. `preregistered_original` keeps both old values; restoring them, removing `selection_binding` and `preregistered_original` and dropping the A3 entry reproduces the Amendment 2 hash (tested). The A1 block keeps v4. `preregistered_at` is unchanged. Other registered text naming years is superseded by the A3 entry's `changes`, not edited.
 
 **Unchanged:** arms, `k` grid, fake `N` and seeds, M0, account, objective, tie and edge rules, the 300-trade and 100-recovery floors (counts, not scaled to the longer window), margins, `phi` rule, model A constants and guard, the `spread050` rule, report tables, stage order. Sections 4 and 5 now read a longer inner window.
 
@@ -333,11 +333,11 @@ Undefined diagnostics stay raw rows, computed at report time, blocking nothing.
 
 This slice (P2) adds the amendment's spec and text to the end-to-end path; no production code. These must land before the PLANNED row. Each keeps A3.4 and widening design section 8, with synthetic tests and independent oracles.
 
-| Slice | Path added; failure semantics | After |
-| --- | --- | --- |
-| #3279 | Outer stage under `windows`; until then it refuses `outer_windows_unsupported` before the stage loads inputs or writes; no partial summary | W3a |
-| #3330 | Report captions from the windows; registered text unchanged; no new refusal | W3b |
-| #3356 | A3 label and `report_caveats` in the report; a report whose inputs do not bind the selected model still refuses | #3330 |
-| #3451 | Report prints per-year vol-source shares and `f_no_fair_value` counts, from counts the run stages store; no floor or exclusion | #3330 |
+| Slice | Path added; failure semantics | Code / test / doc lines (estimates) | After |
+| --- | --- | --- | --- |
+| #3279 | Outer stage under `windows`; until then it refuses `outer_windows_unsupported` before the stage loads inputs or writes; no partial summary | 110 / 140 / 5 | W3a |
+| #3330 | Report captions from the windows; registered text unchanged; no new refusal | 100 / 110 / 5 | W3b |
+| #3356 | A3 label and `report_caveats` in the report; a report whose inputs do not bind the selected model still refuses | 60 / 80 / 5 | #3330 |
+| #3451 | Report prints per-year vol-source shares and `f_no_fair_value` counts, from counts the run stages store (raw rows, one stage receipt); no floor or exclusion | 120 / 130 / 5 | #3330 |
 
 (W0a's forecast and label counts, #3217, and W0b's legacy stage, #3219, have landed and run.) Then: review and merge; the supervisor appends the PLANNED row; the 50-ticker `--no-ledger` smoke (A1.9 step 3's rule on v15's plan tickers, same seed string, all stages, fresh `/tmp` out-dir); then the full run from that commit in a fresh out-dir, with `--f-pins <pins.json> --f-quotes experiments.size_width_f_chains:build_f_quotes` added to the runbook's commands (`guides/size_width_runbook.md`); `pins.json` holds the v5 manifest hash and per-file hashes (`smvvol_pins`). One heavy job at a time, never beside the nightly. The widening design estimates 20-30 h at about 5 GB (unmeasured); a required `spread050` run is additional. Never register while a run from older code has stages left.

@@ -335,6 +335,7 @@ def test_the_current_spec_selects_model_a_on_the_v5_reingest():
     a2 = spec["amendments"][1]["fill_model"]
     assert size_width_f_select.fill_model(spec) is a2
     assert a2["reingest"]["path"] == "data/experiment/orats_smoothed_vol_v5"
+    assert a2["reingest"]["manifest_sha256"] == "7d29ab0924347498deb865f4f6b1743ec78c875ffa222b0ca660ac1486e4cbff"
     assert a1["reingest"]["path"] == "data/experiment/orats_smoothed_vol_v4"
     for key in ("fvf_id", "carry_dividend_mode", "rate_rules", "vol_scale", "rate_scale", "quote_snapshot"):
         assert a2[key] == a1[key]
