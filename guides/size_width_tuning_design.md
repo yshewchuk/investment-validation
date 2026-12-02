@@ -219,7 +219,7 @@ Re-split (supervisor, user 2026-11-26): W7e (spec and runbook) starts at once, i
 
 ### A3.1 Labelling and decisions
 
-**Post-hoc:** 2023-2025 results were seen; nothing is blind. Registered rows, receipts and reports stay and reproduce from pinned commits. Label: "POST-HOC (Amendment 3, widened years 2016-2025)". Widening design section 9: the user's Q3 decision of 2026-11-29 (issue #3219) replaces its default. A pre-2023 M0 forecast counts only if its weights were fitted on data dated before the event (training rows and fit cutoff, walk-forward per fold); failing years must not pass and are named; feature and configuration look-ahead is accepted and printed. Q1 and Q4-Q10 take their defaults: the design's order, with EXP-189 on the sealed, unrun v15 through the pre-selection binding (Q1), entry at the last pre-print close (Q4), every scored period in sign rules (Q6).
+**Post-hoc:** 2023-2025 results were seen; nothing is blind. Registered rows, receipts and reports stay and reproduce from pinned commits. Label: "POST-HOC (Amendment 3, widened years 2016-2025)". Widening design section 9: the user's Q3 decision of 2026-11-29 (issue #3219) replaces its default. A pre-2023 M0 forecast counts only if its weights were fitted on data dated before the event (walk-forward per fold); failing years are named and must not pass; feature and configuration look-ahead is accepted and printed. Q1 and Q4-Q10 take their defaults: EXP-189 on the sealed, unrun v15 through the pre-selection binding (Q1), entry at the last pre-print close (Q4), every scored period in sign rules (Q6).
 
 ### A3.2 What changes
 
@@ -236,11 +236,11 @@ Re-split (supervisor, user 2026-11-26): W7e (spec and runbook) starts at once, i
 
 `spec.yaml` edits two values in place, the top-level `windows` (new shape) and the A2 block's `fill_model.reingest`, and adds `selection_binding`. `preregistered_original` keeps both old values; restoring them, removing `selection_binding` and `preregistered_original` and dropping the A3 entry reproduces the Amendment 2 hash (tested). The A1 block keeps v4. `preregistered_at` is unchanged. Other registered text naming years is superseded by the A3 entry's `changes`, not edited.
 
-**Unchanged:** arms, `k` grid, fake `N` and seeds, M0, account, objective, tie and edge rules, the 300-trade and 100-recovery floors (counts, not scaled to the longer window), margins, `phi` rule, model A constants and guard, the `spread050` rule, report tables, stage order. Sections 4 and 5 now read a longer inner window.
+**Unchanged:** arms, `k` grid, fake `N` and seeds, M0, account, objective, tie and edge rules, the trade and recovery floors (not scaled to the longer window), margins, `phi` rule, model A constants and guard, `spread050`, report tables, stage order.
 
-**`fvf_id`.** It does not depend on the re-import: `experiments/fair_value_run.py` hashes five F source files and `engine.fills.MIN_MEANINGFUL_COST` only.
+`fvf_id` is unchanged by the re-import (`experiments/fair_value_run.py` hashes five F source files and `MIN_MEANINGFUL_COST` only).
 
-**Printed caveats** (A3 `report_caveats`; the report does not read them yet, so #3356 must land first): the store changed, so overlapping periods need not match registered runs; M0's features and hyperparameters were chosen with later data; a month's M0 model may train on a label printed after an early-month event's entry close (W0b counts these); model A's fills postdate every period, and its constants were fitted on v4 inputs and are not refitted; v5's latest-body dedup may change 2023-25 values. Recommendations that differ from a registered run's are stated beside it.
+**Printed caveats** (A3 `report_caveats`; printed once #3356 lands): the store changed, so overlapping periods need not match registered runs; M0's features and hyperparameters used later data; a month's M0 model may train on a label printed after an early-month entry (W0b counts these); model A's fills postdate every period and its v4-fitted constants are not refitted; v5's dedup may change 2023-25 values.
 
 ### A3.3 Values from the checks
 
