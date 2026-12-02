@@ -3,6 +3,7 @@
 Receipts are canonical JSON with a ``content_hash`` over the body. ``write_receipt`` publishes once and never
 overwrites: an existing receipt is replayed read-only when its hash matches, otherwise refused. Synthetic model ids
 (``SYNTHETIC_PREFIX``) are refused before any receipt is written (SYNTHETIC_IN_TUNING).
+Receipts are capped at MAX_RECEIPT_BYTES (1 MiB); the stage summaries (SUMMARY_NAMES) are capped at the larger SUMMARY_MAX_BYTES (8 MiB).
 """
 import hashlib
 import json
@@ -16,7 +17,14 @@ from experiments.size_pnl_shortvol import Refusal
 ALPHA = 0.5
 _CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
 MAX_RECEIPT_BYTES = 1 << 20
+SUMMARY_MAX_BYTES = 8 << 20  # inner_summary.json / outer_summary.json carry per-period accounts for every arm and phi; the widened windows (ten periods) outgrow 1 MiB
+SUMMARY_NAMES = ("inner_summary.json", "outer_summary.json")
 SYNTHETIC_PREFIX = "synthetic-"
+
+
+def _limit(path):
+    """The byte bound of the receipt at ``path``: SUMMARY_MAX_BYTES for a stage summary, else MAX_RECEIPT_BYTES. Writer and reader share it."""
+    return SUMMARY_MAX_BYTES if Path(path).name in SUMMARY_NAMES else MAX_RECEIPT_BYTES
 
 
 def _refuse_synthetic(model_id):
@@ -54,26 +62,27 @@ def _refuse(reason, path, message):
 
 
 def _read_capped(path):
-    """Bytes of the regular file at ``path``, opened without following a symlink and capped at MAX_RECEIPT_BYTES.
+    """Bytes of the regular file at ``path``, opened without following a symlink and capped at ``_limit(path)``.
 
     O_NONBLOCK keeps a FIFO from blocking the open; the fstat check then refuses it.
     """
+    limit = _limit(path)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             raise ValueError(f"{path} is not a regular file")
-        if st.st_size > MAX_RECEIPT_BYTES:
-            raise ValueError(f"{path} is larger than {MAX_RECEIPT_BYTES} bytes")
+        if st.st_size > limit:
+            raise ValueError(f"{path} is larger than {limit} bytes")
         parts, total = [], 0
-        while total <= MAX_RECEIPT_BYTES:  # reads at most MAX + 1 bytes in all
-            part = os.read(fd, MAX_RECEIPT_BYTES + 1 - total)
+        while total <= limit:  # reads at most limit + 1 bytes in all
+            part = os.read(fd, limit + 1 - total)
             if not part:
                 break
             parts.append(part)
             total += len(part)
-        if total > MAX_RECEIPT_BYTES:
-            raise ValueError(f"{path} grew past {MAX_RECEIPT_BYTES} bytes")
+        if total > limit:
+            raise ValueError(f"{path} grew past {limit} bytes")
         return b"".join(parts)
     finally:
         os.close(fd)
@@ -122,8 +131,9 @@ def write_receipt(path, body):
     digest = _digest(admitted)
     full = dict(admitted, content_hash=digest)
     text = json.dumps(full, sort_keys=True, indent=2) + "\n"
-    if len(text.encode("utf-8")) > MAX_RECEIPT_BYTES:  # refused before any filesystem access, so load can always read it
-        raise _refuse("tuning_receipt_too_large", path, f"tuning receipt {path} exceeds {MAX_RECEIPT_BYTES} bytes")
+    limit = _limit(path)
+    if len(text.encode("utf-8")) > limit:  # refused before any filesystem access, so load can always read it
+        raise _refuse("tuning_receipt_too_large", path, f"tuning receipt {path} exceeds {limit} bytes")
     if path.exists():
         return _same_or_refuse(path, digest)
     path.parent.mkdir(parents=True, exist_ok=True)

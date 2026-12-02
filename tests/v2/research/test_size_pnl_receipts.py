@@ -198,3 +198,147 @@ def test_non_dict_json_refuses_as_unreadable(tmp_path, text):
         receipts.load_receipt(path)
     assert caught.value.code == CONFLICT
     assert caught.value.details["reason"] == UNREADABLE
+
+
+ACCOUNT6 = ("wanted", "funded", "final_equity", "total_return", "max_drawdown", "peak_open")
+VIEWS6 = ("F", "mid", "harsh", "unknown0", "unknown1", "midfloor")
+STRUCTS = tuple(f"s{j}" for j in range(7))
+REASONS = ("no_signal", "short_history", "missing_price", "cap_binding", "other")
+DEBITS = ("0.00", "0.25", "0.50", "0.75", "1.00")
+PHIS = (0.5, 0.7, 0.9)
+
+
+def _summary_body(periods=10, labels=6, phis=3):
+    """A synthetic inner-summary-shaped body at the worst-case size of the 2016-2025 windows (distinct floats)."""
+    counter = [0]
+
+    def num():
+        counter[0] += 1
+        return 0.123456789012 + counter[0] * 1e-6
+
+    def account_keys():
+        return {k: num() for k in ACCOUNT6}
+
+    def view():
+        return {**account_keys(), "mean_ret": num()}
+
+    def nontrade(i):
+        return {
+            "candidates": 40 + i,
+            "f_skipped": 3 + i,
+            "reasons": {r: i + j for j, r in enumerate(REASONS)},
+            "only_arm_f_skipped": i,
+            "only_production_f_skipped": i + 1,
+            "any_k_f_skipped_share": num(),
+        }
+
+    def structure(i):
+        return {
+            **account_keys(),
+            "trades": 100 + i,
+            "views": {v: view() for v in ("F", "mid", "harsh")},
+            "nontrades": nontrade(i),
+        }
+
+    def account(i):
+        return {
+            **account_keys(),
+            "trades": 100 + i,
+            "views": {v: view() for v in VIEWS6},
+            "nonpositive_debit": {d: i for d in DEBITS},
+        }
+
+    def cell(i):
+        return {"account": account(i), "structures": {s: structure(i) for s in STRUCTS}}
+
+    def flex_side(i):
+        return {
+            "views": {v: view() for v in VIEWS6},
+            "nonpositive_debit": 1,
+            "nontrades": {s: nontrade(i) for s in STRUCTS},
+        }
+
+    def phi_block(i):
+        return {
+            "recovery": {"recovered": i, "recovered_ret": num(), "taken_ret": num()},
+            "accounts": {
+                f"P{p}": {
+                    "fallback": num(),
+                    "base": num(),
+                    "f": {side: flex_side(i) for side in ("fallback", "base")},
+                }
+                for p in range(periods)
+            },
+            "t9": [
+                {**{f"k{j}": num() for j in range(13)}, "rho": {f"r{j}": num() for j in range(4)}}
+                for _ in range(21)
+            ],
+        }
+
+    def flex_label(i):
+        return {
+            "factors": {s: num() for s in STRUCTS},
+            "choice": {"phi": 0.9, "flags": []},
+            "phis": {str(phi): phi_block(i) for phi in PHIS[:phis]},
+        }
+
+    return {
+        "results": {f"L{j}": {f"P{p}": cell(p) for p in range(periods)} for j in range(labels)},
+        "flex": {f"F{j}": flex_label(j) for j in range(5)},
+        "stage": "inner",
+        "inputs_hash": "h",
+        "t8": {
+            "quantiles": [{"q": q, "value": num()} for q in range(60)],
+            "buckets": [],
+            "declines": [],
+            "deviation_unavailable": 0,
+        },
+    }
+
+
+def test_widened_inner_summary_is_over_the_default_bound_and_under_the_summary_bound():
+    body = _summary_body()
+    text = json.dumps(body, sort_keys=True, indent=2)
+    size = len(text.encode())
+    print(f"widened inner summary: {size} bytes")
+    assert receipts.MAX_RECEIPT_BYTES < size < receipts.SUMMARY_MAX_BYTES // 2
+
+
+def test_stage_summary_round_trips_above_one_mib(tmp_path):
+    body = _summary_body()
+    path = tmp_path / "inner_summary.json"
+    written = receipts.write_receipt(path, body)
+    assert written["content_hash"] == receipts.receipt_hash(body)
+    assert receipts.load_receipt(path) == written
+    assert {k: v for k, v in receipts.load_receipt(path).items() if k != "content_hash"} == body
+    # The same body under a non-summary name keeps the one-MiB bound and is refused without a file.
+    other = tmp_path / "other"
+    other.mkdir()
+    with pytest.raises(sv.Refusal) as caught:
+        receipts.write_receipt(other / "tuning_C.json", body)
+    assert caught.value.code == CONFLICT
+    assert caught.value.details["reason"] == "tuning_receipt_too_large"
+    assert list(other.iterdir()) == []
+
+
+def test_summary_over_its_bound_is_refused_at_write_and_unreadable_at_load(tmp_path):
+    big = {**BODY, "pad": "x" * receipts.SUMMARY_MAX_BYTES}
+    path = tmp_path / "outer_summary.json"
+    with pytest.raises(sv.Refusal) as caught:
+        receipts.write_receipt(path, big)
+    assert caught.value.code == CONFLICT
+    assert caught.value.details == {"reason": "tuning_receipt_too_large", "path": str(path)}
+    assert list(tmp_path.iterdir()) == []
+    # A well-formed, correctly hashed receipt over the summary bound, written by hand: the size cap alone refuses it on load.
+    full = dict(big, content_hash=receipts.receipt_hash(big))
+    path.write_bytes((json.dumps(full, sort_keys=True, indent=2) + "\n").encode("utf-8"))
+    assert path.stat().st_size > receipts.SUMMARY_MAX_BYTES
+    with pytest.raises(sv.Refusal) as caught:
+        receipts.load_receipt(path)
+    assert caught.value.code == CONFLICT
+    assert caught.value.details["reason"] == UNREADABLE
+
+
+def test_non_summary_names_keep_the_one_mib_bound(tmp_path):
+    assert receipts._limit(tmp_path / "tuning_B.json") == receipts.MAX_RECEIPT_BYTES
+    assert receipts._limit(tmp_path / "outer_summary.json") == receipts.SUMMARY_MAX_BYTES
