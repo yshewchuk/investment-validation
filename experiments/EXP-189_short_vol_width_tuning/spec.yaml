@@ -255,7 +255,7 @@ amendments:
       full_run: "All stages in a fresh out-dir; no earlier receipt, month file or tuning is reused or deleted."
   - id: "A3"
     title: "Amendment 3 (2026-11-30): widen to the backfilled years 2016-2025; guides/size_width_tuning_design.md, section 'Amendment 3'"
-    status: "DRAFT: the checks have not run. Not to be merged or registered while any value reads TBD-."
+    status: "DRAFT: filled from the chain, W0a and W0b on 2026-12-01. Not to be merged or registered while any value reads TBD- (E1 and the seal id remain)."
     post_hoc: true
     post_hoc_note: "Written after the 2023-2025 results of earlier EXP-189 and EXP-188 runs had been seen. Not a pre-registered test; nothing in it is blind, 2025 included. Registered rows, receipts and reports stay and reproduce from their pinned commits."
     label: "POST-HOC (Amendment 3, widened years 2016-2025)"
@@ -267,11 +267,39 @@ amendments:
     reingest_note: "fvf_id hashes only the five F source files and engine.fills.MIN_MEANINGFUL_COST (experiments/fair_value_run.py), so the re-import does not change it. Model A's constants were fitted on v4 inputs and are not refitted. The v5 latest-body dedup may change 2023-25 values; reports say so. Per-file hashes pass as --f-pins and receipts bind them."
     report_caveats: ["post-hoc under Amendment 3", "the research store changed (full re-capture), so overlapping periods need not match the registered runs", "M0's features and hyperparameters were chosen with later data", "a month's M0 model may train on a label printed after an early-month event's entry close", "the model A fills postdate every period"]
     data_gates:
-      chain: {status: "TBD-from-chain", fills: ["snapshot_id", "production_hash", "crush_snapshot_id", "v15_experiment_id", "plan_id", "registration_id", "seal_id", "panel_id", "event_ids_sha256"]}
-      w0a: {status: "TBD-from-W0a", rule: "a year with chain share under 0.45 goes to the user before any PLANNED row; no window moves"}
-      w0b: {status: "TBD-from-W0b", rule: "status must be pass; failed_years or an incomplete receipt blocks the PLANNED row and goes to the user"}
+      chain:
+        status: "run 2026-12-01 (supervisor); pulled run directory v2wide3_aws"
+        source: {snapshot_id: "snap_566ee073136116ed428dbd1b0d2cd49e", generation: 108, scope: "shadow", manifest_hash: "sha256:dcf840cdb9b91bcd056b824b569ccc1d2da120e1e9415a87bc2a311861e0febc", note: "the design text names generation 106; the capture manifest records 108, after price_history and computed_moves were added"}
+        pinned_commit: "cfb03f163a4469577cc215f82b1db6c4448e81a9"
+        snapshot_id: "snap_45f4e5f87eb9c7de0006e7d93fa807b4"
+        crush_snapshot_id: "snap_9f4e70aaadb766e25729153d33bc2f80"
+        production_hash: "sha256:a185a9558e5952e19c04e7077af0012f385fe4afe937728fd80db51288d89996"
+        v15_experiment_id: "super-size-v15-wide-r1129a"
+        plan_id: "sha256:ab18ae1cd14d69960db80c2ed512eb78916bc1fa7fbf017e8e5037e7232e819f"
+        registration_id: "native_234907aac084a6930e2a04aef29f3089f9058b641592a47a2afb18dbe2dbd23c"
+        panel_id: "sha256:53f69e485eaeb432d388a454601a53999dc441de593e66413d9a3378e6208d23"
+        seal_id: "TBD-from-chain"
+        event_count: 139103
+        events_sha256: "sha256:8d333b8349669637e51da1e21839faad4fdb0cf5645ebf045c09e7a77913870a"
+      w0a:
+        status: "pass"
+        rule: "a year with chain share under 0.45 goes to the user before any PLANNED row; no window moves"
+        coverage_content_hash: "sha256:ecef466add51a2e25555d11617259bfe7734f7849f61512bf892114be620c3da"
+        coverage_file_sha256: "ea6c010953ef4ad8e11362c3531602fd29c826b9568bd77b426e710aad13d6e4"
+        years_below_floor: []
+        chain_share_range: "0.759 (2018) to 0.890 (2025)"
+        forecast_columns: "count events with BOTH tier-4 predictions"
+      w0b:
+        status: "pass"
+        rule: "status must be pass; failed_years or an incomplete receipt blocks the PLANNED row and goes to the user"
+        receipt_file_sha256: "b5fe4ec941c5ea5783877db2d228a22f13f65845ed1192659f8334deabc0c0c0"
+        failed_years: {pred_abs_move: [], pred_iv_crush_30: []}
+        rows_checked: {pred_abs_move: 76141, pred_iv_crush_30: 70885}
+        v2_equality: "not_needed"
+        late_labels: "a caveat, by year, printed by the report (design Amendment 3, A3.3)"
       e1: {status: "TBD-from-E1", rule: "v5 shows quotes and rates with non-null required fields in every month of 2016-2025"}
-    registration_blockers: ["no value reads TBD-", "issue 3279: the outer stage refuses non-registered windows", "issues 3330 and 3356: report text still states the registered years and the Amendment 2 label, and prints no widening caveats", "issue 3217: W0a forecast and crush-label counts", "issue 3219: W0b legacy equality, without which its receipt cannot pass"]
+    registration_blockers: ["no value reads TBD- (E1 and seal_id)", "issue 3279: the outer stage refuses non-registered windows", "issues 3330 and 3356: report text still states the registered years and the Amendment 2 label, and prints no widening caveats"]
+    parallelisation: "Assessed 2026-12-01 (AGENTS.md, parallelisation). Not offered; workers stay 1. Independent work: only the fake's N = 20 draws (each seeded per event and draw) and the per-structure sweeps. Shared state: each month's pool and trailing cutoff need every earlier month, so months are serial, and the inner stage holds all quarter chunks in memory (about 5 GB seen, more with 34 quarters), so a worker needs its own copy and the 6.5 GB cap rules out more than one. Serial tails: month freeze order (R6), single writer of receipts. The share of wall time in the draws is unmeasured; the smoke run records per-stage timings, and a workers option is a separate slice only if the draws dominate."
     failure_semantics: "Amendment 1 and 2 refusals are unchanged. R1 order: prereg guard, spec and windows (INVALID_EXPERIMENT_SPEC, windows_invalid), bounded run, sources (pre-selection binding), identity, snapshot, tables, population, F pins (table_absent for any unpinned month the stage needs, before any quote read or write). R2: a late failure publishes no summary or report; completed receipts stay. R3: no new randomness. R4: inputs receipts bind the windows block, the v15 plan, panel and snapshot ids and Amendment 2's fill-model fields with the v5 hashes; changed input refuses. R5: Amendment 2's id rules. R6: each outer month's decisions are written before its labels are read; the outer stage follows frozen tuning."
     registration: "One new PLANNED row with the final spec hash, appended by the supervisor only; the guard then expects four EXP-189 rows, the new one last. preregistered_at is unchanged, as in Amendments 1 and 2. No agent writes the ledger."
 label_2025: "2025 NOT blind for widths"

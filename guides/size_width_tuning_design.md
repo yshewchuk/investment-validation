@@ -242,11 +242,11 @@ Re-split (supervisor, user 2026-11-26): W7e (spec and runbook) starts at once, i
 
 **Printed caveats** (A3 `report_caveats`): the store changed, so overlapping periods need not match registered runs; M0's features and hyperparameters were chosen with later data; a month's M0 model may train on a label printed after an early-month event's entry close (W0b counts these); model A's fills postdate every period, and its constants were fitted on v4 inputs and are not refitted; v5's latest-body dedup may change 2023-25 values. Recommendations that differ from a registered run's are stated beside it.
 
-### A3.3 Values not yet known
+### A3.3 Values from the checks
 
-Each table is filled in this PR (or its successor commit) before it leaves draft. `<run>` is the chain's output directory and `<pinned>` the pinned worktree.
+Filled 2026-12-01 from the supervisor's pulled run directory `v2wide3_aws` and the W0a and W0b outputs (all run by the supervisor). Only E1 and `seal_id` remain `TBD-`.
 
-**E1, re-import** (supervisor, `bash /root/rebuild-logs/widen/reimport_v5.sh`, which runs `tools/orats_smoothed_vol.py`). The script's log shows exit 0 and units equal to v4's, and it recorded a manifest hash; the every-month coverage rule is not yet confirmed, so nothing is pinned.
+**E1, re-import** (supervisor). The first run, `tools/orats_smoothed_vol.py --raw-root data/raw/fetch --out data/experiment/orats_smoothed_vol_v5 --work-dir <fresh work dir>` under `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 --max-swap-gb 3 --` (`/root/rebuild-logs/widen/reimport_v5.sh`), exited 0 in 6,165 s (102.7 min) with peak RSS 4,080 MB, units equal to v4's and manifest sha256 `7d29ab09…4cbff` (not pinned, see below). A rerun needs a new `--out` and `--work-dir` (the script refuses an existing output) and the same time and memory. The open step is the coverage rule (quotes and rates with non-null required fields in every month of 2016-2025), and that decides the pin.
 
 | Value | Now |
 | --- | --- |
@@ -254,52 +254,58 @@ Each table is filled in this PR (or its successor commit) before it leaves draft
 | Quotes and rates in every month 2016-2025 | TBD-from-E1 |
 | `--f-pins` file `{manifest_sha256, files}` | TBD-from-E1 |
 
-**Chain** (supervisor, `bash chain.sh` under `/root/rebuild-logs/widen/`, through `run_chain.sh`; tooling outside the repo). The widening design section 8 makes the chain the producer of every file below; the current script draft does not name `config15.json` or `expected.json`.
+**Chain** (run 2026-12-01; files in `v2wide3_aws`):
 
-| Value | Read from | Now |
+| Value | Read from | Value |
 | --- | --- | --- |
-| Source snapshot, generation, frozen head, commit | `<run>/capture_manifest.json` | TBD-from-chain |
-| `snapshot_id` (child of bounds), `production_hash`, `crush_snapshot_id` | `config15.json` | TBD-from-chain |
-| `plan_id`, `registration_id`, `seal_id`, `panel_id` | `expected.json` | TBD-from-chain |
-| v15 experiment id | sealed v15 plan | TBD-from-chain |
-| Event count and `event_ids` hash | `<run>/event_ids.txt`, `<run>/events_sha.txt` | TBD-from-chain |
+| Source snapshot, generation, scope | `capture_manifest.json` | `snap_566ee073…`, 108, shadow (manifest `sha256:dcf840cd…`) |
+| Pinned commit | `capture_manifest.json` | `cfb03f163a44…` |
+| `snapshot_id` (bounds child) | `config15.json` | `snap_45f4e5f87eb9c7de0006e7d93fa807b4` |
+| `crush_snapshot_id` | `config15.json` | `snap_9f4e70aaadb766e25729153d33bc2f80` |
+| `production_hash` | `config15.json` | `sha256:a185a955…9996` |
+| v15 experiment id | `spec.json` | `super-size-v15-wide-r1129a` |
+| `plan_id` | plan seal, W0a inputs | `sha256:ab18ae1c…819f` |
+| `registration_id` | plan anchor `run_id` | `native_234907aa…dbd23c` |
+| `panel_id` | W0a inputs | `sha256:53f69e48…8d23` |
+| `seal_id` | `expected.json`, a content hash computed by the sources binding | TBD-from-chain |
+| Event count, `events_sha` | `event_ids.txt`, `events_sha.txt` | 139,103; `sha256:8d333b83…870a` |
 
-Widening design section 1.1 names source generation 106. The supervisor's runbook records a later re-copy after two tables were added; the supervisor confirms the difference before registration.
+Widening design section 1.1 names source generation 106; the capture manifest records 108, after `price_history` and `computed_moves` were added, so the report states 108. The full ids are in the A3 spec entry.
 
-**W0a** (coverage), after the chain, from `<pinned>`:
+**W0a** (coverage; `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 -- python3 -m experiments.widen_coverage --sources-config config15.json --out coverage.json`; `coverage.json` content hash `sha256:ecef466a…c3da`). No year is below the 0.45 floor. The forecast and crush columns count events with **both** tier-4 predictions (and then a crush label) on top of both chain keys; shares are of all events. Roughly 30-45% of events have no usable forecast (`forecast_missing`), see issue #3155.
 
-`python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 -- python3 -m experiments.widen_coverage --sources-config config15.json --out coverage.json`
+| Year | Events | With both chain keys (share) | Also both forecasts (share) | Also crush label (share) |
+| --- | --- | --- | --- | --- |
+| 2016 | 7,254 | 5,825 (0.803) | 3,950 (0.545) | 3,950 (0.545) |
+| 2017 | 7,769 | 6,192 (0.797) | 4,588 (0.591) | 4,587 (0.590) |
+| 2018 | 8,731 | 6,625 (0.759) | 5,186 (0.594) | 5,186 (0.594) |
+| 2019 | 9,109 | 6,968 (0.765) | 5,400 (0.593) | 5,400 (0.593) |
+| 2020 | 9,441 | 7,258 (0.769) | 5,003 (0.530) | 5,002 (0.530) |
+| 2021 | 10,570 | 8,425 (0.797) | 5,877 (0.556) | 5,875 (0.556) |
+| 2022 | 11,245 | 9,600 (0.854) | 6,402 (0.569) | 6,392 (0.568) |
+| 2023 | 11,705 | 10,219 (0.873) | 7,138 (0.610) | 7,134 (0.609) |
+| 2024 | 11,897 | 10,502 (0.883) | 7,862 (0.661) | 7,862 (0.661) |
+| 2025 | 12,049 | 10,727 (0.890) | 8,420 (0.699) | 8,312 (0.690) |
 
-Today it counts chain keys only; the forecast and crush-label counts need issue #3217, then the same command.
+**W0b** (tier-4 out of sample; `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 -- python3 -m experiments.tier4_oos_check --catalog <catalog> --store-root <store_root> --snapshot-id <snapshot_id> --out tier4_oos.json`, values from `config15.json`; receipt sha256 `b5fe4ec9…c0c0`). **Status `pass`**, `failed_years` empty for both producers, no fold-row failure, no refit mismatch over 1e-6, 132 folds each, legacy equality `not_needed`. Rows checked: `pred_abs_move` 76,141 (champion `size_v1_4`), `pred_iv_crush_30` 70,885 (`iv_crush_v1_gbm`).
 
-| Year | Events | With both chain keys | Chain share | Also both forecasts | Also crush label |
-| --- | --- | --- | --- | --- | --- |
-| 2016 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
-| 2017 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
-| 2018 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
-| 2019 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
-| 2020 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
-| 2021 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
-| 2022 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
-| 2023 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
-| 2024 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
-| 2025 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a |
+Late labels are a caveat, not a failure: in each year some months' models train on labels printed after an early-month event's entry close. Per year, folds with any late label of 12; late training rows (the bound, min = max here); events in those folds' late window:
 
-A year with chain share under 0.45 goes to the user before any PLANNED row. No window moves and no outcome is read.
+| Year | `pred_abs_move`: folds, rows, events | `pred_iv_crush_30`: folds, rows, events |
+| --- | --- | --- |
+| 2015 | 11, 412, 129 | 11, 396, 121 |
+| 2016 | 8, 382, 350 | 8, 366, 324 |
+| 2017 | 7, 406, 593 | 7, 388, 563 |
+| 2018 | 9, 590, 700 | 9, 566, 655 |
+| 2019 | 8, 889, 509 | 8, 835, 468 |
+| 2020 | 11, 605, 392 | 11, 563, 373 |
+| 2021 | 10, 570, 421 | 10, 534, 401 |
+| 2022 | 8, 435, 699 | 8, 406, 669 |
+| 2023 | 9, 651, 966 | 9, 585, 901 |
+| 2024 | 11, 1,116, 832 | 10, 1,064, 799 |
+| 2025 | 11, 939, 428 | 10, 897, 405 |
 
-**W0b** (tier-4 out of sample), after the chain, from `<pinned>`; `<catalog>` and `<store>` are the `catalog` and `store_root` values in `config15.json`:
-
-`python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 -- python3 -m experiments.tier4_oos_check --catalog <catalog> --store-root <store> --snapshot-id <child snapshot_id> --out tier4_oos.json`
-
-| Value (per producer, `pred_abs_move` and `pred_iv_crush_30`) | Now |
-| --- | --- |
-| Receipt `status` (must be `pass`) | TBD-from-W0b |
-| Fold-row failures and `failed_years` (`row_checks`) | TBD-from-W0b |
-| Folds, rows, mismatches over 1e-6, `failed_years` (`refit`) | TBD-from-W0b |
-| Late-label counts by year (`late_labels_by_year`) | TBD-from-W0b |
-| Legacy equality stage | TBD-from-W0b |
-
-Until issue #3219's remaining stage lands, a clean run reads `incomplete` (exit 3), which is not a pass. A failing or incomplete receipt blocks the PLANNED row and goes to the user. This amendment cannot drop a year; a causal retrain would be its own slice.
+**Run cost (parallelisation, AGENTS.md).** Not offered; `workers` stays 1. Only the fake's 20 seeded draws and the per-structure sweeps are independent. Each month's pool and trailing cutoff need every earlier month, so months are serial; the inner stage holds all quarter chunks in memory (about 5 GB seen, more with 34 quarters), so each worker would need its own copy, which the 6.5 GB cap rules out. Month-freeze order (R6) and receipt writing are single-writer tails. The draws' share of wall time is unmeasured; the smoke run records per-stage timings, and a `workers` option is a separate slice only if the draws dominate.
 
 ### A3.4 Failure semantics (R1-R6)
 
@@ -320,8 +326,8 @@ Registration refusals are unchanged. The guard expects four EXP-189 PLANNED rows
 | --- | --- | --- |
 | `capture_manifest.json` | E2 | `widen_capture.v1` |
 | event list, crush snapshot, plan, seal, panel, `config15.json`, `expected.json` | chain | existing |
-| `coverage.json` | W0a (#3217 adds counts) | `widen_coverage.v1` |
-| `tier4_oos.json` | W0b (#3219) | `tier4_oos.v1` |
+| `coverage.json` | W0a | `widen_coverage.v1` |
+| `tier4_oos.json` | W0b | `tier4_oos.v1` |
 | `smvvol_pins` | E1 | `{files, manifest_sha256}` |
 | stage receipts, months, `e_choices/`, raw report rows, report | the run | existing; inputs receipts add `windows` |
 
@@ -336,7 +342,5 @@ This slice (P2) adds the amendment's spec and text to the end-to-end path; no pr
 | #3279 | Outer stage under `windows`; until then it refuses `outer_windows_unsupported` before the stage loads inputs or writes; no partial summary | W3a |
 | #3330 | Report captions from the windows; registered text unchanged; no new refusal | W3b |
 | #3356 | A3 label and `report_caveats` in the report; a report whose inputs do not bind the selected model still refuses | #3330 |
-| #3217 | W0a forecast and label counts; whole report or none; no outcome values | W0a |
-| #3219 | W0b legacy equality; R1 order, one no-clobber receipt, hashes of what was loaded | W0b |
 
-Then: chain; W0a and W0b; fill every `TBD-` value; leave draft; review and merge; the supervisor appends the PLANNED row; the 50-ticker `--no-ledger` smoke (A1.9 step 3's rule on v15's plan tickers, same seed string, all stages, fresh `/tmp` out-dir); then the full run from that commit in a fresh out-dir, with `--f-pins <pins.json> --f-quotes experiments.size_width_f_chains:build_f_quotes` added to the runbook's commands (`guides/size_width_runbook.md`). One heavy job at a time, never beside the nightly. The widening design estimates 20-30 h at about 5 GB (unmeasured); a required `spread050` run is additional. Never register while a run from older code has stages left.
+(W0a's forecast and label counts, #3217, and W0b's legacy stage, #3219, have landed and run.) Then: confirm E1 and read `seal_id` from `expected.json`; fill the two `TBD-` values; leave draft; review and merge; the supervisor appends the PLANNED row; the 50-ticker `--no-ledger` smoke (A1.9 step 3's rule on v15's plan tickers, same seed string, all stages, fresh `/tmp` out-dir); then the full run from that commit in a fresh out-dir, with `--f-pins <pins.json> --f-quotes experiments.size_width_f_chains:build_f_quotes` added to the runbook's commands (`guides/size_width_runbook.md`). One heavy job at a time, never beside the nightly. The widening design estimates 20-30 h at about 5 GB (unmeasured); a required `spread050` run is additional. Never register while a run from older code has stages left.
