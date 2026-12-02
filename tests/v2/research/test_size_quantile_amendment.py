@@ -305,9 +305,26 @@ def test_main_refusal_returns_one_with_the_reason_on_stderr(tmp_path, monkeypatc
     assert "refused: EXPERIMENT_IDENTITY_CONFLICT: amendment_missing" in capsys.readouterr().err
 
 
+OLD_DISCLOSURE = (
+    "chain_share_min lowered from 0.50 (a judgement value set before coverage was counted) to 0.45 by the user on "
+    "2026-11-27, before registration, after the Y0 coverage count (2023 at 47.7%). No outcome or score was read. The gap "
+    "is a capture-scope limit: ORATS holds 47 of 50 sampled missing chains, and a chain backfill is planned separately.")
+
+
+def _reverted(spec):
+    """The committed spec with exactly the A1d original-field changes undone: chain_share_min 0.45, the disclosure
+    without its A1d sentence, no walk_forward.y0 and no top-level windows block. The historical hashes are of this."""
+    old = copy.deepcopy(spec)
+    old["walk_forward"]["chain_share_min"] = 0.45
+    old["walk_forward"]["chain_share_min_disclosure"] = OLD_DISCLOSURE
+    del old["walk_forward"]["y0"]
+    del old["windows"]
+    return old
+
+
 def test_committed_spec_keeps_a1_pinned_to_the_bound_run():
     spec, _ = prereg.load_spec()
-    assert [a["id"] for a in spec["amendments"]] == ["A1", "A1b", "A1c"]
+    assert [a["id"] for a in spec["amendments"]] == ["A1", "A1b", "A1c", "A1d"]
     entry = spec["amendments"][0]
     assert entry["id"] == "A1"
     assert entry["scored_share_floor"]["min_scored_share"] == 0.80
@@ -315,8 +332,45 @@ def test_committed_spec_keeps_a1_pinned_to_the_bound_run():
     assert entry["applies_to"]["spec_hash"] == "5347a4f5c2599793a811c9adef8fc9cb8c836636473c56cd359cd6c27b18fd9f"
     assert entry["applies_to"]["run_inputs_hash"] == "sha256:6c5850f44cb23e6f6723ade37e7185a2f591bc17a15a73d93115c41d5ee64ec4"
     assert entry["applies_to"]["report_content_hash"] == "sha256:30dabc2ad6bbb68c7193319073808600821ce75b089e93a7699dade1d123734d"
-    assert lib.spec_hash({**spec, "amendments": spec["amendments"][:1]}) == (
+    assert lib.spec_hash({**_reverted(spec), "amendments": spec["amendments"][:1]}) == (
         "d67c35665cbe9a6579a55ff4d2d91b31247daf45bb2ac01c414b7aa20459ec41")
+
+
+def test_reverted_spec_reproduces_the_historical_hashes_and_the_a1c_row():
+    spec, _ = prereg.load_spec()
+    old = _reverted(spec)
+    assert old["walk_forward"]["chain_share_min"] == 0.45
+    assert old["walk_forward"]["chain_share_min_disclosure"] == OLD_DISCLOSURE
+    assert "y0" not in old["walk_forward"] and "windows" not in old
+    assert lib.spec_hash({**old, "amendments": old["amendments"][:3]}) == (
+        "74d58de1a28f56888469595f18f8daadaeae9b0514fa5015640656e0ba4d228c")
+
+
+def test_committed_spec_a1d_pins_the_walk_start_and_the_chain_share():
+    spec, _ = prereg.load_spec()
+    assert spec["walk_forward"]["chain_share_min"] == 0.30
+    assert spec["walk_forward"]["chain_share_min_disclosure"] == OLD_DISCLOSURE + (
+        " Lowered again, from 0.45 to 0.30, by the user on 2026-11-30 (issue 3410, option D; amendment A1d), AFTER "
+        "Stage A's original and amended results were seen.")
+    assert spec["walk_forward"]["y0"] == 2021
+    assert spec["windows"] == {
+        "data_start": "2023-01-01", "emit_from": "2023-07-01", "inner_end": "2025-01-01", "outer_year": 2025,
+        "periods": [{"name": "2023H2", "start": "2023-07-01", "end": "2024-01-01"},
+                    {"name": "2024", "start": "2024-01-01", "end": "2025-01-01"},
+                    {"name": "2025", "start": "2025-01-01", "end": "2026-01-01"}]}
+
+
+def test_a1d_states_the_rerun_floor_verdicts_and_pass_receipt():
+    spec, _ = prereg.load_spec()
+    (entry,) = [a for a in spec["amendments"] if a["id"] == "A1d"]
+    assert entry["post_hoc"] is True
+    assert entry["label"] == "POST-HOC (Amendment A1d, Y0 = 2021)"
+    assert "f6_complete" not in entry
+    rerun = entry["stage_a_rerun"]
+    assert "the ORIGINAL scored-share floor judges the new run" in rerun["floor"]
+    assert "A1's amended denominator does NOT carry over" in rerun["floor"]
+    assert "A source is deciding only if its verdict in the new run is pass" in rerun["verdicts"]
+    assert "A1e" in entry["stage_b_gate"]["pass_receipt"]
 
 
 def test_a1b_pins_the_pass_receipt_and_model_a():
@@ -370,7 +424,7 @@ def test_a1b_states_the_decision_and_refusals():
     positions = [order.find(s) for s in ("pre-registration guard", "stage_b_amendment_pending", "stage_a_not_passed")]
     assert all(p >= 0 for p in positions)
     assert positions == sorted(set(positions))
-    assert lib.spec_hash({**spec, "amendments": spec["amendments"][:2]}) == "1b1aef59a24fae5685a71961407e74d22d9e12fa8a2c36787e5319c15112274f"
+    assert lib.spec_hash({**_reverted(spec), "amendments": spec["amendments"][:2]}) == "1b1aef59a24fae5685a71961407e74d22d9e12fa8a2c36787e5319c15112274f"
 
 
 def test_a1c_marks_f6_complete_and_records_the_four_answers():
@@ -398,7 +452,7 @@ def test_a1c_marks_f6_complete_and_records_the_four_answers():
                    "the row is undetermined, counted", "refuses EXPERIMENT_IDENTITY_CONFLICT"):
         assert phrase in donor
     assert "otherwise it is optional and, if not run, reported as not run" in answers["spread050"]["rule"]
-    assert lib.spec_hash({**spec, "amendments": spec["amendments"][:3]}) == (
+    assert lib.spec_hash({**_reverted(spec), "amendments": spec["amendments"][:3]}) == (
         "74d58de1a28f56888469595f18f8daadaeae9b0514fa5015640656e0ba4d228c")
 
 

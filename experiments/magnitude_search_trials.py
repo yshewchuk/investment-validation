@@ -656,6 +656,11 @@ class SearchTrials:
             self._execution_receipt(plan, outer_year, inner_year, candidate_id, record, attempt)
         return key, record
 
+    def verified_terminal(self, plan, outer_year, inner_year, candidate_id):
+        """Verify one trial's evidence chain; returns (record, content_hash(record), canonical byte size)."""
+        _, record = self._terminal(plan, outer_year, inner_year, candidate_id)
+        return record, content_hash(record), len(canonical_json(record).encode("utf-8"))
+
     def _terminal_record(self, plan, outer_year, inner_year, candidate_id):
         """Verify terminal evidence; the caller also verifies any native receipt."""
         key, inner, candidate = self._trial(plan, outer_year, inner_year, candidate_id)
@@ -756,13 +761,13 @@ class SearchTrials:
             raise fail("EXPERIMENT_IDENTITY_CONFLICT", "search trial evidence chain differs") from None
         return key, record
 
-    def freeze(self):
+    def freeze(self, verify=None):
         """Freeze every outer choice from all terminal attempts; no evaluation authority."""
         started = time.monotonic()
         print(f"[selection] freeze start rss_kib={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}",
               file=sys.stderr)
         try:
-            result = self._freeze()
+            result = self._freeze() if verify is None else self._freeze(verify)
             run_id = getattr(getattr(self, "registration", None), "run_id", None)
             plan_ref = getattr(self, "plan_ref", None)
             key = plan_key(plan_ref)
@@ -774,16 +779,30 @@ class SearchTrials:
             print(f"[selection] freeze done elapsed={elapsed:.3f}s "
                   f"rss_kib={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss}", file=sys.stderr)
 
-    def _freeze(self):
+    def _freeze(self, verify=None):
         """Freeze every outer choice from all terminal attempts; no evaluation authority."""
         plan = self._admit()
-        uses = {}
+        uses, first = {}, []
         for outer in plan["folds"]:
             for candidate in plan["candidates"]:
                 for inner in outer["inner"]:
-                    key = trial_key(plan, outer["outer"]["year"], inner["year"], candidate["candidate_id"])
+                    args = (outer["outer"]["year"], inner["year"], candidate["candidate_id"])
+                    key = trial_key(plan, *args)
+                    if key not in uses:
+                        first.append(args)
                     uses[key] = uses.get(key, 0) + 1
-        cache, cache_bytes = {}, 0
+        fetched = verify(first) if verify is not None else None
+        try:
+            selected = self._freeze_plan(plan, uses, fetched)
+            if fetched is not None:
+                next(fetched, None)  # resumes the verify generator so its pool shuts down normally
+            return selected
+        finally:
+            if hasattr(fetched, "close"):
+                fetched.close()
+
+    def _freeze_plan(self, plan, uses, fetched):
+        cache, cache_bytes, got = {}, 0, set()
         selections, attempts = [], []
         total_trials = sum(uses.values())
         processed_trials = 0
@@ -825,7 +844,11 @@ class SearchTrials:
                 for inner in outer["inner"]:
                     key = trial_key(plan, outer["outer"]["year"], inner["year"], candidate["candidate_id"])
                     cached = cache.get(key)
-                    if cached is None:
+                    if cached is None and fetched is not None and key not in got:
+                        record, terminal_id, size = next(fetched)
+                        got.add(key)
+                        record_bytes = size if uses[key] > 1 else 0
+                    elif cached is None:
                         _, record = self._terminal(plan, outer["outer"]["year"], inner["year"],
                                                    candidate["candidate_id"])
                         terminal_id = content_hash(record)

@@ -1,4 +1,5 @@
 """Installed-code-bound entrypoint for reusable experiment history artifacts."""
+import functools
 from pathlib import Path
 
 from engine.v2.data.errors import fail
@@ -6,6 +7,7 @@ from engine.v2.foundation import canonical_json
 from engine.v2.foundation.experiment_holdouts import ExperimentHoldouts, calendar_date
 from engine.v2.ops.fingerprints import environment_identity, source_closure
 from engine.v2.research import eligible_history as history
+from engine.v2.research import eligible_history_pool
 from engine.v2.research.eligibility_policy import eligibility_policy
 from engine.v2.research.eligible_history import admit_source as admit_source
 from engine.v2.research.eligible_history_table import FEATURES
@@ -59,11 +61,17 @@ def _admitted_producer(request):
     return producer
 
 
-def materialize(repository, snapshot, **request):
+def materialize(repository, snapshot, *, workers=1, **request):
     """Never accept caller assertions about which installed code builds/reuses rows."""
+    if type(workers) is not int or workers < 1:
+        raise fail("CONTRACT_MISMATCH", "history workers must be a positive integer")
     validate_request(request)
     snapshot_reference(snapshot)
-    return history._materialize(repository, snapshot, producer=_admitted_producer(request), **request)
+    build = None if workers == 1 else functools.partial(
+        eligible_history_pool.records, repository=repository, request=request,
+        admit_producer=_admitted_producer, workers=workers)
+    return history._materialize(repository, snapshot, producer=_admitted_producer(request),
+                                build_records=build, **request)
 
 
 def _admit_read(source, feature_snapshot, columns, request):

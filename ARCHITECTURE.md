@@ -322,11 +322,14 @@ pytest and a nonzero result fails the `plan` job, and so the required `test` che
 
 CI runs the suite as shards declared in `tests/shards.toml`. `tools/ci_shards.py matrix`
 prints the shard names: `research-a` through `research-c` split the magnitude-search
-tests; `research-d` owns the `test_size_*` files that `research-h`, `research-i`,
-`research-j` and `research-k` do not claim first; `research-e` and `research-f` split IV tests; `research-g`
+tests. For `test_size_*`, `research-h` to `research-k` and `research-n` claim named files
+(`research-i` takes `test_size_quantile_stage_a.py`); `research-l` takes
+`test_size_mw_*`, `research-m` the other `test_size_quantile_*` files, and
+`research-d` the rest. `research-e` and `research-f` split IV tests; `research-g`
 holds distribution and other heavy tests; and `research` covers the remaining
 research tests. The `rest` shard is the catch-all remainder. The SIZE glob and
-first-match exceptions are maintained in `tests/shards.toml`. `files SHARD [--selection FILE]` prints one shard's test files
+first-match exceptions are maintained in `tests/shards.toml`.
+`files SHARD [--selection FILE]` prints one shard's test files
 (first matching pattern wins; the last shard owns every file no pattern claims; a
 selection only narrows, and unknown paths are ignored). The loader refuses a bad
 declaration with `ValueError`; an unknown shard exits 2. In `tests.yml` a `plan` job

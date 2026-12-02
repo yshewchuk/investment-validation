@@ -1,6 +1,6 @@
 """Tier-4 out-of-sample refit, part 2 of W0b: refits each champion per fold on rows dated strictly before fold_start, then compares stored forecasts.
 Each fold trains only on rows dated before fold_start <= event date. Late-printing labels are counted as a caveat (tier4_oos_late), never a failure.
-Imported by tier4_oos_check."""
+Imported by tier4_oos_check and tier4_oos_legacy."""
 import json, sys, time
 
 import numpy as np

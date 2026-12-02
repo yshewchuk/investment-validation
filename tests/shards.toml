@@ -8,8 +8,12 @@
 # The last shard is the remainder: it owns every test file no earlier pattern
 # claims, so a new test file or package can never silently fall out of CI.
 # research-h, research-i, research-j and research-k come first to take
-# test_size_run_single_collect, test_size_quantile_stage_a and four heavy
-# test_size_width_* files; research-d owns the remaining test_size_* files.
+# test_size_run_single_collect and test_size_quantile_stage_a_walks (research-h),
+# test_size_quantile_stage_a (research-i) and four heavy test_size_width_* files
+# (research-j and research-k); research-l takes the test_size_mw_* files and
+# research-m the other test_size_quantile_* files; research-n (before research-d)
+# takes test_size_width_a_run, test_size_search_v6, test_size_width_driver and
+# test_size_width_sweep; research-d owns the remaining test_size_* files.
 # research-e/f split IV tests, and
 # research-g holds distribution/heavy files. Rebalance by updating the patterns
 # or explicit lists below.
@@ -29,9 +33,16 @@
 # research-j and research-k. The same test files vary a lot between
 # runners: the four width files took 2742 test-seconds there and 4223 in
 # run 46088372971 (one 19m55s job), so they are two shards.
-# test_size_quantile_stage_a (3000-3142 test-seconds, 14m8s job) is one
-# file, so it is the floor: split the file itself if research-i passes
-# ~15 min.
+# 2026-11-30 (#791, runs 46366384269..46375456741): test_size_quantile_stage_a reached 5201
+# test-seconds (pytest 1386s) in research-i, so its 11 tests that never use the module-scoped
+# full_run fixture moved to test_size_quantile_stage_a_walks.py (research-h). research-d reached
+# pytest 1148s, so four files moved to research-n. research-d's floor is the one-worker
+# size_search_integration xdist group (956s at most in these runs).
+# 2026-11-30 (#3141): research-d grew to 3976-6593 test-seconds (pytest 1021-1701s on 4 workers,
+# runs 46266549892..46349016736) and was cancelled at the 40-min job limit in run 46355834548.
+# Split by file family into research-d, research-l (mw, ~2100-2400 test-seconds at the top of that
+# range) and research-m (quantile, ~1300-1700). Pytest wall time is about test-seconds / 3.9.
+# test_size_search_integration is one xdist group, so its 600-800s run serially on one worker.
 
 [[shard]]
 name = "ops-sweep"
@@ -73,7 +84,10 @@ patterns = [
 
 [[shard]]
 name = "research-h"
-patterns = ["tests/v2/research/test_size_run_single_collect.py"]
+patterns = [
+  "tests/v2/research/test_size_run_single_collect.py",
+  "tests/v2/research/test_size_quantile_stage_a_walks.py",
+]
 
 [[shard]]
 name = "research-i"
@@ -91,6 +105,23 @@ name = "research-k"
 patterns = [
   "tests/v2/research/test_size_width_f_run.py",
   "tests/v2/research/test_size_width_choices.py",
+]
+
+[[shard]]
+name = "research-l"
+patterns = ["tests/v2/research/test_size_mw_*"]
+
+[[shard]]
+name = "research-m"
+patterns = ["tests/v2/research/test_size_quantile_*"]
+
+[[shard]]
+name = "research-n"
+patterns = [
+  "tests/v2/research/test_size_width_a_run.py",
+  "tests/v2/research/test_size_search_v6.py",
+  "tests/v2/research/test_size_width_driver.py",
+  "tests/v2/research/test_size_width_sweep.py",
 ]
 
 [[shard]]

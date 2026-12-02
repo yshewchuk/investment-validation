@@ -320,10 +320,10 @@ def test_log1p_diagnostics_wrong_values_refused():
 def test_panel_closure_is_unchanged():
     closure = source_closure(Path(__file__).resolve().parents[3],
                              ["experiments/size_panel.py"])
-    assert len(closure) == 150
-    # Re-pinned for #3305: eligible_history publication extraction (closure edits approved).
+    assert len(closure) == 152
+    # #3305: panel worker pool (closure edits approved).
     assert content_hash(closure) == (
-        "sha256:9f42ca675c891972a73dd9302a119d42e559f483e6e8206ce30288d740c68a66")
+        "sha256:80133574c2f62803a6899c09907af3ad61c896a51497a56702daeed8724d0f1a")
     edited = {
         "engine/v2/models/magnitude_elasticnet_recipe.py",
         "engine/v2/models/magnitude_elasticnet_spline_recipe.py",

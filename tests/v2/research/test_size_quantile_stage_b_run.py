@@ -32,6 +32,8 @@ REPORT_SCHEMA = "size_quantile_stage_a.v4"
 AMEND_SCHEMA = "size_quantile_stage_a_amendment.v1"
 RUN_BODY = {"schema_version": RUN_SCHEMA, "mode": "full", "spec_hash": ORIG, "years": ["2023", "2024", "2025"]}
 FILES = (RUN, REPORT, AMENDED)
+# What a stubbed rebuild_quantiles returns: the fit receipt hashes by year, which the driver hands to the fill stage.
+QUANTILES = {"document": {"inputs": {"fit_receipt_hashes": {"2023": "a" * 64, "2024": "b" * 64, "2025": "c" * 64}}}}
 
 
 def _with(**kw):
@@ -66,7 +68,7 @@ def _build(tmp, edits=None, spec_edit=None, amend=AMEND):
     run_hash = content_hash(run)
     orig = fix("orig", {"schema_version": REPORT_SCHEMA, "status": "not_passed", "reasons": ["Q:fit_failed"],
                         "arm_verdicts": {"Q": "not_testable", "Q_raw": "not_testable"},
-                        "inputs": {"run_inputs_hash": run_hash, "spec_hash": ORIG}})
+                        "inputs": {"run_inputs_hash": run_hash, "spec_hash": ORIG, "years": ["2023", "2024", "2025"]}})
     orig_hash = content_hash(orig)
     amended = fix("amended", {"schema_version": AMEND_SCHEMA, "label": LABEL, "status": "passed",
                               "arm_verdicts": {"Q": "pass", "Q_raw": "pass"},
@@ -126,10 +128,14 @@ def _snapshot(folder):
 
 def _gate_open(monkeypatch):
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
-    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
-    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: QUANTILES)
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
 
 
 def _a1c(constants_id):
@@ -141,7 +147,8 @@ def _a1c(constants_id):
 
 def _seal(spec):
     """The A1b model A fill pin and one complete A1c entry whose gate names the same constants_id."""
-    spec["amendments"][0]["f6_fill"] = {"model": {"id": "A", "constants_id": "c" * 64}}
+    spec["amendments"][0]["f6_fill"] = {"model": {"id": "A", "constants_id": "c" * 64},
+                                        "fit_disclosure": {"causality_limit": "limit (test)"}}
     spec["amendments"].append(_a1c("c" * 64))
 
 
@@ -227,13 +234,13 @@ DAMAGE = {
 # --------------------------------------------------------------------------
 
 
-def test_happy_path_publishes_only_the_run_inputs_then_refuses_not_built(tmp_path, monkeypatch):
+def test_happy_path_publishes_only_the_run_inputs_then_completes(tmp_path, monkeypatch):
     _gate_open(monkeypatch)
     fx = _build(tmp_path)
     before = _snapshot(fx["stage"])
     ledger_before = fx["paths"]["ledger_path"].read_bytes()
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    assert _drive(fx, out)["report"] == str(out / "stage_b_report.json")
     assert sorted(p.name for p in out.iterdir()) == ["stage_b_run_inputs.json"]
     assert fx["paths"]["ledger_path"].read_bytes() == ledger_before
     doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
@@ -254,7 +261,7 @@ def test_an_amended_fail_verdict_makes_that_source_not_deciding(tmp_path, monkey
     _gate_open(monkeypatch)
     fx = _build(tmp_path, edits={"amended": _with(arm_verdicts=verdicts)})
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
     assert doc["sources"] == sources
 
@@ -265,9 +272,9 @@ def test_replay_keeps_the_bytes_and_a_changed_tickers_value_refuses(tmp_path, mo
     stage_before = _snapshot(fx["stage"])
     ledger_before = fx["paths"]["ledger_path"].read_bytes()
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     first = (out / "stage_b_run_inputs.json").read_bytes()
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     assert (out / "stage_b_run_inputs.json").read_bytes() == first
     assert _reason(_refusal(lambda: _drive(fx, out, tickers=51))) == "run_inputs_changed"
     assert (out / "stage_b_run_inputs.json").read_bytes() == first
@@ -307,7 +314,7 @@ def test_a_failure_after_the_link_leaves_the_complete_file_and_replays_by_reason
     doc = json.loads(kept.decode("utf-8"))
     body = {k: v for k, v in doc.items() if k != "content_hash"}
     assert doc["content_hash"] == content_hash(body)
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     assert (out / "stage_b_run_inputs.json").read_bytes() == kept
 
 
@@ -344,30 +351,38 @@ def test_the_committed_spec_passes_the_real_f6_gate_and_stops_at_the_pass_receip
     out = tmp_path / "out"
     err = _refusal(lambda: run_module.run(CFG, stage_dir, out, 50, **_committed(tmp_path)))
     assert _reason(err) == "stage_a_not_passed"
-    assert "stage_a_report_amendment1_d67c35665cbe.json" in str(err)
+    assert "A1e" in str(err)  # the A1d spec binds the new run's A1e pins, not the A1b pins
     assert not out.exists()
     assert "constants_id=22e1bc6823ee05ffd3b08130c39f9b48a9c22364e0e256d7482bb4ecb19d67fb" in capsys.readouterr().err
 
 
 def test_a_sealed_f6_amendment_opens_the_real_gate(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
-    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: QUANTILES)
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
     fx = _build(tmp_path, spec_edit=_seal)
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     assert (out / "stage_b_run_inputs.json").is_file()
 
 
 def test_the_f6_gate_ignores_a_non_mapping_amendment_entry(tmp_path, monkeypatch):
-    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: None)
-    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: QUANTILES)
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
     fx = _build(tmp_path, spec_edit=_seal_then(lambda s: s["amendments"].append("stray")))
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _drive(fx, out))) == "stage_b_stage_not_built"
+    _drive(fx, out)
     assert (out / "stage_b_run_inputs.json").is_file()
 
 
@@ -431,17 +446,37 @@ def test_committed_spec_with_the_gate_open_and_an_empty_stage_a_dir_is_not_passe
     stage_dir.mkdir()
     err = _refusal(lambda: run_module.run(CFG, stage_dir, tmp_path / "out", 50, **_committed(tmp_path)))
     assert _reason(err) == "stage_a_not_passed"
-    assert "stage_a_report_amendment1_d67c35665cbe.json" in str(err)
+    assert "A1e" in str(err)
 
 
-def test_committed_spec_opens_the_amendment_file_named_by_its_a1b_pin(tmp_path, monkeypatch):
+@pytest.mark.parametrize("edits", [
+    pytest.param({"run": _with(years=["2023", "2024"])}, id="run_years_differ"),
+    pytest.param({"run": lambda b: {k: v for k, v in b.items() if k != "years"}}, id="run_no_years_key"),
+    pytest.param({"orig": lambda b: {**b, "inputs": {k: v for k, v in b["inputs"].items() if k != "years"}}},
+                 id="orig_no_years_key"),
+    pytest.param({"run": _with(years=[]), "orig": _inputs(years=[])}, id="both_empty"),
+    pytest.param({"run": _with(years=["2023", "x"]), "orig": _inputs(years=["2023", "x"])}, id="both_non_year"),
+])
+def test_a1b_refuses_run_years_that_differ_from_the_original_report(tmp_path, monkeypatch, edits):
     _gate_open(monkeypatch)
-    stage_dir = tmp_path / "stage_a"
-    stage_dir.mkdir()
-    (stage_dir / "stage_a_report_amendment1_d67c35665cbe.json").write_text("{}", encoding="utf-8")
-    err = _refusal(lambda: run_module.run(CFG, stage_dir, tmp_path / "out", 50, **_committed(tmp_path)))
+    fx = _build(tmp_path, edits=edits)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
     assert _reason(err) == "stage_a_not_passed"
-    assert "stage_a_report_amendment1_d67c35665cbe.json" in str(err)
+    assert (
+        "run_inputs.json years differ from stage_a_report.json's inputs.years, "
+        "or are not four-digit year strings"
+    ) in str(err)
+    assert not out.exists()
+
+
+def test_an_a1b_only_spec_opens_the_amendment_file_named_by_its_a1b_pin(tmp_path, monkeypatch):
+    _gate_open(monkeypatch)
+    fx = _build(tmp_path)  # a spec without A1d: the A1b path
+    (fx["stage"] / AMENDED).write_text("{}", encoding="utf-8")
+    err = _refusal(lambda: _drive(fx, tmp_path / "out"))
+    assert _reason(err) == "stage_a_not_passed"
+    assert AMENDED in str(err)
 
 
 # --------------------------------------------------------------------------
@@ -460,8 +495,7 @@ def test_tickers_none_publishes_null(tmp_path, monkeypatch):
     _gate_open(monkeypatch)
     fx = _build(tmp_path)
     out = tmp_path / "out"
-    err = _refusal(lambda: run_module.run(CFG, fx["stage"], out, None, **fx["paths"]))
-    assert _reason(err) == "stage_b_stage_not_built"
+    run_module.run(CFG, fx["stage"], out, None, **fx["paths"])
     doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
     assert doc["tickers"] is None
 
@@ -606,6 +640,196 @@ def test_two_a1b_entries_are_not_passed(tmp_path, monkeypatch):
     assert not out.exists()
 
 
+# the A1d path: the new Stage A run, pinned by one A1e entry (bind_pass_receipt on the spec; no run is started)
+
+RERUN_YEARS = ["2021", "2022", "2023", "2024", "2025"]
+A1D_LABEL = "POST-HOC (Amendment A1d, Y0 = 2021)"
+
+
+def _rerun_report(run_hash):
+    return {"schema_version": REPORT_SCHEMA, "status": "passed", "reasons": [],
+            "arm_verdicts": {"Q": "pass", "Q_raw": "fail"},
+            "inputs": {"run_inputs_hash": run_hash, "spec_hash": ORIG, "years": RERUN_YEARS}}
+
+
+def _rerun(tmp, *, report=lambda body: body, run=lambda body: body, spec_edit=None):
+    """A stage-A dir holding the new run's report and run inputs, as their bodies are edited, and the committed spec
+    with one A1e entry pinning them. The pins are the hashes of the bodies written, so a case edits one thing."""
+    stage = tmp / "stage_a"
+    stage.mkdir()
+    run_body = run({**RUN_BODY, "years": RERUN_YEARS})
+    run_hash = content_hash(run_body)
+    report_body = report(_rerun_report(run_hash))
+    _write_doc(stage / RUN, run_body)
+    _write_doc(stage / REPORT, report_body)
+    spec = copy.deepcopy(prereg.load_spec()[0])
+    spec["amendments"].append({"id": "A1e", "stage_a_pins": {
+        "report_content_hash": content_hash(report_body), "run_inputs_content_hash": run_hash, "spec_hash": ORIG}})
+    if spec_edit is not None:
+        spec_edit(spec)
+    return stage, spec
+
+
+def _second_a1e(spec):
+    spec["amendments"].append(copy.deepcopy(spec["amendments"][-1]))
+
+
+def _without_a1e(spec):
+    spec["amendments"] = [a for a in spec["amendments"] if a["id"] != "A1e"]
+
+
+def test_the_committed_spec_refuses_a_dir_that_satisfies_the_a1b_receipt_naming_a1e(tmp_path):
+    fx = _build(tmp_path)  # a directory that would satisfy the old A1b receipt
+    err = _refusal(lambda: receipt_module.bind_pass_receipt(prereg.load_spec()[0], fx["stage"]))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "no A1e entry pins the new Stage A run yet" in str(err)
+
+
+def test_no_a1e_entry_says_the_a1b_pass_no_longer_opens_stage_b(tmp_path):
+    stage, spec = _rerun(tmp_path, spec_edit=_without_a1e)
+    err = _refusal(lambda: receipt_module.bind_pass_receipt(spec, stage))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "no A1e entry pins the new Stage A run yet" in str(err)
+    assert "the A1b pass no longer opens Stage B" in str(err)
+
+
+def test_a1e_binds_the_new_run_and_returns_its_literal_pins_flags_and_the_a1d_label(tmp_path):
+    stage, spec = _rerun(tmp_path)
+    run_hash = content_hash({**RUN_BODY, "years": RERUN_YEARS})
+    report_hash = content_hash(_rerun_report(run_hash))
+    assert receipt_module.bind_pass_receipt(spec, stage) == {
+        "pins": {"original_report_content_hash": report_hash, "run_inputs_content_hash": run_hash,
+                 "original_spec_hash": ORIG},
+        "sources": {"Q": {"deciding": True}, "Q_raw": {"deciding": False}},
+        "label": A1D_LABEL}
+
+
+@pytest.mark.parametrize("kwargs, message", [
+    pytest.param({"report": lambda b: {**b, "inputs": {**b["inputs"], "years": ["2023", "2024", "2025"]}}},
+                 "first year is not walk_forward.y0 2021", id="pinned_run_starts_2023"),
+    pytest.param({"report": lambda b: {**b, "status": "not_passed"}},
+                 "is not passed, or no arm has verdict pass", id="status_not_passed"),
+    pytest.param({"report": lambda b: {**b, "arm_verdicts": {"Q": "fail", "Q_raw": "fail"}}},
+                 "is not passed, or no arm has verdict pass", id="no_arm_pass"),
+    pytest.param({"run": lambda b: {**b, "mode": "smoke"}},
+                 "run_inputs.json is not the full run of the pinned spec", id="run_mode_smoke"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(spec_hash="b" * 64)},
+                 "is not bound to the pinned run inputs and spec", id="spec_hash_mismatch"),
+    pytest.param({"spec_edit": _second_a1e}, "more than one A1e entry pins a Stage A run", id="two_a1e_entries"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1].update(stage_a_pins="x")},
+                 "the A1e entry needs a stage_a_pins mapping", id="pins_not_a_mapping"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].pop("spec_hash")},
+                 "the A1e entry needs a stage_a_pins mapping", id="pin_missing"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(report_content_hash=1)},
+                 "the A1e stage_a_pins values must be str", id="pin_not_a_str"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(extra_pin="x")},
+                 "the A1e stage_a_pins must have exactly the three pin keys", id="pin_extra_key"),
+    pytest.param({"spec_edit": lambda s: s["amendments"][-1]["stage_a_pins"].update(spec_hash="A" * 64)},
+                 "the A1e spec_hash must be 64 lowercase hex characters", id="spec_hash_not_lowercase_hex"),
+    # only the report-to-run-inputs binding can refuse: the report's spec_hash is the pin and the run file is the pinned one
+    pytest.param({"report": lambda b: {**b, "inputs": {**b["inputs"], "run_inputs_hash": "c" * 64}}},
+                 "is not bound to the pinned run inputs and spec", id="report_run_inputs_hash_differs"),
+    # only the run_inputs spec check can refuse: the report binds this altered run file and the spec pin
+    pytest.param({"run": lambda b: {**b, "spec_hash": "d" * 64}},
+                 "run_inputs.json is not the full run of the pinned spec", id="run_inputs_spec_hash_differs"),
+])
+def test_a_new_run_that_fails_the_a1e_binding_is_not_passed(tmp_path, kwargs, message):
+    stage, spec = _rerun(tmp_path, **kwargs)
+    err = _refusal(lambda: receipt_module.bind_pass_receipt(spec, stage))
+    assert _reason(err) == "stage_a_not_passed"
+    assert message in str(err)
+
+
+@pytest.mark.parametrize("value", [2024, 1899, True, "2021"], ids=["after_emit_from", "before_1900", "bool", "str"])
+def test_a_walk_forward_y0_that_is_not_a_valid_int_is_not_passed(tmp_path, value):
+    stage, spec = _rerun(tmp_path, spec_edit=lambda s: s["walk_forward"].update(y0=value))
+    err = _refusal(lambda: receipt_module.bind_pass_receipt(spec, stage))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "walk_forward.y0 must be an int from 1900 to the emit_from year" in str(err)
+
+
+def _rerun_fx(tmp, **kwargs):
+    """_rerun's stage dir and spec, with the spec written as the registered EXP-190_x/spec.yaml and its ledger."""
+    stage, spec = _rerun(tmp, **kwargs)
+    exps = tmp / "exps"
+    (exps / "EXP-190_x").mkdir(parents=True)
+    spec_path = exps / "EXP-190_x" / "spec.yaml"
+    spec_path.write_text(yaml.safe_dump(spec, sort_keys=False), encoding="utf-8")
+    digest = prereg.load_spec(spec_path)[1]
+    ledger = tmp / "LEDGER.csv"
+    lib.ledger_append([_planned("b" * 64) for _ in spec["amendments"]] + [_planned(digest)], path=ledger)
+    paths = {"spec_path": spec_path, "ledger_path": ledger, "run_log_path": tmp / "run_log.jsonl",
+             "experiments_dir": exps}
+    return {"stage": stage, "paths": paths}
+
+
+@pytest.mark.parametrize("kwargs", [
+    pytest.param({"run": _with(years=["2023", "2024", "2025"])}, id="run_starts_2023"),
+    pytest.param({"run": _with(years=["2021", "2022", "2023", "2024"])}, id="run_missing_last_year"),
+    pytest.param({"run": _with(years=["2021", "2022", "2023", "2024", "2025", "2026"])}, id="run_extra_year"),
+    pytest.param({"run": _with(years=["2021", "2023", "2022", "2024", "2025"])}, id="run_reordered"),
+    pytest.param({"run": lambda b: {k: v for k, v in b.items() if k != "years"}}, id="run_no_years_key"),
+    pytest.param({"run": _with(years=None)}, id="run_years_none"),
+    pytest.param({"run": _with(years="2021")}, id="run_years_string"),
+    pytest.param({"run": _with(years=[2021, 2022, 2023, 2024, 2025])}, id="run_years_ints"),
+    pytest.param({"report": _inputs(years=["2021", "2022"])}, id="report_tail_differs"),
+    pytest.param({"run": _with(years=["2021", 2022]), "report": _inputs(years=["2021", 2022])},
+                 id="both_mixed_int"),
+    pytest.param({"run": _with(years=["2021", "x"]), "report": _inputs(years=["2021", "x"])}, id="both_non_year"),
+    pytest.param({"run": _with(years=["2021", None]), "report": _inputs(years=["2021", None])}, id="both_none"),
+    pytest.param({"run": _with(years=["2021", "202"]), "report": _inputs(years=["2021", "202"])},
+                 id="both_three_digits"),
+    pytest.param({"run": _with(years=["2021", "20255"]), "report": _inputs(years=["2021", "20255"])},
+                 id="both_five_digits"),
+])
+def test_driver_refuses_years_that_differ_between_run_inputs_and_report(tmp_path, kwargs):
+    fx = _rerun_fx(tmp_path, **kwargs)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_a_not_passed"
+    assert (
+        "run_inputs.json years differ from stage_a_report.json's inputs.years, "
+        "or are not four-digit year strings"
+    ) in str(err)
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("report", [
+    pytest.param(lambda b: {**b, "inputs": {k: v for k, v in b["inputs"].items() if k != "years"}}, id="years_absent"),
+    pytest.param(_inputs(years=None), id="years_none"),
+    pytest.param(_inputs(years="2021"), id="years_string"),
+    pytest.param(_inputs(years=[]), id="years_empty"),
+])
+def test_driver_refuses_a_report_with_missing_or_malformed_years(tmp_path, report):
+    fx = _rerun_fx(tmp_path, report=report)
+    out = tmp_path / "out"
+    err = _refusal(lambda: _drive(fx, out))
+    assert _reason(err) == "stage_a_not_passed"
+    assert "first year is not walk_forward.y0 2021" in str(err)
+    assert not out.exists()
+
+
+def test_driver_accepts_matching_years_and_publishes_the_a1e_pins(tmp_path, monkeypatch):
+    # the stages after the receipt are stubbed; the F6 gate and the receipt are the real ones
+    monkeypatch.setattr(run_module, "rebuild_quantiles", lambda *args, **kwargs: QUANTILES)
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
+    monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
+    monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
+    fx = _rerun_fx(tmp_path)
+    out = tmp_path / "out"
+    _drive(fx, out)
+    doc = json.loads((out / "stage_b_run_inputs.json").read_text(encoding="utf-8"))
+    run_hash = content_hash({**RUN_BODY, "years": RERUN_YEARS})
+    assert doc["pins"] == {"original_report_content_hash": content_hash(_rerun_report(run_hash)),
+                           "run_inputs_content_hash": run_hash, "original_spec_hash": ORIG}
+    assert doc["sources"] == {"Q": {"deciding": True}, "Q_raw": {"deciding": False}}
+    assert doc["label"] == A1D_LABEL
+
+
 @pytest.mark.parametrize("name", FILES)
 def test_a_stored_file_at_the_size_limit_passes_and_one_byte_more_is_a_resource_limit(tmp_path, monkeypatch, name):
     _gate_open(monkeypatch)
@@ -613,7 +837,7 @@ def test_a_stored_file_at_the_size_limit_passes_and_one_byte_more_is_a_resource_
     limit = max((fx["stage"] / f).stat().st_size for f in FILES) + 100
     monkeypatch.setattr(receipt_module, "MAX_REPORT_BYTES", limit)
     _pad(fx["stage"] / name, limit)
-    assert _reason(_refusal(lambda: _drive(fx, tmp_path / "out"))) == "stage_b_stage_not_built"
+    _drive(fx, tmp_path / "out")
     _pad(fx["stage"] / name, limit + 1)
     out = tmp_path / "out_over"
     err = _refusal(lambda: _drive(fx, out))

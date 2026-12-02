@@ -20,8 +20,12 @@ from engine.v2.data.errors import DataError
 from engine.v2.data.errors import fail as data_fail
 from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError, fail
+from experiments import size_quantile_stage_b_fills as fills
 from experiments import size_quantile_stage_b_quantiles as quantiles_module
 from experiments import size_quantile_stage_b_run as run_module
+from experiments.size_quantile_stage_b_quantiles import sealed_session
+from tests.v2.research import test_size_width_f_quotes as qt
+from tests.v2.research.test_size_quantile_stage_b_fills import wire_plan
 from tests.v2.research.test_size_quantile_stage_b_run import _build, _reason, _refusal
 
 CFG = "unused-sources-config"
@@ -64,15 +68,17 @@ def _orig_edit(arms, inputs):
 
 
 def _setup(tmp, monkeypatch, *, pinned=None, written=None, skip_fit=False, inputs=None, rows=ROWS,
-           labels_edit=None, sealed_edit=None):
+           labels_edit=None, sealed_edit=None, session=True):
     """A stage dir from _build whose original report pins `pinned` while `written` is the file on disk; a fake sealed
-    panel and label reader that record their calls; the F6 gate open and the quantile stage unstubbed."""
+    panel and label reader that record their calls; the F6 gate open and the quantile stage unstubbed. ``session``
+    False leaves sealed_session real, for the tests that open the panel themselves."""
     pinned = _fit() if pinned is None else pinned
     written = pinned if written is None else written
     report_inputs = {"years": ["2023"], "fit_receipt_hashes": {"2023": pinned["content_hash"]},
                      "sealed_binding": BINDING, "evaluation_labels_before": CUTOFF, "evaluation_labels_hash": EVAL_HASH,
                      "b1b2_labels_hash": B1B2_HASH, **(inputs or {})}
-    fx = _build(tmp, edits={"orig": _orig_edit(_arms(rows), report_inputs)})
+    edits = {"run": lambda b: {**b, "years": report_inputs["years"]}, "orig": _orig_edit(_arms(rows), report_inputs)}
+    fx = _build(tmp, edits=edits)
     if not skip_fit:
         (fx["stage"] / "fits").mkdir()
         (fx["stage"] / "fits" / "fit_2023.json").write_text(json.dumps(written, sort_keys=True), encoding="utf-8")
@@ -83,12 +89,16 @@ def _setup(tmp, monkeypatch, *, pinned=None, written=None, skip_fit=False, input
         sealed_edit(sealed)
     if labels_edit:
         labels_edit(labels)
-    calls = []
+    calls, opened = [], []
 
     @contextmanager
-    def fake_open(sources_config):
-        calls.append(("open", sources_config))
-        yield sealed
+    def fake_session(sources_config):
+        def load():
+            if not opened:  # the panel opens on the first load(), as in the real session
+                opened.append(sources_config)
+                calls.append(("open", sources_config))
+            return SimpleNamespace(sealed=sealed)
+        yield load
 
     def fake_labels(sealed_arg, event_ids, labels_before):
         calls.append(("labels", labels_before))
@@ -96,11 +106,17 @@ def _setup(tmp, monkeypatch, *, pinned=None, written=None, skip_fit=False, input
                             columns=["event_id", "absolute_move_pct", "target_available_on"])
 
     monkeypatch.setattr(run_module, "require_f6_complete", lambda spec: None)
-    monkeypatch.setattr(quantiles_module, "open_sealed", fake_open)
+    if session:
+        monkeypatch.setattr(quantiles_module, "sealed_session", fake_session)
+        monkeypatch.setattr(run_module, "sealed_session", fake_session)
     monkeypatch.setattr(quantiles_module, "training_labels", fake_labels)
-    monkeypatch.setattr(run_module, "open_fill_stage", lambda *a, **k: SimpleNamespace(close=lambda: None))
+    monkeypatch.setattr(run_module, "open_fill_stage",
+                        lambda *a, **k: SimpleNamespace(close=lambda: None, sources=SimpleNamespace(plan=None)))
     monkeypatch.setattr(run_module, "enter_twin_p", lambda fill: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "decide_twin_p", lambda *a, **k: {"decisions": None})  # K4 has its own tests
     monkeypatch.setattr(run_module, "exit_twin_p", lambda fill, ids: None)  # K3b has its own tests
+    monkeypatch.setattr(run_module, "exit_scope", lambda *a: {"taken": []})  # K5 has its own tests
+    monkeypatch.setattr(run_module, "score_and_report", lambda *a: {"content_hash": "fake"})  # K5 has its own tests
     return SimpleNamespace(fx=fx, calls=calls, sealed=sealed)
 
 
@@ -138,10 +154,10 @@ def _names(out):
 # --------------------------------------------------------------------------
 
 
-def test_happy_path_publishes_quantiles_after_run_inputs_then_refuses_not_built(tmp_path, monkeypatch, capsys):
+def test_happy_path_publishes_quantiles_after_run_inputs_then_completes(tmp_path, monkeypatch, capsys):
     w = _setup(tmp_path, monkeypatch)
     out = tmp_path / "out"
-    assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    _run(w, out)
     assert sorted(p.name for p in out.iterdir()) == ["stage_b_quantiles.json", "stage_b_run_inputs.json"]
     assert capsys.readouterr().out == ""
     doc = json.loads((out / "stage_b_quantiles.json").read_text(encoding="utf-8"))
@@ -174,7 +190,7 @@ def test_rebuild_returns_the_document_and_the_q_raw_pool_it_published(tmp_path, 
         return seen["result"]
 
     monkeypatch.setattr(run_module, "rebuild_quantiles", capturing_rebuild)
-    assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    _run(w, out)
     result = seen["result"]
     pools = result["pools"]
     assert list(pools) == [("Q_raw", pd.Timestamp("2023-07-01"))]
@@ -188,11 +204,11 @@ def test_a_replay_keeps_the_bytes_and_a_changed_event_date_refuses(tmp_path, mon
     w = _setup(tmp_path, monkeypatch)
     out = tmp_path / "out"
     two = ["stage_b_quantiles.json", "stage_b_run_inputs.json"]
-    assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    _run(w, out)
     first = (out / "stage_b_quantiles.json").read_bytes()
     inputs_first = (out / "stage_b_run_inputs.json").read_bytes()
     before = (out / "stage_b_quantiles.json").stat()
-    assert _reason(_refusal(lambda: _run(w, out))) == "stage_b_stage_not_built"
+    _run(w, out)
     after = (out / "stage_b_quantiles.json").stat()
     assert (out / "stage_b_quantiles.json").read_bytes() == first
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
@@ -345,7 +361,7 @@ def test_memory_error_in_the_label_read_is_a_resource_limit_with_no_artifact(tmp
 
 
 # --------------------------------------------------------------------------
-# open_sealed itself, with the catalog and the panel loader replaced
+# sealed_session itself, with the catalog and the panel loader replaced
 # --------------------------------------------------------------------------
 
 
@@ -356,34 +372,92 @@ class _Conn:
         self.closed = True
 
 
-def _patch_open(monkeypatch, conn, load):
+def _patch_open(monkeypatch, conn, load, opens):
     monkeypatch.setattr(quantiles_module.sources, "_config", lambda path: {
         "spec": "spec.json", "plan_ref": "ref.json", "snapshot_id": "want", "store_root": "s", "catalog": "c"})
-    monkeypatch.setattr(quantiles_module.sources, "_open", lambda cfg: (conn, object()))
+
+    def open_catalog(cfg):
+        opens.append(cfg)
+        return conn, object()
+
+    monkeypatch.setattr(quantiles_module.sources, "_open", open_catalog)
     monkeypatch.setattr(quantiles_module.sources, "_read_json", lambda path, reason: {})
     monkeypatch.setattr(quantiles_module, "experiment_spec_from_document", lambda doc: "spec")
     monkeypatch.setattr(quantiles_module, "from_document", lambda cls, doc: "ref")
     monkeypatch.setattr(quantiles_module, "load_sealed_panel", load)
 
 
-def test_open_sealed_refuses_a_snapshot_mismatch_and_closes_the_connection(monkeypatch):
+def test_sealed_session_opens_nothing_until_load_is_called(monkeypatch):
+    conn, opens, panels = _Conn(), [], []
+    _patch_open(monkeypatch, conn, lambda c, store, spec, ref: panels.append(c), opens)
+    with quantiles_module.sealed_session(CFG):
+        pass
+    assert opens == [] and panels == [] and not conn.closed
+
+
+def test_sealed_session_loads_the_panel_once_and_hands_every_call_the_same_namespace(monkeypatch):
+    conn, opens, panels = _Conn(), [], []
+
+    def load_panel(c, store, spec, ref):
+        panels.append(c)
+        return {"snapshot": SimpleNamespace(snapshot_id="want"), "binding": BINDING}
+
+    _patch_open(monkeypatch, conn, load_panel, opens)
+    with quantiles_module.sealed_session(CFG) as load:
+        first, second = load(), load()
+        assert first is second and first.conn is conn and first.cfg["snapshot_id"] == "want"
+        assert first.sealed["binding"] == BINDING
+        assert len(opens) == 1 and len(panels) == 1
+    assert conn.closed
+
+
+def test_sealed_session_refuses_a_snapshot_mismatch_and_closes_the_connection(monkeypatch):
     conn = _Conn()
-    _patch_open(monkeypatch, conn, lambda c, store, spec, ref: {"snapshot": SimpleNamespace(snapshot_id="other")})
+    _patch_open(monkeypatch, conn, lambda c, store, spec, ref: {"snapshot": SimpleNamespace(snapshot_id="other")}, [])
     with pytest.raises(OpsError) as exc:
-        with quantiles_module.open_sealed(CFG):
-            pass
-    assert exc.value.code == "EXPERIMENT_IDENTITY_CONFLICT" and exc.value.problem.details["reason"] == "snapshot_mismatch" and conn.closed
+        with quantiles_module.sealed_session(CFG) as load:
+            load()
+    assert exc.value.code == "EXPERIMENT_IDENTITY_CONFLICT" and exc.value.problem.details["reason"] == "snapshot_mismatch"
+    assert conn.closed
 
 
-def test_open_sealed_maps_a_catalog_error_to_unavailable_and_closes_the_connection(monkeypatch):
+def test_sealed_session_maps_a_catalog_error_to_unavailable_and_closes_the_connection(monkeypatch):
     conn = _Conn()
 
     def broken(c, store, spec, ref):
         raise sqlite3.Error("catalog gone")
 
-    _patch_open(monkeypatch, conn, broken)
+    _patch_open(monkeypatch, conn, broken, [])
     with pytest.raises(OpsError) as exc:
-        with quantiles_module.open_sealed(CFG):
-            pass
+        with quantiles_module.sealed_session(CFG) as load:
+            load()
     assert exc.value.code == "RESOURCE_UNAVAILABLE" and exc.value.problem.details["reason"] == "catalog_unavailable"
     assert conn.closed
+
+
+# --------------------------------------------------------------------------
+# one sealed load for the quantile stage and the fill inputs, through the real session, rebuild and load_sources
+# --------------------------------------------------------------------------
+
+
+def test_one_sealed_load_serves_the_quantile_stage_and_the_fill_inputs_and_frees_the_rows(tmp_path, monkeypatch):
+    w = _setup(tmp_path, monkeypatch, session=False)
+    closed = wire_plan(monkeypatch, qt._plan(("j1", "TST", "2023-07-09", "2023-07-12")), w.sealed["events"])
+    loads = []
+
+    def panel(conn, store, spec, ref):
+        loads.append(conn)
+        return {**w.sealed, "repository": "REPO", "snapshot": SimpleNamespace(snapshot_id="snap-cfg"),
+                "as_of_month": "2025-01", "rows": ["R"]}
+
+    monkeypatch.setattr(quantiles_module, "load_sealed_panel", panel)
+    out = tmp_path / "out"
+    out.mkdir()
+    with sealed_session(CFG) as load:
+        doc = quantiles_module.rebuild_quantiles(load, w.fx["stage"], out, w.fx["pins"], w.fx["digest"])
+        src = fills.load_sources(load)
+        assert "rows" not in load().sealed
+        assert list(src.plan["event_id"]) == ["j1"]
+        src.close()
+    assert len(loads) == 1 and set(closed) == {"conn"}
+    assert doc["document"]["inputs"]["sealed_binding"] == BINDING
