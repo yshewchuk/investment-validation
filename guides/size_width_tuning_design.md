@@ -54,7 +54,7 @@ C versus B tests whether a smoother simulated objective beats one real path. **A
 
 ## 7. Success rule and the proposed board rule (written before any run)
 
-Candidate X in {A, B, C, D, E} **passes** iff **(a)** its seven-structure $200,000 account return at `marks_mid` beats production's (`k = 1`) in **each** of 2025, 2023H2 and 2024 (each inner half starts a fresh account), **and (b)** its fills are comparable: X's **breakeven alpha** (the alpha at which mean return per trade crosses zero over the alpha ladder {0, 0.25, 0.5, 0.75, 1}, `engine.evaluate.breakeven_alpha_from_sweep`, the measure EXP-187 reported; no crossing reads 0.0 if always positive, 1.0 if always negative) is no more than production's **+ 0.05 in 2025**. The 0.05 margin is my judgement call, adjustable by the user. Breakeven alpha is reported for all periods; the harsh alpha-0 result is reported, not a gate. Guard: in 2025 X's stand-alone account (T6) at mid must not lose to production in more than 2 of 7 structures. 2023H2 and 2024 are in-sample for A, B, D (and for C's error model). 2025 is **not an independent evaluation**: the factors were not fitted on it, but its results were seen before this design, and it decides which candidate passes and is recommended, so the 2025 return of the recommended candidate is selection-biased upward and the fallback test of 12.4 inherits that. The recommendation is therefore evidence for the user's board decision, not a validated result; independent confirmation is the forward period after the data end (not read here), monitored after any board change.
+Candidate X in {A, B, C, D, E} **passes** iff **(a)** its seven-structure $200,000 account return at `marks_mid` beats production's (`k = 1`) in **each** of 2025, 2023H2 and 2024 (Amendment 3 widens this to every scored period, A3.2) (each inner half starts a fresh account), **and (b)** its fills are comparable: X's **breakeven alpha** (the alpha at which mean return per trade crosses zero over the alpha ladder {0, 0.25, 0.5, 0.75, 1}, `engine.evaluate.breakeven_alpha_from_sweep`, the measure EXP-187 reported; no crossing reads 0.0 if always positive, 1.0 if always negative) is no more than production's **+ 0.05 in 2025**. The 0.05 margin is my judgement call, adjustable by the user. Breakeven alpha is reported for all periods; the harsh alpha-0 result is reported, not a gate. Guard: in 2025 X's stand-alone account (T6) at mid must not lose to production in more than 2 of 7 structures. 2023H2 and 2024 are in-sample for A, B, D (and for C's error model). 2025 is **not an independent evaluation**: the factors were not fitted on it, but its results were seen before this design, and it decides which candidate passes and is recommended, so the 2025 return of the recommended candidate is selection-biased upward and the fallback test of 12.4 inherits that. The recommendation is therefore evidence for the user's board decision, not a validated result; independent confirmation is the forward period after the data end (not read here), monitored after any board change.
 
 **Recommendation among passers (fixed now).** Fewest fixed factors first: A (1), D (2), then C, then B (7 each; C first because its objective is less noisy, fixed now, not chosen from 2025), then E (a per-event rule, not a fixed factor; adopting it would mean the rule "pick `k` maximising `exp_pnl_sim` per event"). None passing: **recommend no change**. The recommendation is a **proposed board width rule**: divisors `divisor / k_s` (`divisor / k` for A, per group for D), with T3's flatness (a flat curve argues for leaving the board alone) and the declined share per structure at each proposed `k`.
 
@@ -107,7 +107,7 @@ New `size_width_*` modules only; `size_pnl_*` is imported unchanged.
 
 **12.3 (b) Nearest-feasible fallback.** Arm `fallback`, run for each `phi`, on the recommended candidate's factors from section 7 (`k = 1` when no change is recommended) and also at `k = 1`. A candidate declined `ladder_too_coarse` (not `structure_unresolved`, a missing fact, nor `width_declined`, `negative_floor`, `entry_not_debit`) is retried at widths `target * rho`, `rho` stepping by 0.05 over the structure's tolerance band relative to the arm's target (`k` band divided by the arm's `k`), nearest first (smallest `|log rho|`, smaller `rho` on ties). Each trial width must lie inside `[WIDTH_MIN, WIDTH_MAX]`; `rho` never leaves the band. The first `rho` whose snapped geometry has distinct legs, passes the zero-floor re-check and gives a debit entry is used; none: declined as today. Gate, cutoff (recovered scores join the history), marks, exit and accounts are unchanged; `rho` never looks at P&L or labels. T9, per `phi`, structure and tier: the band, declined candidates, recovered, recovered share, `rho` distribution, and recovered trades' return and P&L at `marks_mid` **against trades already taken**, and the account with versus without the fallback.
 
-**12.4 Outputs and the adoption rule (pre-stated).** (i) A **recommended tolerance band per structure** at the chosen `phi`. (ii) **The `phi` is chosen from 2023-24 only (2025 never selects it), by this rule fixed now:** the **widest** (smallest) `phi` in {0.80, 0.90, 0.95} whose recovered trades' mean return per trade at `marks_mid` is not below the taken trades', pooled over 2023-24 on the 12.3 factors, with at least 100 recovered trades in 2023-24; none qualifies: `insufficient_recovery`, answer no. (iii) **Fallback adoption, yes or no, names that `phi`:** **yes** iff, at that `phi` and on the factors of 12.3, the `fallback` arm's account at `marks_mid` exceeds the same arm without it in each of 2025, 2023H2 and 2024, **and** its 2025 breakeven alpha is no more than the no-fallback arm's + 0.05. Otherwise no. The 100-trade floor is my judgement call. The board change is the user's separate decision, with the DYN-SV chooser review; EXP-188 is rerun if the widths or the fallback change.
+**12.4 Outputs and the adoption rule (pre-stated).** (i) A **recommended tolerance band per structure** at the chosen `phi`. (ii) **The `phi` is chosen from 2023-24 only (2025 never selects it), by this rule fixed now:** the **widest** (smallest) `phi` in {0.80, 0.90, 0.95} whose recovered trades' mean return per trade at `marks_mid` is not below the taken trades', pooled over 2023-24 on the 12.3 factors, with at least 100 recovered trades in 2023-24; none qualifies: `insufficient_recovery`, answer no. (iii) **Fallback adoption, yes or no, names that `phi`:** **yes** iff, at that `phi` and on the factors of 12.3, the `fallback` arm's account at `marks_mid` exceeds the same arm without it in each of 2025, 2023H2 and 2024 (Amendment 3: every scored period, A3.2), **and** its 2025 breakeven alpha is no more than the no-fallback arm's + 0.05. Otherwise no. The 100-trade floor is my judgement call. The board change is the user's separate decision, with the DYN-SV chooser review; EXP-188 is rerun if the widths or the fallback change.
 
 **12.5 Failure semantics.** A non-positive peak: `no_positive_peak` (no band or fallback for that structure). No feasible `rho` in the band: declined as today, counted `fallback_infeasible`. Under 100 recovered trades in 2023-24 for every `phi`: `insufficient_recovery`, answer no. A realised width not computable (a leg missing): left out of T8, counted `deviation_unavailable`, never imputed. The geometry search is dot products on the existing ladder table (R2) with no randomness (R3). The `tuning_band` receipt is atomic and immutable (R4); `fallback` refuses without it (`tuning_receipt_missing`); bands are frozen from 2023-24 and no label or P&L enters the choice of `rho` (R6).
 
@@ -212,3 +212,133 @@ W7a1-W7d are tested with F selected by injection or a fixture spec on synthetic 
 Re-split (supervisor, user 2026-11-26): W7e (spec and runbook) starts at once, in parallel with W7a1/W7a2, because it is the only CodeRabbit slice; W7d runs in parallel with W7b1 after W7a3; W7c1 in parallel with W7b2 after W7b1; W7c2 after W7b2. The run starts after W7b2, W7d and W7e; the report stage is re-run once W7c2 lands. A merged spec selects nothing before the supervisor registers the PLANNED row.
 
 **Report inputs.** The report stage reads no sources. So before the run starts, the run stages must write, and bind by hash in a stage receipt, every input of every W7c1 and W7c2 table and diagnostic (this amendment and F design section 8). For A1.3's exit concession that includes, per taken trade, the exit value at `V`, `proceeds_F`, `debit_F` and the rung-3 and `unpriceable` exclusion flags. W7c1 and W7c2 read only stored, receipt-bound outputs. If any input is not so stored, the run waits until W7c2 has landed and the run stages write it.
+
+## Amendment 3 (2026-11-30): widen to 2016-2025
+
+**Status: draft until its blockers land.** All values are filled (chain, W0a, W0b, E1, `seal_id`); the PLANNED row waits for this PR's merge and the report blockers (A3.6). This section applies `guides/experiment_widening_design.md` ("widening design") to EXP-189; the `A3` entry of `spec.yaml` is the hashed text. Where it conflicts with sections 1-12, Amendment 1 or Amendment 2, it governs the widened run only.
+
+### A3.1 Labelling and decisions
+
+**Post-hoc:** 2023-2025 results were seen; nothing is blind. Registered rows, receipts and reports stay and reproduce from pinned commits. Label: "POST-HOC (Amendment 3, widened years 2016-2025)". Widening design section 9: the user's Q3 decision of 2026-11-29 (issue #3219) replaces its default. A pre-2023 M0 forecast counts only if its weights were fitted on data dated before the event (walk-forward per fold); failing years are named and must not pass; feature and configuration look-ahead is accepted and printed. Q1 and Q4-Q10 take their defaults: EXP-189 on the sealed, unrun v15 through the pre-selection binding (Q1), entry at the last pre-print close (Q4), every scored period in sign rules (Q6).
+
+### A3.2 What changes
+
+| Item | Registered | Amendment 3 |
+| --- | --- | --- |
+| Pools, error-model fit, fake history | from 2023-01 | from 2016-01-01 |
+| Inner (tuning, curves, bands, `phi`) | 2023H2-2024 | 2016H2-2024 |
+| Outer | 2025 | 2025 (not blind) |
+| Scored periods | 2023H2, 2024, 2025 | 2016H2, each year 2017-2024, 2025 |
+| Success (a) and fallback account test | each of three periods | each of ten periods |
+| Breakeven alpha tests, 2-of-7 guard | 2025 | 2025 |
+| Sources | selected search | `selection_binding: pre_selection`: sealed, unrun v15, M0 only, read-only catalog |
+| Model A re-import | `orats_smoothed_vol_v4` | `orats_smoothed_vol_v5` |
+
+`spec.yaml` edits two values in place, the top-level `windows` (new shape) and the A2 block's `fill_model.reingest`, and adds `selection_binding`. `preregistered_original` keeps both old values; restoring them, removing `selection_binding` and `preregistered_original` and dropping the A3 entry reproduces the Amendment 2 hash (tested). The A1 block keeps v4. `preregistered_at` is unchanged. Other registered text naming years is superseded by the A3 entry's `changes`, not edited.
+
+**Unchanged:** arms, `k` grid, fake `N` and seeds, M0, account, objective, tie and edge rules, the trade and recovery floors (not scaled to the longer window), margins, `phi` rule, model A constants and guard, `spread050`, report tables, stage order.
+
+`fvf_id` is unchanged by the re-import (`experiments/fair_value_run.py` hashes five F source files and `MIN_MEANINGFUL_COST` only).
+
+**Printed caveats** (A3 `report_caveats`; printed once #3356 lands): the store changed, so overlapping periods need not match registered runs; M0's features and hyperparameters used later data; a month's M0 model may train on a label printed after an early-month entry (W0b counts these); model A's fills postdate every period and its v4-fitted constants are not refitted; v5's dedup may change 2023-25 values.
+
+### A3.3 Values from the checks
+
+Filled 2026-12-01 and 2026-12-02 from the supervisor's pulled run directory `v2wide3_aws`, the W0a and W0b outputs and the E1 coverage read (all run by the supervisor).
+
+**E1, re-import** (supervisor). `tools/orats_smoothed_vol.py --raw-root data/raw/fetch --out data/experiment/orats_smoothed_vol_v5 --work-dir <fresh work dir>` under `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 --max-swap-gb 3 --` (`/root/rebuild-logs/widen/reimport_v5.sh`, tool commit `a7989918e`) exited 0 in 6,165 s with peak RSS 4,080 MB and units equal to v4's. Pinned: manifest sha256 `7d29ab0924347498deb865f4f6b1743ec78c875ffa222b0ca660ac1486e4cbff`. Coverage read (supervisor, light): every month 2016-2025 has quote and rate rows with no nulls in smvVol, stockPrice, iRate5wk and iRateLt.
+
+**Zero smvVol (user decision 2026-12-02, option A).** smvVol is 0 on a share of quote rows from 2017-02 to 2020-07 (row share by year: 2016 0.0%, 2017 33.0%, 2018 92.5%, 2019 87.4%, 2020 53.2%, 2021-2025 0.0%; within 2020, Jan-Jul 76-96% per month, Aug 6%, Sep on 0%); v4 shows the same zeros, so the cause is upstream and there is no re-import. The code path stays: `fair_value_inputs.py:278-279` makes `<= 0` missing; an expiry with any missing fit-set vol uses the chain-fitted smile (`fair_value_legs.py:138-147`); a failed fit is `no_fair_value` (entry non-trade `f_no_fair_value`, exit `exit_fair_mid`). No floor, exclusion or new recipe. The report prints, per year, the vol-source shares (smvVol vs smile) and the `f_no_fair_value` counts (issue #3451). About 18,100 events in 2017-2020 use the smile (estimate: chain-key events times row share).
+
+**Chain** (run 2026-12-01; files in `v2wide3_aws`):
+
+| Value | Read from | Value |
+| --- | --- | --- |
+| Source snapshot, generation, scope | `capture_manifest.json` | `snap_566ee073…`, 108, shadow (manifest `sha256:dcf840cd…`) |
+| Pinned commit | `capture_manifest.json` | `cfb03f163a44…` |
+| `snapshot_id` (bounds child) | `config15.json` | `snap_45f4e5f87eb9c7de0006e7d93fa807b4` |
+| `crush_snapshot_id` | `config15.json` | `snap_9f4e70aaadb766e25729153d33bc2f80` |
+| `production_hash` | `config15.json` | `sha256:a185a955…9996` |
+| v15 experiment id | `spec.json` | `super-size-v15-wide-r1129a` |
+| `plan_id` | plan seal, W0a inputs | `sha256:ab18ae1c…819f` |
+| `registration_id` | plan anchor `run_id` | `native_234907aa…dbd23c` |
+| `panel_id` | W0a inputs | `sha256:53f69e48…8d23` |
+| `seal_id` | content hash of the `driver-seal` record (the sources binding's value; equals the seal step's `driver_id`) | `sha256:f4523fce…83a4` |
+| Event count, `events_sha` | `event_ids.txt`, `events_sha.txt` | 139,103; `sha256:8d333b83…870a` |
+
+Widening design section 1.1 names source generation 106; the capture manifest records 108, after `price_history` and `computed_moves` were added, so the report states 108. The full ids are in the A3 spec entry.
+
+**W0a** (coverage; `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 -- python3 -m experiments.widen_coverage --sources-config config15.json --out coverage.json`; `coverage.json` content hash `sha256:ecef466a…c3da`). No year is below the 0.45 floor. The forecast and crush columns count events with **both** tier-4 predictions (and then a crush label) on top of both chain keys; shares are of all events. The ten rows sum to 99,770 events; the other 39,333 of the 139,103-event list fall outside 2016-2025 (`dropped.outside_years`). Roughly 30-47% of events have no usable forecast (`forecast_missing`), see issue #3155.
+
+| Year | Events | With both chain keys (share) | Also both forecasts (share) | Also crush label (share) |
+| --- | --- | --- | --- | --- |
+| 2016 | 7,254 | 5,825 (0.803) | 3,950 (0.545) | 3,950 (0.545) |
+| 2017 | 7,769 | 6,192 (0.797) | 4,588 (0.591) | 4,587 (0.590) |
+| 2018 | 8,731 | 6,625 (0.759) | 5,186 (0.594) | 5,186 (0.594) |
+| 2019 | 9,109 | 6,968 (0.765) | 5,400 (0.593) | 5,400 (0.593) |
+| 2020 | 9,441 | 7,258 (0.769) | 5,003 (0.530) | 5,002 (0.530) |
+| 2021 | 10,570 | 8,425 (0.797) | 5,877 (0.556) | 5,875 (0.556) |
+| 2022 | 11,245 | 9,600 (0.854) | 6,402 (0.569) | 6,392 (0.568) |
+| 2023 | 11,705 | 10,219 (0.873) | 7,138 (0.610) | 7,134 (0.609) |
+| 2024 | 11,897 | 10,502 (0.883) | 7,862 (0.661) | 7,862 (0.661) |
+| 2025 | 12,049 | 10,727 (0.890) | 8,420 (0.699) | 8,312 (0.690) |
+
+**W0b** (tier-4 out of sample; `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 -- python3 -m experiments.tier4_oos_check --catalog <catalog> --store-root <store_root> --snapshot-id <snapshot_id> --out tier4_oos.json`, values from `config15.json`; receipt sha256 `b5fe4ec9…c0c0`). **Status `pass`**, `failed_years` empty for both producers, no fold-row failure, no refit mismatch over 1e-6, 132 folds each, legacy equality `not_needed`. Rows checked: `pred_abs_move` 76,141 (champion `size_v1_4`), `pred_iv_crush_30` 70,885 (`iv_crush_v1_gbm`).
+
+Late labels are a caveat, not a failure: in each year some months' models train on labels printed after an early-month event's entry close. Per year, folds with any late label of 12; late training rows (the bound, min = max here); events in those folds' late window:
+
+| Year | `pred_abs_move`: folds, rows, events | `pred_iv_crush_30`: folds, rows, events |
+| --- | --- | --- |
+| 2015 | 11, 412, 129 | 11, 396, 121 |
+| 2016 | 8, 382, 350 | 8, 366, 324 |
+| 2017 | 7, 406, 593 | 7, 388, 563 |
+| 2018 | 9, 590, 700 | 9, 566, 655 |
+| 2019 | 8, 889, 509 | 8, 835, 468 |
+| 2020 | 11, 605, 392 | 11, 563, 373 |
+| 2021 | 10, 570, 421 | 10, 534, 401 |
+| 2022 | 8, 435, 699 | 8, 406, 669 |
+| 2023 | 9, 651, 966 | 9, 585, 901 |
+| 2024 | 11, 1,116, 832 | 10, 1,064, 799 |
+| 2025 | 11, 939, 428 | 10, 897, 405 |
+
+**Run cost (parallelisation, AGENTS.md).** Not offered; `workers` stays 1. Only the fake's 20 seeded draws and the per-structure sweeps are independent. Each month's pool and trailing cutoff need every earlier month, so months are serial; the inner stage holds all quarter chunks in memory (about 5 GB seen, more with 34 quarters), so each worker would need its own copy, which the 6.5 GB cap rules out. Month-freeze order (R6) and receipt writing are single-writer tails. The draws' share of wall time is unmeasured; the smoke run records per-stage timings, and a `workers` option is a separate slice only if the draws dominate.
+
+### A3.4 Failure semantics (R1-R6)
+
+Section 8, A1.7 and Amendment 2's refusals stand.
+
+- **R1 order:** prereg guard; spec and `windows` (`INVALID_EXPERIMENT_SPEC`, `windows_invalid`); bounded run; sources under pre-selection (`pre_selection_non_m0`; a missing selection never switches modes); identity; snapshot; tables; population; F pins (`table_absent` for any unpinned month the stage needs, before a quote read or write). An unfilled manifest hash refuses `manifest_binding`.
+- **R2:** a late failure publishes no summary or report; completed receipts stay. A missing report period refuses `report_period_missing`, never drops.
+- **R3:** no new randomness. **R5:** Amendment 2's model and variant ids.
+- **R4:** inputs receipts bind the `windows` block, v15 plan, panel and snapshot ids and the fill-model fields with v5 hashes; changed input refuses.
+- **R6:** each outer month is written before its labels are read; outer follows frozen tuning.
+- **Logging:** the existing stage, month and quote-file `done/total`, rate, ETA and RSS lines on stderr.
+
+Registration refusals are unchanged. The guard expects four EXP-189 PLANNED rows, the new one last, so on a merged A3 spec every stage refuses `planned_row_ambiguous` until the supervisor appends it. Registered reruns use their pinned commits.
+
+### A3.5 Artifacts
+
+| Artifact | Producer | Schema |
+| --- | --- | --- |
+| `capture_manifest.json` | E2 | `widen_capture.v1` |
+| event list, crush snapshot, plan, seal, panel, `config15.json`, `expected.json` | chain | existing |
+| `coverage.json` | W0a | `widen_coverage.v1` |
+| `tier4_oos.json` | W0b | `tier4_oos.v1` |
+| `smvvol_pins` | E1 | `{files, manifest_sha256}` |
+| stage receipts, months, `e_choices/`, raw report rows, report | the run | existing; inputs receipts add `windows` |
+
+Undefined diagnostics stay raw rows, computed at report time, blocking nothing.
+
+### A3.6 Split list and run order
+
+This slice (P2) adds the amendment's spec and text to the end-to-end path; no production code. These must land before the PLANNED row. Each keeps A3.4 and widening design section 8, with synthetic tests and independent oracles.
+
+| Slice | Path added; failure semantics | Code / test / doc lines (estimates) | After |
+| --- | --- | --- | --- |
+| #3279 | Outer stage under `windows`; until then it refuses `outer_windows_unsupported` before the stage loads inputs or writes; no partial summary | 110 / 140 / 5 | W3a |
+| #3456, #3458 | Outer success verdict, fallback adoption and success table take their period names from the windows; registered output unchanged; an absent period is a refusal, not a KeyError | 60 / 80 / 0 | #3279 |
+| #3330 | Report captions from the windows; registered text unchanged; no new refusal | 100 / 110 / 5 | W3b |
+| #3356 | A3 label and `report_caveats` in the report; a report whose inputs do not bind the selected model still refuses | 60 / 80 / 5 | #3330 |
+| #3451 | Report prints per-year vol-source shares and `f_no_fair_value` counts, from counts the run stages store (raw rows, one stage receipt); no floor or exclusion | 120 / 130 / 5 | #3330 |
+
+(W0a's forecast and label counts, #3217, and W0b's legacy stage, #3219, have landed and run.) Then: review and merge; the supervisor appends the PLANNED row; the 50-ticker `--no-ledger` smoke (A1.9 step 3's rule on v15's plan tickers, same seed string, all stages, fresh `/tmp` out-dir); then the full run from that commit in a fresh out-dir, with `--f-pins <pins.json> --f-quotes experiments.size_width_f_chains:build_f_quotes` added to the runbook's commands (`guides/size_width_runbook.md`); `pins.json` holds the v5 manifest hash and per-file hashes (`smvvol_pins`). One heavy job at a time, never beside the nightly. Estimate 20-30 h at about 5 GB (unmeasured), plus any required `spread050` run. Never register while a run from older code has stages left.

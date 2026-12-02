@@ -54,15 +54,48 @@ objective: "stand-alone cash-secured $200,000 account return at marks_mid (alpha
 tie_rule: "within one standard error of the best: k nearest 1, then the smaller"
 min_trades: 300
 windows:
-  inner_years: [2023, 2024]
+  data_start: "2016-01-01"
+  emit_from: "2016-07-01"
+  inner_end: "2025-01-01"
   outer_year: 2025
-  burn_in: "scoring from 2023H2"
+  periods:
+    - {name: "2016H2", start: "2016-07-01", end: "2017-01-01"}
+    - {name: "2017", start: "2017-01-01", end: "2018-01-01"}
+    - {name: "2018", start: "2018-01-01", end: "2019-01-01"}
+    - {name: "2019", start: "2019-01-01", end: "2020-01-01"}
+    - {name: "2020", start: "2020-01-01", end: "2021-01-01"}
+    - {name: "2021", start: "2021-01-01", end: "2022-01-01"}
+    - {name: "2022", start: "2022-01-01", end: "2023-01-01"}
+    - {name: "2023", start: "2023-01-01", end: "2024-01-01"}
+    - {name: "2024", start: "2024-01-01", end: "2025-01-01"}
+    - {name: "2025", start: "2025-01-01", end: "2026-01-01"}
+selection_binding: "pre_selection"
 success_rule: "(a) the seven-structure $200,000 account return at marks_mid beats production's (k = 1) in each of 2025, 2023H2 and 2024; (b) breakeven alpha is at most production's + 0.05 in 2025; guard: not losing to production in more than 2 of 7 structures in 2025."
 tolerance_bands:
   phi: [0.80, 0.90, 0.95]
 fallback:
   rho_step: 0.05
   min_recovered_trades: 100
+preregistered_original:
+  note: "Amendment 3 edits two registered values in place; the registered text is kept here. Removing selection_binding and preregistered_original, restoring these two values and dropping the A3 entry reproduces the Amendment 2 spec hash."
+  windows:
+    inner_years: [2023, 2024]
+    outer_year: 2025
+    burn_in: "scoring from 2023H2"
+  a2_fill_model_reingest:
+    path: "data/experiment/orats_smoothed_vol_v4"
+    tool_version: "4"
+    manifest_sha256: "17ecc75e84d2e261900eccc3ad79a1cbd065af2d58eabdfebfd49dd75001f75d"
+    manifest_units:
+      iRate5wk: "percent"
+      iRateLt: "percent"
+      borrow30: "percent"
+      borrow2yr: "percent"
+      divAmt: "dollars_per_share"
+      annIdiv: "dollars_per_share"
+      annActDiv: "dollars_per_share"
+      divDate: "date"
+      assetType: "code"
 amendments:
   - id: "A1"
     title: "Amendment 1 (2026-11-25): fair-value fills (model F); post-hoc revision by the user, guides/size_width_tuning_design.md, section 'Amendment 1'"
@@ -119,9 +152,9 @@ amendments:
       vol_scale: 1.0
       rate_scale: 0.01
       reingest:
-        path: "data/experiment/orats_smoothed_vol_v4"
+        path: "data/experiment/orats_smoothed_vol_v5"
         tool_version: "4"
-        manifest_sha256: "17ecc75e84d2e261900eccc3ad79a1cbd065af2d58eabdfebfd49dd75001f75d"
+        manifest_sha256: "7d29ab0924347498deb865f4f6b1743ec78c875ffa222b0ca660ac1486e4cbff"
         manifest_units:
           iRate5wk: "percent"
           iRateLt: "percent"
@@ -220,4 +253,60 @@ amendments:
       planned_rows: "Three EXP-189 PLANNED rows: the original, Amendment 1 and this one, last. The supervisor appends the third after this entry, the model A code (with its raw-row columns) are on main. No agent writes experiments/LEDGER.csv."
       smoke: "Amendment 1's no-ledger smoke (design A1.9 step 3: the same 50-ticker rule, all stages, fresh /tmp out-dir), run under model A before the full run. No smoke result tunes a constant or a rule."
       full_run: "All stages in a fresh out-dir; no earlier receipt, month file or tuning is reused or deleted."
+  - id: "A3"
+    title: "Amendment 3 (2026-11-30): widen to the backfilled years 2016-2025; guides/size_width_tuning_design.md, section 'Amendment 3'"
+    status: "DRAFT: all values filled; the PLANNED row waits for the merge and the report blockers below."
+    post_hoc: true
+    post_hoc_note: "Written after the 2023-2025 results of earlier EXP-189 and EXP-188 runs had been seen. Not a pre-registered test; nothing in it is blind, 2025 included. Registered rows, receipts and reports stay and reproduce from their pinned commits."
+    label: "POST-HOC (Amendment 3, widened years 2016-2025)"
+    decisions_by:
+      user: "2026-11-28: widen all four experiments on a re-captured store. 2026-11-29 (replaces the default): pre-2023 M0 forecasts count only if their weights were fitted before the event; failing years must not pass and receipt names them; feature look-ahead accepted and printed."
+    design: "guides/experiment_widening_design.md"
+    changes: "Windows (inner 2016H2-2024, outer 2025, pools from 2016-01-01), selection_binding (pre_selection: sealed, unrun v15, M0 only), the research store and model A's re-import to v5. Where earlier text names 2023-24, read the inner window; where it names 2025, 2023H2 and 2024, read every period in windows.periods. Conditions on 2025 alone stay on 2025. Inputs receipts also gain the windows block and the v15 plan, panel and snapshot ids (R4)."
+    supersedes: {success_rule: "Condition (a) and the fallback account test are judged in every period of windows.periods, not each of 2025, 2023H2 and 2024; conditions on 2025 alone stay on 2025.", fill_dates: "Amendment 2's statement that the fills postdate every test period (2023H2, 2024, 2025) extends to all ten periods 2016H2-2025: model A's fills postdate every scored period."}
+    unchanged: ["arms", "k grid", "fake N, seeds and seed tag", "M0", "account policy", "objective and selection rules", "tie and edge rules", "min_trades and min_recovered_trades", "breakeven-alpha margins and the 2-of-7 guard", "tolerance bands, phi and fallback adoption rules", "model A constants, fvf_id, entry guard and exit rules", "the spread050 rule", "report tables", "no-ledger smoke", "stage order and run outputs", "preregistered_at"]
+    reingest_note: "fvf_id does not depend on the re-import; model A's constants are not refitted. v5 dedup may change 2023-25 values. Per-file hashes pass as --f-pins."
+    report_caveats: ["post-hoc under Amendment 3", "the research store changed (full re-capture), so overlapping periods need not match the registered runs", "M0's features and hyperparameters were chosen with later data", "a month's M0 model may train on a label printed after an early-month event's entry close", "the model A fills postdate every period", "smvVol is zero on a share of quote rows from 2017-02 to 2020-07 (2017 33.0%, 2018 92.5%, 2019 87.4%, 2020 53.2%; within 2020 Jan-Jul 76-96% per month, Aug 6%, Sep on 0%), so those expiries mostly price on the chain-fitted smile"]
+    data_gates:
+      chain:
+        status: "run 2026-12-01 (supervisor); pulled run directory v2wide3_aws"
+        source: {snapshot_id: "snap_566ee073136116ed428dbd1b0d2cd49e", generation: 108, scope: "shadow", manifest_hash: "sha256:dcf840cdb9b91bcd056b824b569ccc1d2da120e1e9415a87bc2a311861e0febc", note: "the design text names generation 106; the capture manifest records 108, after price_history and computed_moves were added"}
+        pinned_commit: "cfb03f163a4469577cc215f82b1db6c4448e81a9"
+        snapshot_id: "snap_45f4e5f87eb9c7de0006e7d93fa807b4"
+        crush_snapshot_id: "snap_9f4e70aaadb766e25729153d33bc2f80"
+        production_hash: "sha256:a185a9558e5952e19c04e7077af0012f385fe4afe937728fd80db51288d89996"
+        v15_experiment_id: "super-size-v15-wide-r1129a"
+        plan_id: "sha256:ab18ae1cd14d69960db80c2ed512eb78916bc1fa7fbf017e8e5037e7232e819f"
+        registration_id: "native_234907aac084a6930e2a04aef29f3089f9058b641592a47a2afb18dbe2dbd23c"
+        panel_id: "sha256:53f69e485eaeb432d388a454601a53999dc441de593e66413d9a3378e6208d23"
+        seal_id: "sha256:f4523fcecc07c4d2371f637bf0cd89d0abb37653f0ff12888e068d440ae983a4"
+        event_count: 139103
+        events_sha256: "sha256:8d333b8349669637e51da1e21839faad4fdb0cf5645ebf045c09e7a77913870a"
+      w0a:
+        status: "pass"
+        rule: "a year with chain share under 0.45 goes to the user before any PLANNED row; no window moves"
+        coverage_content_hash: "sha256:ecef466add51a2e25555d11617259bfe7734f7849f61512bf892114be620c3da"
+        coverage_file_sha256: "ea6c010953ef4ad8e11362c3531602fd29c826b9568bd77b426e710aad13d6e4"
+        years_below_floor: []
+        chain_share_range: "0.759 (2018) to 0.890 (2025)"
+        forecast_columns: "count events with BOTH tier-4 predictions"
+      w0b:
+        status: "pass"
+        rule: "status must be pass; failed_years or an incomplete receipt blocks the PLANNED row and goes to the user"
+        receipt_file_sha256: "b5fe4ec941c5ea5783877db2d228a22f13f65845ed1192659f8334deabc0c0c0"
+        failed_years: {pred_abs_move: [], pred_iv_crush_30: []}
+        rows_checked: {pred_abs_move: 76141, pred_iv_crush_30: 70885}
+        v2_equality: "not_needed"
+        late_labels: "a caveat, by year, printed by the report (design Amendment 3, A3.3)"
+      e1:
+        status: "pass, zero smvVol disclosed (user decision 2026-12-02, option A)"
+        rule: "v5 shows quotes and rates with non-null required fields in every month of 2016-2025"
+        manifest_sha256: "7d29ab0924347498deb865f4f6b1743ec78c875ffa222b0ca660ac1486e4cbff"
+        tool_commit: "a7989918e18c126181dd95978b66509c65dc9da3"
+        zero_smvvol_row_share_by_year: {"2016": 0.0, "2017": 0.330, "2018": 0.925, "2019": 0.874, "2020": 0.532, "2021": 0.0, "2022": 0.0, "2023": 0.0, "2024": 0.0, "2025": 0.0}
+        zero_smvvol_handling: "Unchanged code path: smvVol <= 0 is missing; chain-fitted smile fallback; failed fit is no_fair_value. No floor, no exclusion, no new recipe. Cause upstream; v4 has the same zeros, so no re-import."
+    registration_blockers: ["issue 3279: the outer stage refuses non-registered windows", "issues 3456 and 3458: the outer success verdict, fallback adoption and success table still use the registered periods 2023H2, 2024 and 2025", "issues 3330, 3356 and 3451: report text still states the registered years and the Amendment 2 label, and prints no widening caveats or per-year vol-source shares and f_no_fair_value counts"]
+    parallelisation: "Assessed 2026-12-01 (AGENTS.md, parallelisation). Not offered; workers stay 1: months are serial and the inner stage holds all quarter chunks (about 5 GB), so a second worker breaks the 6.5 GB cap. Only the fake's 20 draws are independent. Detail: design A3.3."
+    failure_semantics: "Amendment 1 and 2 refusals are unchanged. R1-R6 for the widened run, including refusal order, receipt bindings and month freeze order: design A3.4. R3: no new randomness."
+    registration: "One new PLANNED row with the final spec hash, appended by the supervisor only; the guard then expects four EXP-189 rows, the new one last. preregistered_at is unchanged, as in Amendments 1 and 2. No agent writes the ledger."
 label_2025: "2025 NOT blind for widths"
