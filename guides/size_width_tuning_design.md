@@ -268,7 +268,7 @@ Filled 2026-12-01 and 2026-12-02 from the supervisor's pulled run directory `v2w
 
 Widening design section 1.1 names source generation 106; the capture manifest records 108, after `price_history` and `computed_moves` were added, so the report states 108. The full ids are in the A3 spec entry.
 
-**W0a** (coverage; `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 -- python3 -m experiments.widen_coverage --sources-config config15.json --out coverage.json`; `coverage.json` content hash `sha256:ecef466a…c3da`). No year is below the 0.45 floor. The forecast and crush columns count events with **both** tier-4 predictions (and then a crush label) on top of both chain keys; shares are of all events. Roughly 30-45% of events have no usable forecast (`forecast_missing`), see issue #3155.
+**W0a** (coverage; `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 -- python3 -m experiments.widen_coverage --sources-config config15.json --out coverage.json`; `coverage.json` content hash `sha256:ecef466a…c3da`). No year is below the 0.45 floor. The forecast and crush columns count events with **both** tier-4 predictions (and then a crush label) on top of both chain keys; shares are of all events. The ten rows sum to 99,770 events; the other 39,333 of the 139,103-event list fall outside 2016-2025 (`dropped.outside_years`). Roughly 30-45% of events have no usable forecast (`forecast_missing`), see issue #3155.
 
 | Year | Events | With both chain keys (share) | Also both forecasts (share) | Also crush label (share) |
 | --- | --- | --- | --- | --- |
