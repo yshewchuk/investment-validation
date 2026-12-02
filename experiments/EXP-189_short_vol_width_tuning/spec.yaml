@@ -154,7 +154,7 @@ amendments:
       reingest:
         path: "data/experiment/orats_smoothed_vol_v5"
         tool_version: "4"
-        manifest_sha256: "TBD-from-E1"
+        manifest_sha256: "7d29ab0924347498deb865f4f6b1743ec78c875ffa222b0ca660ac1486e4cbff"
         manifest_units:
           iRate5wk: "percent"
           iRateLt: "percent"
@@ -255,7 +255,7 @@ amendments:
       full_run: "All stages in a fresh out-dir; no earlier receipt, month file or tuning is reused or deleted."
   - id: "A3"
     title: "Amendment 3 (2026-11-30): widen to the backfilled years 2016-2025; guides/size_width_tuning_design.md, section 'Amendment 3'"
-    status: "DRAFT: filled from the chain, W0a and W0b on 2026-12-01. Not to be merged or registered while any value reads TBD- (E1 and the seal id remain)."
+    status: "DRAFT: all values filled; the PLANNED row waits for the merge and the report blockers below."
     post_hoc: true
     post_hoc_note: "Written after the 2023-2025 results of earlier EXP-189 and EXP-188 runs had been seen. Not a pre-registered test; nothing in it is blind, 2025 included. Registered rows, receipts and reports stay and reproduce from their pinned commits."
     label: "POST-HOC (Amendment 3, widened years 2016-2025)"
@@ -265,7 +265,7 @@ amendments:
     changes: "The windows (top-level windows: inner 2016H2-2024, outer 2025, pools from 2016-01-01), the source binding (top-level selection_binding pre_selection: sealed, unrun v15, M0 only), the research store and the model A re-import (A2's reingest now points at v5). Where the original text, Amendment 1 or Amendment 2 names 2023-24, read the inner window; where it names each of 2025, 2023H2 and 2024, read every period in windows.periods; where it names the 2023-01 burn-in start or scoring from 2023H2, read data_start and emit_from. Conditions it states on 2025 alone (condition (b) breakeven alpha, the 2-of-7 guard, fallback breakeven alpha) stay on 2025."
     unchanged: ["arms", "k grid", "fake N, seeds and seed tag", "M0", "account policy", "objective and selection rules", "tie and edge rules", "min_trades and min_recovered_trades", "breakeven-alpha margins and the 2-of-7 guard", "tolerance bands, phi and fallback adoption rules", "model A constants, fvf_id, entry guard and exit rules", "the spread050 rule", "report tables", "no-ledger smoke", "stage order and run outputs", "preregistered_at"]
     reingest_note: "fvf_id hashes only the five F source files and engine.fills.MIN_MEANINGFUL_COST (experiments/fair_value_run.py), so the re-import does not change it. Model A's constants were fitted on v4 inputs and are not refitted. The v5 latest-body dedup may change 2023-25 values; reports say so. Per-file hashes pass as --f-pins and receipts bind them."
-    report_caveats: ["post-hoc under Amendment 3", "the research store changed (full re-capture), so overlapping periods need not match the registered runs", "M0's features and hyperparameters were chosen with later data", "a month's M0 model may train on a label printed after an early-month event's entry close", "the model A fills postdate every period"]
+    report_caveats: ["post-hoc under Amendment 3", "the research store changed (full re-capture), so overlapping periods need not match the registered runs", "M0's features and hyperparameters were chosen with later data", "a month's M0 model may train on a label printed after an early-month event's entry close", "the model A fills postdate every period", "smvVol is zero on 33.0%, 92.5%, 87.4% and 53.2% of 2017-2020 quote rows, so those years' expiries mostly price on the chain-fitted smile"]
     data_gates:
       chain:
         status: "run 2026-12-01 (supervisor); pulled run directory v2wide3_aws"
@@ -278,7 +278,7 @@ amendments:
         plan_id: "sha256:ab18ae1cd14d69960db80c2ed512eb78916bc1fa7fbf017e8e5037e7232e819f"
         registration_id: "native_234907aac084a6930e2a04aef29f3089f9058b641592a47a2afb18dbe2dbd23c"
         panel_id: "sha256:53f69e485eaeb432d388a454601a53999dc441de593e66413d9a3378e6208d23"
-        seal_id: "TBD-from-chain"
+        seal_id: "sha256:f4523fcecc07c4d2371f637bf0cd89d0abb37653f0ff12888e068d440ae983a4"
         event_count: 139103
         events_sha256: "sha256:8d333b8349669637e51da1e21839faad4fdb0cf5645ebf045c09e7a77913870a"
       w0a:
@@ -297,8 +297,14 @@ amendments:
         rows_checked: {pred_abs_move: 76141, pred_iv_crush_30: 70885}
         v2_equality: "not_needed"
         late_labels: "a caveat, by year, printed by the report (design Amendment 3, A3.3)"
-      e1: {status: "TBD-from-E1", rule: "v5 shows quotes and rates with non-null required fields in every month of 2016-2025"}
-    registration_blockers: ["no value reads TBD- (E1 and seal_id)", "issue 3279: the outer stage refuses non-registered windows", "issues 3330 and 3356: report text still states the registered years and the Amendment 2 label, and prints no widening caveats"]
+      e1:
+        status: "pass, zero smvVol disclosed (user decision 2026-12-02, option A)"
+        rule: "v5 shows quotes and rates with non-null required fields in every month of 2016-2025"
+        manifest_sha256: "7d29ab0924347498deb865f4f6b1743ec78c875ffa222b0ca660ac1486e4cbff"
+        tool_commit: "a7989918e18c126181dd95978b66509c65dc9da3"
+        zero_smvvol_row_share_by_year: {"2016": 0.0, "2017": 0.330, "2018": 0.925, "2019": 0.874, "2020": 0.532, "2021": 0.0, "2022": 0.0, "2023": 0.0, "2024": 0.0, "2025": 0.0}
+        zero_smvvol_handling: "Unchanged code path: smvVol <= 0 is missing; an expiry with any missing fit-set vol uses the chain-fitted smile; a failed fit is no_fair_value (entry non-trade f_no_fair_value, exit exit_fair_mid). No floor, no exclusion, no new recipe. The cause is upstream: v4 shows the same zeros, so there is no re-import. The report prints, per year, the vol-source shares (smvVol vs smile) and the f_no_fair_value non-trade counts."
+    registration_blockers: ["issue 3279: the outer stage refuses non-registered windows", "issues 3330, 3356 and 3451: report text still states the registered years and the Amendment 2 label, and prints no widening caveats or per-year vol-source shares and f_no_fair_value counts"]
     parallelisation: "Assessed 2026-12-01 (AGENTS.md, parallelisation). Not offered; workers stay 1. Independent work: only the fake's N = 20 draws (each seeded per event and draw) and the per-structure sweeps. Shared state: each month's pool and trailing cutoff need every earlier month, so months are serial, and the inner stage holds all quarter chunks in memory (about 5 GB seen, more with 34 quarters), so a worker needs its own copy and the 6.5 GB cap rules out more than one. Serial tails: month freeze order (R6), single writer of receipts. The share of wall time in the draws is unmeasured; the smoke run records per-stage timings, and a workers option is a separate slice only if the draws dominate."
     failure_semantics: "Amendment 1 and 2 refusals are unchanged. R1 order: prereg guard, spec and windows (INVALID_EXPERIMENT_SPEC, windows_invalid), bounded run, sources (pre-selection binding), identity, snapshot, tables, population, F pins (table_absent for any unpinned month the stage needs, before any quote read or write). R2: a late failure publishes no summary or report; completed receipts stay. R3: no new randomness. R4: inputs receipts bind the windows block, the v15 plan, panel and snapshot ids and Amendment 2's fill-model fields with the v5 hashes; changed input refuses. R5: Amendment 2's id rules. R6: each outer month's decisions are written before its labels are read; the outer stage follows frozen tuning."
     registration: "One new PLANNED row with the final spec hash, appended by the supervisor only; the guard then expects four EXP-189 rows, the new one last. preregistered_at is unchanged, as in Amendments 1 and 2. No agent writes the ledger."

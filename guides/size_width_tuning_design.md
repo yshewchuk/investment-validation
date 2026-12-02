@@ -213,9 +213,9 @@ Re-split (supervisor, user 2026-11-26): W7e (spec and runbook) starts at once, i
 
 **Report inputs.** The report stage reads no sources. So before the run starts, the run stages must write, and bind by hash in a stage receipt, every input of every W7c1 and W7c2 table and diagnostic (this amendment and F design section 8). For A1.3's exit concession that includes, per taken trade, the exit value at `V`, `proceeds_F`, `debit_F` and the rung-3 and `unpriceable` exclusion flags. W7c1 and W7c2 read only stored, receipt-bound outputs. If any input is not so stored, the run waits until W7c2 has landed and the run stages write it.
 
-## Amendment 3 (2026-11-30): widen to 2016-2025 (DRAFT, numbers not filled)
+## Amendment 3 (2026-11-30): widen to 2016-2025
 
-**Status: draft.** The checks (the capture chain, W0a, W0b) have not run. Every value that depends on them reads `TBD-`; nothing merges or registers while one remains. This section applies `guides/experiment_widening_design.md` ("widening design") to EXP-189; the `A3` entry of `spec.yaml` is the hashed text. Where it conflicts with sections 1-12, Amendment 1 or Amendment 2, it governs the widened run only.
+**Status: draft until its blockers land.** All values are filled (chain, W0a, W0b, E1, `seal_id`); the PLANNED row waits for this PR's merge and the report blockers (A3.6). This section applies `guides/experiment_widening_design.md` ("widening design") to EXP-189; the `A3` entry of `spec.yaml` is the hashed text. Where it conflicts with sections 1-12, Amendment 1 or Amendment 2, it governs the widened run only.
 
 ### A3.1 Labelling and decisions
 
@@ -244,15 +244,11 @@ Re-split (supervisor, user 2026-11-26): W7e (spec and runbook) starts at once, i
 
 ### A3.3 Values from the checks
 
-Filled 2026-12-01 from the supervisor's pulled run directory `v2wide3_aws` and the W0a and W0b outputs (all run by the supervisor). Only E1 and `seal_id` remain `TBD-`.
+Filled 2026-12-01 and 2026-12-02 from the supervisor's pulled run directory `v2wide3_aws`, the W0a and W0b outputs and the E1 coverage read (all run by the supervisor).
 
-**E1, re-import** (supervisor). The first run, `tools/orats_smoothed_vol.py --raw-root data/raw/fetch --out data/experiment/orats_smoothed_vol_v5 --work-dir <fresh work dir>` under `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 --max-swap-gb 3 --` (`/root/rebuild-logs/widen/reimport_v5.sh`), exited 0 in 6,165 s (102.7 min) with peak RSS 4,080 MB, units equal to v4's and manifest sha256 `7d29ab09…4cbff` (not pinned, see below). A rerun needs a new `--out` and `--work-dir` (the script refuses an existing output) and the same time and memory. The open step is the coverage rule (quotes and rates with non-null required fields in every month of 2016-2025), and that decides the pin.
+**E1, re-import** (supervisor). `tools/orats_smoothed_vol.py --raw-root data/raw/fetch --out data/experiment/orats_smoothed_vol_v5 --work-dir <fresh work dir>` under `python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 --max-swap-gb 3 --` (`/root/rebuild-logs/widen/reimport_v5.sh`, tool commit `a7989918e`) exited 0 in 6,165 s with peak RSS 4,080 MB and units equal to v4's. Pinned: manifest sha256 `7d29ab0924347498deb865f4f6b1743ec78c875ffa222b0ca660ac1486e4cbff`. Coverage read (supervisor, light): every month 2016-2025 has quote and rate rows with no nulls in smvVol, stockPrice, iRate5wk and iRateLt.
 
-| Value | Now |
-| --- | --- |
-| A2 `reingest.manifest_sha256` (and A3 `e1.status`) | TBD-from-E1 |
-| Quotes and rates in every month 2016-2025 | TBD-from-E1 |
-| `--f-pins` file `{manifest_sha256, files}` | TBD-from-E1 |
+**Zero smvVol (user decision 2026-12-02, option A).** smvVol is 0 on most quote rows from 2017-02 to 2020-07 (row share: 2016 0.0%, 2017 33.0%, 2018 92.5%, 2019 87.4%, 2020 53.2%, 2021-2025 0.0%); v4 shows the same zeros, so the cause is upstream and there is no re-import. The code path stays: `fair_value_inputs.py:278-279` makes `<= 0` missing; an expiry with any missing fit-set vol uses the chain-fitted smile (`fair_value_legs.py:138-147`); a failed fit is `no_fair_value` (entry non-trade `f_no_fair_value`, exit `exit_fair_mid`). No floor, exclusion or new recipe. The report prints, per year, the vol-source shares (smvVol vs smile) and the `f_no_fair_value` counts (issue #3451). About 18,100 events in 2017-2020 use the smile (estimate: chain-key events times row share).
 
 **Chain** (run 2026-12-01; files in `v2wide3_aws`):
 
@@ -267,7 +263,7 @@ Filled 2026-12-01 from the supervisor's pulled run directory `v2wide3_aws` and t
 | `plan_id` | plan seal, W0a inputs | `sha256:ab18ae1c…819f` |
 | `registration_id` | plan anchor `run_id` | `native_234907aa…dbd23c` |
 | `panel_id` | W0a inputs | `sha256:53f69e48…8d23` |
-| `seal_id` | `expected.json`, a content hash computed by the sources binding | TBD-from-chain |
+| `seal_id` | content hash of the `driver-seal` record (the sources binding's value; equals the seal step's `driver_id`) | `sha256:f4523fce…83a4` |
 | Event count, `events_sha` | `event_ids.txt`, `events_sha.txt` | 139,103; `sha256:8d333b83…870a` |
 
 Widening design section 1.1 names source generation 106; the capture manifest records 108, after `price_history` and `computed_moves` were added, so the report states 108. The full ids are in the A3 spec entry.
@@ -342,5 +338,6 @@ This slice (P2) adds the amendment's spec and text to the end-to-end path; no pr
 | #3279 | Outer stage under `windows`; until then it refuses `outer_windows_unsupported` before the stage loads inputs or writes; no partial summary | W3a |
 | #3330 | Report captions from the windows; registered text unchanged; no new refusal | W3b |
 | #3356 | A3 label and `report_caveats` in the report; a report whose inputs do not bind the selected model still refuses | #3330 |
+| #3451 | Report prints per-year vol-source shares and `f_no_fair_value` counts, from counts the run stages store; no floor or exclusion | #3330 |
 
-(W0a's forecast and label counts, #3217, and W0b's legacy stage, #3219, have landed and run.) Then: confirm E1 and read `seal_id` from `expected.json`; fill the two `TBD-` values; leave draft; review and merge; the supervisor appends the PLANNED row; the 50-ticker `--no-ledger` smoke (A1.9 step 3's rule on v15's plan tickers, same seed string, all stages, fresh `/tmp` out-dir); then the full run from that commit in a fresh out-dir, with `--f-pins <pins.json> --f-quotes experiments.size_width_f_chains:build_f_quotes` added to the runbook's commands (`guides/size_width_runbook.md`). One heavy job at a time, never beside the nightly. The widening design estimates 20-30 h at about 5 GB (unmeasured); a required `spread050` run is additional. Never register while a run from older code has stages left.
+(W0a's forecast and label counts, #3217, and W0b's legacy stage, #3219, have landed and run.) Then: review and merge; the supervisor appends the PLANNED row; the 50-ticker `--no-ledger` smoke (A1.9 step 3's rule on v15's plan tickers, same seed string, all stages, fresh `/tmp` out-dir); then the full run from that commit in a fresh out-dir, with `--f-pins <pins.json> --f-quotes experiments.size_width_f_chains:build_f_quotes` added to the runbook's commands (`guides/size_width_runbook.md`); `pins.json` holds the v5 manifest hash and per-file hashes (`smvvol_pins`). One heavy job at a time, never beside the nightly. The widening design estimates 20-30 h at about 5 GB (unmeasured); a required `spread050` run is additional. Never register while a run from older code has stages left.
