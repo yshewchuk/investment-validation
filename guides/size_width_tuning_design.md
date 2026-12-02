@@ -240,7 +240,7 @@ Re-split (supervisor, user 2026-11-26): W7e (spec and runbook) starts at once, i
 
 **`fvf_id`.** It does not depend on the re-import: `experiments/fair_value_run.py` hashes five F source files and `engine.fills.MIN_MEANINGFUL_COST` only.
 
-**Printed caveats** (A3 `report_caveats`): the store changed, so overlapping periods need not match registered runs; M0's features and hyperparameters were chosen with later data; a month's M0 model may train on a label printed after an early-month event's entry close (W0b counts these); model A's fills postdate every period, and its constants were fitted on v4 inputs and are not refitted; v5's latest-body dedup may change 2023-25 values. Recommendations that differ from a registered run's are stated beside it.
+**Printed caveats** (A3 `report_caveats`; the report does not read them yet, so #3356 must land first): the store changed, so overlapping periods need not match registered runs; M0's features and hyperparameters were chosen with later data; a month's M0 model may train on a label printed after an early-month event's entry close (W0b counts these); model A's fills postdate every period, and its constants were fitted on v4 inputs and are not refitted; v5's latest-body dedup may change 2023-25 values. Recommendations that differ from a registered run's are stated beside it.
 
 ### A3.3 Values from the checks
 
@@ -336,6 +336,7 @@ This slice (P2) adds the amendment's spec and text to the end-to-end path; no pr
 | Slice | Path added; failure semantics | Code / test / doc lines (estimates) | After |
 | --- | --- | --- | --- |
 | #3279 | Outer stage under `windows`; until then it refuses `outer_windows_unsupported` before the stage loads inputs or writes; no partial summary | 110 / 140 / 5 | W3a |
+| #3456, #3458 | Outer success verdict, fallback adoption and success table take their period names from the windows; registered output unchanged; an absent period is a refusal, not a KeyError | 60 / 80 / 0 | #3279 |
 | #3330 | Report captions from the windows; registered text unchanged; no new refusal | 100 / 110 / 5 | W3b |
 | #3356 | A3 label and `report_caveats` in the report; a report whose inputs do not bind the selected model still refuses | 60 / 80 / 5 | #3330 |
 | #3451 | Report prints per-year vol-source shares and `f_no_fair_value` counts, from counts the run stages store (raw rows, one stage receipt); no floor or exclusion | 120 / 130 / 5 | #3330 |
