@@ -9,6 +9,7 @@ import signal
 import sqlite3
 import sys
 import tempfile
+from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import redirect_stdout
@@ -25,6 +26,7 @@ from engine.v2.foundation import (
     ArtifactStore,
     DocumentError,
     SystemClock,
+    canonical_json,
     content_hash,
     from_document,
     iter_canonical_json,
@@ -231,6 +233,45 @@ def _parallel_trial_task(task):
     return _guarded(cpu_id, work)
 
 
+def _parallel_verify_task(task):
+    args, cpu_id = task
+    out = []
+
+    def work():
+        trials, plan = _PARALLEL[2], _PARALLEL[4]
+        _, record = trials._terminal(plan, *args)
+        out.append((record, content_hash(record), len(canonical_json(record).encode("utf-8"))))
+    receipt = _guarded(cpu_id, work)
+    return receipt if receipt is not None else ("ok", out[0])
+
+
+def _verify_pool(order, workers, cpus, initargs):
+    """Verify first-use trials on a spawn pool; yields payloads in plan order with at most 2*workers in flight."""
+    executor = ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"),
+                                   initializer=_init_trial_worker, initargs=initargs)
+    with stage("selection verify"):
+        meter = Progress("selection verify", len(order))
+        window, submitted = deque(), 0
+        try:
+            while submitted < len(order) or window:
+                while submitted < len(order) and len(window) < 2 * workers:
+                    window.append(executor.submit(_parallel_verify_task, (order[submitted], cpus[submitted % len(cpus)])))
+                    submitted += 1
+                receipt = window.popleft().result()
+                if not (isinstance(receipt, tuple) and len(receipt) == 2 and receipt[0] == "ok"):
+                    _raise_receipt(receipt)
+                meter.tick()
+                yield receipt[1]
+        except BrokenProcessPool:
+            _abort_executor(executor)
+            raise fail("RESOURCE_UNAVAILABLE", "search worker process exited unexpectedly") from None
+        except BaseException:
+            _abort_executor(executor)
+            raise
+        else:
+            executor.shutdown()
+
+
 def _prepublish_task(task):
     args_list, cpu_id = task
 
@@ -377,6 +418,9 @@ def _run_search(conn, store, repository, registration, request, plan_ref, *, lim
         if read("outer-start:" + key) is not None:
             completed_outer.append((year, candidate_id))
     parallel = (workers > 1 or isolate) and bool(fresh)
+    if workers > 1 and not parallel:
+        cpus, conn_path = _parallel_preflight(conn, request, limits, workers)
+        _plan_bound(plan_ref)
     deadline_seconds = None
     if parallel:
         cpus, conn_path = _parallel_preflight(conn, request, limits, workers)
@@ -450,7 +494,11 @@ def _run_search(conn, store, repository, registration, request, plan_ref, *, lim
                 executor.shutdown()
     log_memory("after fresh trials", panel_memo=panel_memo_holder(), trials_memo=getattr(trials, "_memo", None))
     release_parent_caches("before freeze", trials)
-    selected = trials.freeze()
+    if workers > 1:
+        decision("selection verify", f"workers={workers}")
+    verify = (lambda order: _verify_pool(order, workers, cpus, (conn_path, str(store.root), registration.run_id,
+              request, plan_ref, limits["memory_bytes"], True))) if workers > 1 else None
+    selected = trials.freeze(verify=verify)
     log_memory("after freeze", panel_memo=panel_memo_holder(), trials_memo=getattr(trials, "_memo", None))
     with shared_freeze(registration.run_id, plan_ref, selected):
         completed = set(completed_outer)
