@@ -1,7 +1,7 @@
-"""EXP-189 driver: the width sweep's inner (the spec's ``windows`` block) and outer (registered 2025 only) stages over EXP-188's inputs (design sections 3-6).
+"""EXP-189 driver: the width sweep's inner (the spec's ``windows`` block) and outer (both on the spec's ``windows`` block) stages over EXP-188's inputs (design sections 3-6).
 
 Every sweep is built on the run's pricing: ``PRICING`` (current marks), or the F copy an F spec opens. The inner stage holds every quarter chunk in memory (W3's contract:
-the fake and the anchor re-use the months). The outer stage freezes each 2025 month before its labels are read (R6)."""
+the fake and the anchor re-use the months). The outer stage freezes each outer month before its labels are read (R6)."""
 import functools
 import math
 import os
@@ -225,7 +225,7 @@ def _preflight(out, loaded):
 
 
 def _outer(src, out, loaded):
-    """The outer stage: preflight first, then each 2025 month is frozen before its labels are read (R6)."""
+    """The outer stage: preflight first, then each outer-year month is frozen before its labels are read (R6)."""
     ids, inputs_hash, plan, windows = loaded["ids"], loaded["inputs_hash"], loaded["plan"], loaded.get("windows", experiment_windows.REGISTERED)
     arms, by, inner = _preflight(out, loaded)
     name = windows.periods[-1][0]
@@ -271,7 +271,7 @@ def _outer(src, out, loaded):
     if sweep.store: sweep.store.close(inputs_hash, base._scope(ids))  # before the summary: a summary implies bound report inputs
     body = {"stage": "outer", "inputs_hash": inputs_hash, "scope": base._scope(ids), "smoke": ids is not None, "arms": arms,
             "results": {label: {name: results[label]} for label in results}, "stats": stats, "declined": _declined(sweep),
-            "inputs_outer": content_hash(loaded["inputs"]), "labels_2025": content_hash(base._label_rows(fresh_labels)),
+            "inputs_outer": content_hash(loaded["inputs"]), f"labels_{windows.outer_year}": content_hash(base._label_rows(fresh_labels)),
             "t8": deviation.tables(sweep, {name: span}), "flex": flexed}
     receipts.write_receipt(out / "receipts" / "outer_summary.json", body)
     return {"stage": "outer", "arms": arms, "months": count}

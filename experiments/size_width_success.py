@@ -90,7 +90,7 @@ def _lost(arm, production, period):
 
 
 def _row(label, arm, production, breakevens, e_summary, periods):
-    """One arm's success row: periods beaten, the 2025 breakeven margin, the structure guard and the same-k flag."""
+    """One arm's success row: periods beaten, the outer-period breakeven margin, the structure guard and the same-k flag."""
     fails, beats = [], {}
     for p in periods:
         arm_ret = _num(_get(arm, p, "account", "total_return"))

@@ -131,7 +131,7 @@ def choose_phi(recovery):
 
 
 def adopt(phi, accounts, alpha, keys=WINDOW_KEYS):
-    """The pre-stated rule: the fallback beats base in every window, and its 2025 breakeven alpha is within ALPHA_MARGIN of base's."""
+    """The pre-stated rule: the fallback beats base in every window, and its outer-period breakeven alpha is within ALPHA_MARGIN of base's."""
     if phi is None:
         return {"adopt": False, "phi": None, "beats": False, "alpha_ok": False, "reason": "insufficient_recovery"}
     beats = all([accounts[w]["fallback"] > accounts[w]["base"] for w in keys])

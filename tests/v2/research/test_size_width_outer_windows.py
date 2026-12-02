@@ -81,7 +81,7 @@ def test_the_shifted_outer_run_names_the_outer_period_everywhere(tmp_path, capsy
     assert used == {"2021"}
     assert set(outer["flex"]["sets"]["production"]["phis"]["0.9"]["accounts"]) == {"2019H2", "2020", "2021"}
     assert isinstance(outer["flex"]["adoption"], dict) and "adopt" in outer["flex"]["adoption"]
-    assert "labels_2025" in outer  # the literal receipt key, unchanged by the widening
+    assert "labels_2021" in outer and "labels_2025" not in outer  # the key names the spec's outer year
     # the burn-in month writes nothing; E2 (inner, 2020-08) and E3, E4 (outer, 2021-02 and 2021-03) each write one month file
     assert sorted(p.name for p in (out / "e_choices").glob("*.parquet")) == ["2020-08.parquet", "2021-02.parquet", "2021-03.parquet"]
     assert receipts.load_receipt(out / "receipts" / "tuning_band.json")["window"] == "2019H2-2020"
