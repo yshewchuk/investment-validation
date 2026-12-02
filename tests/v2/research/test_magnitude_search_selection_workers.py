@@ -226,3 +226,19 @@ def test_pool_worker_crash_is_resource_unavailable_and_aborts(monkeypatch, pool)
         list(run._verify_pool(order, 1, [0], ()))
     assert caught.value.problem == fail("RESOURCE_UNAVAILABLE", "search worker process exited unexpectedly").problem
     assert len(pool) == 1
+
+
+def test_verify_only_pool_branch_rejects_limits_differing_from_sealed_request(monkeypatch):
+    monkeypatch.setattr(run, "validate_workers", lambda request: 2)
+    monkeypatch.setattr(run, "validate_execution_limits", lambda limits: None)
+    monkeypatch.setattr(run, "_admit_driver", lambda *args: {"folds": []})
+    monkeypatch.setattr(run, "SearchTrials", lambda *args: SimpleNamespace(_memo=None))
+    monkeypatch.setattr(run, "log_memory", lambda *args, **kwargs: None)
+    monkeypatch.setattr(run, "_roster", lambda plan: [])
+    monkeypatch.setattr(run, "possible_slots", lambda plan: [])
+    monkeypatch.setattr(run, "_parallel_preflight", lambda conn, request, limits, workers: (1, None))
+    monkeypatch.setattr(run, "_plan_bound", lambda plan_ref: None)
+    request = {"limits": {"child": {"memory_bytes": 1}}}
+    with pytest.raises(OpsError) as caught:
+        run._run_search(None, None, None, None, request, None, limits={"memory_bytes": 2})
+    assert caught.value.problem == fail("INVALID_EXPERIMENT_SPEC", "v2 trial limits differ from sealed request").problem

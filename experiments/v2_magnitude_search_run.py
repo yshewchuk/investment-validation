@@ -419,6 +419,8 @@ def _run_search(conn, store, repository, registration, request, plan_ref, *, lim
     if workers > 1 and not parallel:
         cpus, conn_path = _parallel_preflight(conn, request, limits, workers)
         _plan_bound(plan_ref)
+        if limits != request["limits"]["child"]:
+            raise fail("INVALID_EXPERIMENT_SPEC", "v2 trial limits differ from sealed request")
     deadline_seconds = None
     if parallel:
         cpus, conn_path = _parallel_preflight(conn, request, limits, workers)
