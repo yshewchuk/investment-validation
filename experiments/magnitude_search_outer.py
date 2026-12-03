@@ -122,19 +122,8 @@ def shared_freeze(run_id, plan_ref, value):
         _SHARED = previous
 
 
-def _native_selection(trials, plan, read, frozen=None):
-    """Presence checks plus freeze verification make completed replays strict.
-
-    ``frozen`` is passed only by execute_outer_fold from an active shared_freeze scope whose
-    run_id and plan_ref match (the driver's refit stage); direct callers cannot supply it
-    through execute_outer_fold. When ``frozen`` is None the freeze is recomputed via trials.freeze();
-    otherwise the shared value is compared against the stored selection.
-    """
-    print("[stage] native_selection start", file=sys.stderr)
-    started = time.monotonic()
-    selection = read("selection")
-    if selection is None:
-        raise fail("EXPERIMENT_IDENTITY_CONFLICT", "outer evaluation requires an existing frozen selection")
+def _admit_native_trials(plan, read, visit=None):
+    """Presence and limits checks for each distinct native inner trial; ``visit(key, terminal)`` runs once per passing key."""
     seen = set()
     for outer in plan["folds"]:
         for candidate in plan["candidates"]:
@@ -162,11 +151,78 @@ def _native_selection(trials, plan, read, frozen=None):
                     raise _conflict() from None
                 if plan.get("schema_version") in (PLAN_V2, PLAN_V3, "regression_search_plan.v1") and limits != plan["request"]["limits"]["child"]:
                     raise fail("INVALID_EXPERIMENT_SPEC", "native trial limits differ from sealed request")
+                if visit is not None:
+                    visit(key, terminal)
+
+
+def _native_selection(trials, plan, read, frozen=None):
+    """Presence checks plus freeze verification make completed replays strict.
+
+    ``frozen`` is passed only by execute_outer_fold from an active shared_freeze scope whose
+    run_id and plan_ref match (the driver's refit stage); direct callers cannot supply it
+    through execute_outer_fold. When ``frozen`` is None the freeze is recomputed via trials.freeze();
+    otherwise the shared value is compared against the stored selection.
+    """
+    print("[stage] native_selection start", file=sys.stderr)
+    started = time.monotonic()
+    selection = read("selection")
+    if selection is None:
+        raise fail("EXPERIMENT_IDENTITY_CONFLICT", "outer evaluation requires an existing frozen selection")
+    _admit_native_trials(plan, read)
     if frozen is None:
         _equal(trials.freeze(), selection)
     else:
         _equal(frozen, selection)
     print(f"[stage] native_selection done in {time.monotonic() - started:.1f}s", file=sys.stderr)
+    return selection
+
+
+_STORED_MISMATCH = "stored frozen selection does not match its sealed plan or receipts"
+
+
+def _frozen_refusal(reason, message):
+    print(f"[stage] frozen_selection refused reason={reason}", file=sys.stderr)
+    return fail("EXPERIMENT_IDENTITY_CONFLICT", message, details={"reason": reason})
+
+
+def _stored_selection_head(plan, read):
+    """Stored-selection step b: the run's frozen selection must exist and name this plan."""
+    print("[stage] frozen_selection start", file=sys.stderr)
+    selection = read("selection")
+    if selection is None:
+        raise _frozen_refusal("frozen_selection_missing", "stored frozen selection is missing")
+    if not isinstance(selection, dict) or selection.get("plan_id") != plan["plan_id"]:
+        raise _frozen_refusal("frozen_selection_mismatch", _STORED_MISMATCH)
+    return selection
+
+
+def _verify_stored_selection(plan, read, selection, pending, started):
+    """Stored-selection steps d-f: outer-start receipts must name this selection's hash and its attempts must match the stored terminal hashes; nothing is recomputed."""
+    selection_id = content_hash(selection)
+    for fold, _, unit in pending:
+        record = read("outer-start:" + refit_key(plan, fold["year"], unit))
+        if not isinstance(record, dict) or record.get("selection_id") != selection_id:
+            raise _frozen_refusal("frozen_selection_mismatch", _STORED_MISMATCH)
+    keys = [trial_key(plan, outer["outer"]["year"], inner["year"], candidate["candidate_id"])
+            for outer in plan["folds"] for candidate in plan["candidates"] for inner in outer["inner"]]
+    total, ids, progress = len(set(keys)), {}, [0, time.monotonic()]
+
+    def visit(key, terminal):
+        ids[key] = content_hash(terminal)
+        progress[0] += 1
+        now = time.monotonic()
+        if now - progress[1] >= 60:
+            progress[1] = now
+            rate = progress[0] / (now - started)
+            eta = (total - progress[0]) / rate
+            print(f"[frozen-selection] {progress[0]}/{total} trials, {rate:.1f} trials/s, ETA {eta:.0f}s", file=sys.stderr)
+
+    _admit_native_trials(plan, read, visit)
+    expected = [{"trial_id": key, "terminal_id": ids[key]} for key in keys]
+    if canonical_json(selection.get("attempts")) != canonical_json(expected):
+        raise _frozen_refusal("frozen_selection_mismatch", _STORED_MISMATCH)
+    print(f"[stage] frozen_selection done in {time.monotonic() - started:.1f}s trials={total} selection_id={selection_id}", file=sys.stderr)
+    log_memory("after frozen selection", panel_memo=panel_memo_holder())
     return selection
 
 
@@ -481,15 +537,23 @@ def _execute_admitted(conn, store, repository, registration, plan, fold, selecti
     return _replay(saved, store, started, fold, plan, execution, binding, input_callback=input_callback)
 
 
-def collect_outer_results(conn, store, repository, registration, request, plan_ref, *, input_callback=None):
+def collect_outer_results(conn, store, repository, registration, request, plan_ref, *, input_callback=None,
+                          stored_selection=False):
     """Read every completed outer fold; pool event errors, never rank by outer loss.
 
     ``input_callback`` optionally receives each sealed outer fold and its verified
-    in-memory inputs; callers must not retain those rows.
+    in-memory inputs; callers must not retain those rows. ``stored_selection`` verifies and reuses the
+    run's frozen selection instead of recomputing trials.freeze(); a refusal never falls back to recompute.
     """
     require_current(conn, OWNER, MIGRATIONS)
     plan = read_search_plan(conn, store, registration, request, plan_ref)
     log_memory("collect start", panel_memo=panel_memo_holder())
+    def read(slot):
+        return read_record(conn, store, registration.run_id, slot)
+    frozen_started = time.monotonic()
+    if stored_selection:
+        SearchTrials(conn, store, repository, registration, request, plan_ref)._admit()
+    frozen = _stored_selection_head(plan, read) if stored_selection else None
     refit_plan = per_candidate(plan)
     overall_by_year, required_by_year = {}, {}
     pending = []
@@ -538,10 +602,11 @@ def collect_outer_results(conn, store, repository, registration, request, plan_r
             except (KeyError, OpsError):
                 raise _conflict() from None
             pending.append((item["outer"], started["limits"], None))
-    def read(slot):
-        return read_record(conn, store, registration.run_id, slot)
-    trials = SearchTrials(conn, store, repository, registration, request, plan_ref)
-    selection = _native_selection(trials, plan, read)
+    if stored_selection:
+        selection = _verify_stored_selection(plan, read, frozen, pending, frozen_started)
+    else:
+        trials = SearchTrials(conn, store, repository, registration, request, plan_ref)
+        selection = _native_selection(trials, plan, read)
     refits = []
     if refit_plan:
         outcomes, folds, blend_results = {}, [], {}

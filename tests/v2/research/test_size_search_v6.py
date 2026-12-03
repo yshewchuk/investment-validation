@@ -288,7 +288,7 @@ def test_v6_neural_selection_outer_and_report_replay(case, monkeypatch):
     from experiments.magnitude_search_inputs import load_fit_inputs
     from experiments.size_search_report import collect
     from experiments.v2_magnitude_search_run import run_search
-    from tests.v2.research.test_size_candidate_lifecycle import _generic_result
+    from tests.v2.research.test_size_candidate_lifecycle import generic_result
 
     native = trials.run_fitted_trial
     outer_inputs = []
@@ -310,7 +310,7 @@ def test_v6_neural_selection_outer_and_report_replay(case, monkeypatch):
             jobs["comparator"] += 1
             return native(source, fold, plan, execution, resolved, progress)
         jobs["numeric_rivals"] += 1
-        return _generic_result(inputs, fold, plan, execution, progress)
+        return generic_result(inputs, fold, plan, execution, progress)
 
     for module in (trials, outer, comparison):
         monkeypatch.setattr(module, "run_fitted_trial", worker)

@@ -186,8 +186,9 @@ def test_collect_uses_verified_callback_inputs_per_outer_fold(monkeypatch):
     monkeypatch.setattr(report, "resource_report", lambda p: {})
     invoked = []
 
-    def fake_collect(*args, input_callback=None):
+    def fake_collect(*args, input_callback=None, stored_selection=None):
         assert input_callback is not None
+        assert stored_selection is True
         for group in folds:
             outer = group["outer"]
             fold = {**outer, "evaluation_labels_before": "2025-01-01"}
