@@ -16,7 +16,7 @@ from experiments.magnitude_search_records import read_record
 from experiments.magnitude_search_refits import failed_terminal, refit_key
 from experiments.v2_magnitude_search_run import run_search
 from tests.v2.research.magnitude_trial_support import poison_outcomes
-from tests.v2.research.test_size_candidate_lifecycle import _generic_result, candidate_case  # noqa: F401
+from tests.v2.research.test_size_candidate_lifecycle import candidate_case, generic_result  # noqa: F401
 from tests.v2.research.test_size_search_integration import lead_one_case  # noqa: F401
 
 pytestmark = pytest.mark.xdist_group("size_search_integration")
@@ -31,7 +31,7 @@ def _install_worker(case, monkeypatch):
             return native(source, fold, plan, execution, resolved, progress)
         inputs = load_fit_inputs(case.store, source["manifest"], source["inputs_id"],
             fold["evaluation_event_ids"], plan["horizons"], execution["features"])
-        return _generic_result(inputs, fold, plan, execution, progress)
+        return generic_result(inputs, fold, plan, execution, progress)
 
     poison_outcomes(monkeypatch, case.repository, case.panel_source, ["2023-03-20", "2023-04-03", "2023-05-15"])
     for module in (trials, outer, comparison):
@@ -52,7 +52,9 @@ def _changes(name, selection, key, terminal):
     if name == "missing":
         return {"selection": lambda _: None}
     if name == "plan_id":
-        return {"selection": lambda value: {**value, "plan_id": "other-plan"}}
+        altered_id = content_hash({**selection, "plan_id": "other-plan"})
+        return {"selection": lambda value: {**value, "plan_id": "other-plan"},
+                "outer-start:" + key: lambda value: {**value, "selection_id": altered_id}}
     if name == "selection_content":
         return {"selection": lambda value: {**value, "prospective_candidate_id": "tampered"}}
     if name == "outer_start_selection_id":
@@ -126,8 +128,14 @@ def test_stored_selection_refuses_tampered_evidence_without_recomputing(candidat
     before = case.conn.total_changes
     with pytest.raises(OpsError) as caught:
         report_module.collect(*case.context)
-    assert caught.value.problem.code == "EXPERIMENT_IDENTITY_CONFLICT"
-    assert caught.value.problem.details == {"reason": reason}
+    problem = caught.value.problem
+    assert problem.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert problem.retryable is False
+    assert problem.message == {
+        "frozen_selection_missing": "stored frozen selection is missing",
+        "frozen_selection_mismatch": "stored frozen selection does not match its sealed plan or receipts",
+    }[reason]
+    assert problem.details == {"reason": reason}
     assert case.conn.total_changes == before
 
 
@@ -156,7 +164,10 @@ def test_stored_selection_refuses_altered_seal_before_reading_selection(candidat
     before = case.conn.total_changes
     with pytest.raises(OpsError) as caught:
         report_module.collect(*case.context)
-    assert caught.value.problem.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    problem = caught.value.problem
+    assert problem.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert problem.retryable is False
+    assert problem.message == "search recording requires its exact sealed plan"
     assert case.conn.total_changes == before
 
 
@@ -238,5 +249,8 @@ def test_stored_selection_refuses_one_mismatched_winner_receipt(monkeypatch):
     with pytest.raises(OpsError) as caught:
         outer.collect_outer_results(None, None, None, Mock(run_id="run"), {}, None, stored_selection=True)
 
-    assert caught.value.problem.code == "EXPERIMENT_IDENTITY_CONFLICT"
-    assert caught.value.problem.details == {"reason": "frozen_selection_mismatch"}
+    problem = caught.value.problem
+    assert problem.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert problem.retryable is False
+    assert problem.message == "stored frozen selection does not match its sealed plan or receipts"
+    assert problem.details == {"reason": "frozen_selection_mismatch"}

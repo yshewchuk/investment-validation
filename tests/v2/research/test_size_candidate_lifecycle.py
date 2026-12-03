@@ -53,7 +53,7 @@ def _forecasts(fold, value):
             for event in sorted(fold["evaluation_event_ids"])]
 
 
-def _generic_result(inputs, fold, plan, execution, progress):
+def generic_result(inputs, fold, plan, execution, progress):
     """Cheap rivals with explicit valid diagnostics, never fake storage or selection."""
     recipe = execution["fit_recipe"]
     elastic = recipe["model"] == "elasticnet"
@@ -102,7 +102,7 @@ def test_native_fallback_records_reconciles_selects_and_reports_same_grid(candid
             jobs["native_comparator"] += 1
             return native(source, fold, plan, execution, resolved, progress)
         jobs["numeric_rivals"] += 1
-        return _generic_result(inputs, fold, plan, execution, progress)
+        return generic_result(inputs, fold, plan, execution, progress)
 
     for module in (trials, outer, comparison):
         monkeypatch.setattr(module, "run_fitted_trial", worker)

@@ -508,14 +508,15 @@ Repeating a completed call verifies the original evidence without fitting or
 opening native payloads. Any incomplete outer attempt must remain unresolved;
 there is no retry, replacement candidate or recovery API in this slice.
 
-`collect_outer_results(conn, store, repository, registration, request, plan_ref)`
-requires all outer folds complete and returns their verified results plus pooled
-and per-horizon event-error metrics (plus `refits`, one row per unit, under `winner_rules`). After inventorying every outer terminal and limit,
+`collect_outer_results(conn, store, repository, registration, request, plan_ref, *, input_callback=None, stored_selection=False)`
+requires all outer folds complete, returns verified results plus pooled
+and per-horizon event-error metrics (plus `refits`, one row per unit, under `winner_rules`). After inventorying every outer terminal/limit,
 it verifies the native inner inventory once per call, then independently replays each fold.
-No admission is cached across calls. It never launches missing work or chooses a
-winner using outer results: `prospective_candidate_id` is the latest fold's inner
-selection. Collection returns a dictionary only; it does not persist an aggregate
-artifact, export or ledger row. The magnitude-search CLI below composes these APIs.
+`stored_selection=True` (SIZE) checks the stored selection, never refreezing.
+No admission is cached across calls. Never launches missing work or chooses
+winner using outer results: `prospective_candidate_id` is latest fold's inner
+selection. Collection returns only a dictionary; no aggregate
+artifact, export or ledger row. CLI below composes these.
 No real-data execution, holdout/final access, ledger publication or release
 authority is implied.
 

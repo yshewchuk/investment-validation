@@ -197,7 +197,7 @@ def _stored_selection_head(plan, read):
 
 
 def _verify_stored_selection(plan, read, selection, pending, started):
-    """Stored-selection steps d-f: receipts and terminal attempts must reproduce the frozen choice; nothing is recomputed."""
+    """Stored-selection steps d-f: outer-start receipts must name this selection's hash and its attempts must match the stored terminal hashes; nothing is recomputed."""
     selection_id = content_hash(selection)
     for fold, _, unit in pending:
         record = read("outer-start:" + refit_key(plan, fold["year"], unit))
