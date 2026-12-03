@@ -1,7 +1,8 @@
 """EXP-189 driver: the width sweep's inner (the spec's ``windows`` block) and outer (both on the spec's ``windows`` block) stages over EXP-188's inputs (design sections 3-6).
 
-Every sweep is built on the run's pricing: ``PRICING`` (current marks), or the F copy an F spec opens. The inner stage holds every quarter chunk in memory (W3's contract:
-the fake and the anchor re-use the months). The outer stage freezes each outer month before its labels are read (R6)."""
+Every sweep is built on the run's pricing: ``PRICING`` (current marks), or the F copy an F spec opens. The inner stage does not hold every quarter chunk in
+memory: it writes them once to scratch (size_width_spool), and every pass (pricing, fake draws, anchor, fallback) re-reads one quarter at a time (W3's
+contract: the fake and the anchor re-use the months). The outer stage freezes each outer month before its labels are read (R6)."""
 import functools
 import math
 import os
@@ -24,7 +25,7 @@ from experiments import size_width_deviation as deviation
 from experiments import size_width_errmodel as errmodel
 from experiments import size_width_fake as fake
 from experiments import size_width_flex as flex
-from experiments import size_width_f_quotes, size_width_f_select, size_width_f_store, size_width_prereg
+from experiments import size_width_f_quotes, size_width_f_select, size_width_f_store, size_width_prereg, size_width_spool
 from experiments import size_width_tuning as tuning
 from experiments.size_pnl_pool import build_pool
 from experiments.size_pnl_shortvol import NAMES, Refusal
@@ -162,11 +163,11 @@ def _tap(store, arm):
 
 
 def _inner(src, out, loaded):
-    """The inner stage. It materialises every inner quarter chunk (``months``), which the fake and the anchor re-use (W3's contract)."""
+    """The inner stage. Its months are written once to scratch (``months``, size_width_spool); the fake and the anchor re-read them, one quarter at a time (W3's contract)."""
     ids, plan, table, labels, windows = loaded["ids"], loaded["plan"], loaded["table"], loaded["labels"], loaded["windows"]
     sessions, inputs_hash = loaded["sessions"], loaded["inputs_hash"]
-    months = list(_months(src, plan, base._restrict(table, ids), loaded["facts_all"], loaded["exits"], pd.Timestamp(windows.emit_from)))
-    _log(f"materialised months={len(months)}")
+    months = size_width_spool.Months(_months(src, plan, base._restrict(table, ids), loaded["facts_all"], loaded["exits"], pd.Timestamp(windows.emit_from)))
+    _log(f"materialised months={len(months)} scratch={months.bytes / 2**20:.0f}MiB rss={base._rss_mb():.0f}MB")
     sweep, started, total = deviation.DeviationSweep(ladder=True, pricing=loaded.get("pricing", PRICING), choices=True), time.monotonic(), _total(plan)
     sweep.store = size_width_f_store.open_store(out, "inner", sweep.pricing, windows)
     if sweep.store: sweep.store.print_entry_coverage((c for c, _e, _o in months), loaded.get("needed", ()))  # before any exit quote or outcome is priced (A1.7)

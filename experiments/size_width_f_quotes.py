@@ -11,6 +11,7 @@ from experiments import fair_value_fills as fvf
 from experiments import fair_value_inputs as fvi
 from experiments import fair_value_run as fvr
 from experiments import size_width_f_report_inputs as ri
+from experiments import size_width_spool
 from experiments.size_pnl_ladder import _rss_mib
 
 _LOG = logging.getLogger("size_width_f_quotes")
@@ -103,19 +104,27 @@ class FQuotes:
         self._read, self._root, self._pins, self._rules = read_quotes, tables_root, pins, dict(rate_rules or {})
         self._model = model  # None is model F; a model A (size_width_a_fills.ModelA) prices the fills and binds the leg table
         self._ids, self._scales = (snapshot_id, expected_snapshot_id), (vol_scale, rate_scale)
-        self.counts, self.table_hashes, self._chunk, self._tables = Counter(), {}, None, {}
-        self._built = {}
+        self.counts, self.table_hashes, self._chunk, self._key, self._tables = Counter(), {}, None, None, {}
+        self._spool, self._built = size_width_spool.Spool(), {}  # _built: (chunk key, side) -> spool token
         self.coverage = []
 
     def table(self, chunk, *, exit=False):
-        """Built once per (quarter chunk, side) and kept for the run (A1.7 R2)."""
+        """Built once per (quarter chunk key, side) for the run (A1.7 R2). Only the current key's frames stay in memory: a built table is
+        spooled, and a key's table is reloaded from the spool when the run comes back to it; moving to another key drops the old frames."""
         if chunk is not self._chunk:
+            key = (tuple(str(e) for e in chunk["event_id"]), tuple(str(x) for x in chunk["expiry"]))  # computed first: a raise leaves the state as it was
+            if key != self._key:
+                self._tables, self._key = {}, key  # drop the old frames before any load or build
             self._chunk = chunk
-            key = (tuple(str(e) for e in chunk["event_id"]), tuple(str(x) for x in chunk["expiry"]))
-            self._tables = self._built.setdefault(key, {})
         side = "exit" if exit else "entry"
         if side not in self._tables:
-            self._tables[side] = self._build(chunk, side)
+            if (self._key, side) in self._built:
+                self._tables[side] = self._spool.get(self._built[(self._key, side)])
+            else:
+                frame = self._build(chunk, side)
+                self._built[(self._key, side)] = self._spool.put(frame)  # a failed build or put records nothing
+                _LOG.info("F quotes %s kept in scratch: total=%.0fMiB rss=%.0fMiB", side, self._spool.bytes / 2**20, _rss_mib())
+                self._tables[side] = frame
         return self._tables[side]
 
     def _build(self, chunk, side):

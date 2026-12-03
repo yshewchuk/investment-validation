@@ -65,7 +65,7 @@ def _run(months, table, labels, pred, sessions, *, draws, names, pricing=sv, on_
     (crush stays M0's), built causally: rows with event_date before the month start, and labels whose ``available`` date
     is before the month start (the labels frame needs an ``available`` column, else a refusal). Then the unit score of
     every (structure, k) on the inner window."""
-    months, names, span = list(months), tuple(names), inner_span(windows)
+    names, span = tuple(names), inner_span(windows)  # months are iterated once here: a re-iterable Months is read a quarter at a time
     if "available" not in labels.columns:
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "labels need the available column", {"reason": "labels_availability_missing"})
     sweep = Sweep(names=names, pricing=pricing)
@@ -147,7 +147,8 @@ def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DR
     if not tuning.fake_model_ok(model):
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "tuning C refused: the fake error model is malformed",
                       {"reason": "fake_model_invalid"})
-    months = list(months)  # materialised once: every draw and the result comprehension see the full months
+    if not hasattr(months, "__len__"):  # a one-shot iterable is materialised once; a re-iterable Months (has __len__) is used as passed
+        months = list(months)
     if not months:
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "tuning C needs at least one month", {"reason": "months_empty"})
     started = time.time()
