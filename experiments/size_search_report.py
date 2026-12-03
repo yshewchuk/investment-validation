@@ -163,7 +163,7 @@ def collect(conn, store, repository, registration, request, plan_ref):
             scales[str(fold["year"])] = scale
         implied_moves.update(moves)
     result = collect_outer_results(conn, store, repository, registration, request, plan_ref,
-                                   input_callback=implied_inputs)
+                                   input_callback=implied_inputs, stored_selection=True)
     forecasts, comparisons, events, comparison_fits = [], [], [], []
     targets = {r["event_id"]: r["absolute_move_pct"] for r in result["predictions"]}
     ids = {event for group in plan["folds"] for event in group["outer"]["evaluation_event_ids"]}
