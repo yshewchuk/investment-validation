@@ -121,12 +121,12 @@ def test_a_draw_that_fails_in_the_worker_is_recomputed_in_the_parent(tmp_path, m
     assert "recomputing in the parent" in err
 
 
-@pytest.mark.parametrize("settings", [
-    dict(workers=3, worker_memory_bytes=10, memory_cap_bytes=20),
-    dict(workers=2, worker_memory_bytes=None, memory_cap_bytes=None),
-    dict(workers=True, worker_memory_bytes=1, memory_cap_bytes=2),
+@pytest.mark.parametrize("settings, message", [
+    (dict(workers=3, worker_memory_bytes=10, memory_cap_bytes=20), "worker memory bound exceeds the caller cap"),
+    (dict(workers=2, worker_memory_bytes=None, memory_cap_bytes=None), "worker pool settings are invalid"),
+    (dict(workers=True, worker_memory_bytes=1, memory_cap_bytes=2), "worker pool settings are invalid"),
 ], ids=["over_cap", "none_settings", "bool_workers"])
-def test_run_fake_refuses_bad_worker_settings_before_any_work(settings, tmp_path, monkeypatch):
+def test_run_fake_refuses_bad_worker_settings_before_any_work(settings, message, tmp_path, monkeypatch):
     table, labels, model = fk._world()
     months, sessions = fk._months()
     monkeypatch.setattr(fake, "calibration", lambda *a, **k: pytest.fail("no calibration for refused worker settings"))
@@ -134,6 +134,7 @@ def test_run_fake_refuses_bad_worker_settings_before_any_work(settings, tmp_path
     with pytest.raises(OpsError) as caught:
         fake.run_fake(months, table, labels, model, sessions, out, "hash-1", draws=fk.DRAW, parallel=settings)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == message
     assert not out.exists()
 
 
@@ -145,19 +146,28 @@ def test_run_fake_refuses_on_sweep_with_workers_before_any_work(tmp_path, monkey
     with pytest.raises(OpsError) as caught:
         fake.run_fake(months, table, labels, model, sessions, out, "hash-1", draws=fk.DRAW, parallel=PARALLEL, on_sweep=lambda sweep: None)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == "on_sweep cannot run in workers"
     assert caught.value.problem.details["reason"] == "workers_on_sweep"
     assert not out.exists()
 
 
-def test_swept_refuses_a_pricing_the_workers_cannot_rebuild_before_any_scratch(tmp_path, monkeypatch):
-    scratch = tmp_path / "scratch"
-    scratch.mkdir()
-    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+def test_swept_refuses_a_pricing_the_workers_cannot_rebuild_before_any_scratch(monkeypatch):
+    monkeypatch.setattr(workers_mod.tempfile, "TemporaryDirectory", lambda *a, **k: pytest.fail("no scratch before the pricing refusal"))
     with pytest.raises(OpsError) as caught:
         list(workers_mod.swept([], lambda *args: None, range(2), object(), PARALLEL, "fake draws"))
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == "workers cannot rebuild this pricing"
     assert caught.value.problem.details["reason"] == "workers_pricing"
-    assert list(scratch.iterdir()) == []
+
+
+@pytest.mark.parametrize("parallel", [dict(workers=1, worker_memory_bytes=1, memory_cap_bytes=1), None], ids=["one_worker", "none"])
+def test_swept_with_one_worker_or_none_runs_in_process_with_no_pool_or_scratch(parallel, monkeypatch):
+    monkeypatch.setattr(workers_mod.tempfile, "TemporaryDirectory", lambda *a, **k: pytest.fail("no scratch for in-process sweeps"))
+    monkeypatch.setattr(workers_mod, "_write", lambda *a, **k: pytest.fail("no payloads for in-process sweeps"))
+    months, sentinel = object(), object()
+    got = list(workers_mod.swept(months, lambda months, item, pricing: (months, item, pricing), range(2), sentinel, parallel, "fake draws"))
+    assert got == [(months, 0, sentinel), (months, 1, sentinel)]
+    assert multiprocessing.active_children() == []
 
 
 def test_a_worker_table_it_does_not_hold_raises_value_error():
