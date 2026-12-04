@@ -493,6 +493,23 @@ def test_pooled_crps_writes_the_report_bytes_of_the_serial_run(monkeypatch, tmp_
     assert (out / REPORT).read_bytes() == (full_run["out"] / REPORT).read_bytes()
 
 
+def test_run_stage_a_forwards_its_pool_to_the_walk(monkeypatch, tmp_path):
+    class Sentinel(Exception):
+        pass
+
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
+    _install(monkeypatch, world)
+    pool, seen = Pool(workers=2, worker_memory_bytes=2**30), []
+
+    def fake_walk(*_args, **kwargs):
+        seen.append(kwargs["pool"])
+        raise Sentinel
+    monkeypatch.setattr(stage_a, "fit_walk_forward", fake_walk)
+    with pytest.raises(Sentinel):
+        _run(world, out, guard, pool=pool)
+    assert len(seen) == 1 and seen[0] is pool
+
+
 def test_a_changed_binding_refuses_without_touching_the_report(monkeypatch, tmp_path, full_run):
     world, guard, out = _seeded_replay(monkeypatch, tmp_path, full_run)
     before = (out / REPORT).read_bytes()
