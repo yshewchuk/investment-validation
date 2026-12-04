@@ -31,6 +31,7 @@ from experiments.size_quantile_binding import bind_b3
 from experiments.size_quantile_calibration import (MIN_TAIL, QCOLS, calibrate, predictions_from_receipts,
                                                   score_crps)
 from experiments.size_quantile_folds import annual_folds
+from experiments.size_quantile_pool import SERIAL, admit
 from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
 from experiments.size_quantile_reported import headline_flags, implied_table, reported_tables, s_frames
 from experiments.size_quantile_sources import training_labels
@@ -103,7 +104,7 @@ def check_decision_dates(sealed, years, windows=REGISTERED):
     lead1_decision_dates(sealed["context"]["target_events"], sorted(ids))
 
 
-def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows):
+def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows, pool):
     """Step 5, after an all-ok walk and the arm S fits: admitted labels, calibration, CRPS, the verdicts and the
     reported tables. Returns a dict of the report's pieces."""
     predictions = predictions_from_receipts(walk)
@@ -147,7 +148,7 @@ def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, wi
                   "S": s_frame, "B1": band_quantiles(production["frame"], donors, events),
                   "B2": implied_quantiles(implied, donors, events),
                   "B3": b3_quantiles(production["frame"], labels, events, b3)}
-        scored, exclusions, extra = score_crps(frames, events, pools, windows)
+        scored, exclusions, extra = score_crps(frames, events, pools, windows, pool)
         results = {}
         for arm in ("Q", "Q_raw"):
             arm_frame = scored[arm]
@@ -198,8 +199,9 @@ def _publish(out_dir, body, name=REPORT, reason="stage_a_report_changed"):
 
 def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, table_hash, b3_read, b3_admit,
                 spec_path=SPEC_PATH, ledger_path=None, run_log_path=None, experiments_dir=None, run_inputs_hash=None,
-                bound_spec_hash=None, bound_b3_binding=None):
+                bound_spec_hash=None, bound_b3_binding=None, pool=SERIAL):
     """Run Stage A and publish its report; returns the parsed document (schema in the module docstring)."""
+    admit(pool)
     try:
         with stage("quantile stage A"):
             guard = require_preregistration(spec_path=spec_path, ledger_path=ledger_path,
@@ -224,12 +226,12 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
             if bound_b3_binding not in (None, b3["binding"]):
                 raise _refuse("stage_a_b3_changed", "the B3 binding differs from the one bound in run_inputs")
             implied, implied_hash = implied_table(sealed)
-            walk = fit_walk_forward(sealed, spec, years, Path(out_dir) / "fits")
+            walk = fit_walk_forward(sealed, spec, years, Path(out_dir) / "fits", pool=pool)
             scoring = all(receipt["status"] == "ok" for receipt in walk.values())
             decision("quantile stage A", "branch=scoring" if scoring else "branch=fit_failed: no arm scored")
             if scoring:
                 s_results = fit_arm_s(sealed, spec, walk, Path(out_dir) / "fits")  # before any outcome read
-                out = _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows)
+                out = _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows, pool)
             else:
                 s_results, out = {}, NOT_SCORED
             verdict, results, floors, exclusions = out["verdict"], out["results"], out["floors"], out["exclusions"]

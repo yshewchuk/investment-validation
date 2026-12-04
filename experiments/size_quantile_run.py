@@ -6,7 +6,9 @@ spec's windows block (stage_a_windows) gives outer_year, and the walk-forward's 
 spec pins it (A1d), else the emit_from year: a computed Y0 that differs from that refuses, and the full run refuses
 unless the last sealed year is outer_year. A spec declaring `selection_binding: pre_selection` runs on a sealed,
 unrun search and refuses seal_unavailable unless the driver seal is recorded: B3 is not_testable (selection_absent)
-and the selection record is never read. Manual-only."""
+and the selection record is never read. `--workers N` (default 1) runs the walk-forward fits and the arm CRPS
+scoring in N spawned processes (arm S stays serial); the fit receipts and the Stage A report are identical for
+any N (the smoke record's timing and peak RSS are not). Manual-only."""
 import argparse
 import functools
 import hashlib
@@ -30,6 +32,7 @@ from experiments.memory_guard import rss_watchdog
 from experiments.size_pnl_readers import admit_events, read_production
 from experiments.size_quantile_b3 import bind_series
 from experiments.size_quantile_binding import bind_b3
+from experiments.size_quantile_pool import SERIAL, Pool, admit
 from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
 from experiments.size_quantile_sources import load_sealed_panel
 from experiments.size_quantile_stage_a import _publish, check_decision_dates, run_stage_a, stage_a_windows, walk_start
@@ -81,7 +84,7 @@ def smoke_subset(sealed, count):
             "binding": content_hash({"sealed": sealed["binding"], "smoke_tickers": chosen})}, chosen
 
 
-def _run(sources_config, out_dir, tickers, **paths):
+def _run(sources_config, out_dir, tickers, pool=SERIAL, **paths):
     guard, out_dir = require_preregistration(**paths), Path(out_dir)
     if tickers is not None and (type(tickers) is not int or tickers < 1):
         raise fail("INVALID_EXPERIMENT_SPEC", "tickers invalid", details={"reason": "smoke_tickers_invalid"})
@@ -89,6 +92,7 @@ def _run(sources_config, out_dir, tickers, **paths):
         raise fail("INVALID_EXPERIMENT_SPEC", "out dir not a directory", details={"reason": "out_dir_not_directory"})
     if tickers is not None and out_dir.exists() and any(out_dir.iterdir()):
         raise fail("INVALID_EXPERIMENT_SPEC", "out dir not fresh", details={"reason": "smoke_out_dir_not_fresh"})
+    admit(pool)
     spec, digest = load_spec(paths.get("spec_path", SPEC_PATH))
     if digest != guard["spec_hash"]:
         raise fail("EXPERIMENT_IDENTITY_CONFLICT", "spec changed", details={"reason": "spec_changed"})
@@ -129,11 +133,11 @@ def _run(sources_config, out_dir, tickers, **paths):
                               production_hash=cfg["production_hash"], table_hash=inputs["table_hash"],
                               b3_read=inputs["b3_read"], b3_admit=inputs["b3_admit"],
                               bound_b3_binding=inputs["b3"]["binding"], run_inputs_hash=record["content_hash"],
-                              bound_spec_hash=guard["spec_hash"], **paths)
+                              bound_spec_hash=guard["spec_hash"], pool=pool, **paths)
             return {"mode": "full", "status": doc["status"], "reasons": doc["reasons"],
                     "content_hash": doc["content_hash"], "report": str(out_dir / "stage_a_report.json")}
         started = time.monotonic()
-        receipts = fit_walk_forward(sealed, spec, years, out_dir / "fits")
+        receipts = fit_walk_forward(sealed, spec, years, out_dir / "fits", pool=pool)
         smoke = {"schema_version": "size_quantile_smoke.v1", "run_inputs_hash": record["content_hash"],
                  "events": len(sealed["events"]), "tickers": len(chosen), "fit_seconds": time.monotonic() - started,
                  "peak_rss_bytes": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024,
@@ -144,10 +148,11 @@ def _run(sources_config, out_dir, tickers, **paths):
         conn.close()
 
 
-def run(sources_config, out_dir, tickers=None, *, cap_bytes=CAP_BYTES, **paths):  # paths: the guard's path overrides
+def run(sources_config, out_dir, tickers=None, *, cap_bytes=CAP_BYTES, pool=SERIAL,
+        **paths):  # paths: the guard's path overrides
     try:
         with rss_watchdog(cap_bytes), stage("quantile stage A run"):
-            return _run(sources_config, out_dir, tickers, **paths)
+            return _run(sources_config, out_dir, tickers, pool, **paths)
     except MemoryError:
         raise fail("RESOURCE_LIMIT_EXCEEDED", "stage A ran out of memory") from None
     except sqlite3.Error:
@@ -161,10 +166,14 @@ def main(argv=None):
     parser.add_argument("--tickers", type=int, default=None, help="smoke: this many tickers (smallest sha256 ranks)")
     parser.add_argument("--no-ledger", action="store_true", help="accepted no-op: this runner never writes the ledger")
     parser.add_argument("--spec-path", default=None, help="EXP-190 spec or a widened new-id spec")
+    parser.add_argument("--workers", type=int, default=1, help="spawned worker processes (1 = serial)")
+    parser.add_argument("--worker-memory-gb", type=int, default=1, help="resident bound per worker, GiB")
+    parser.add_argument("--pool-memory-gb", type=int, default=8, help="cap on workers x worker memory, GiB")
     args = parser.parse_args(argv)
     paths = {} if args.spec_path is None else {"spec_path": Path(args.spec_path)}
+    pool = Pool(args.workers, args.worker_memory_gb * 2**30, args.pool_memory_gb * 2**30)
     try:
-        print(json.dumps(run(args.sources_config, args.out_dir, args.tickers, **paths)))
+        print(json.dumps(run(args.sources_config, args.out_dir, args.tickers, pool=pool, **paths)))
     except (OpsError, DataError) as exc:
         print(f"refused: {exc}", file=sys.stderr)
         return 1
