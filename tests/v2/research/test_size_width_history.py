@@ -77,18 +77,42 @@ def test_the_windowed_decision_equals_the_full_history_decision_for_every_month(
     assert len(log.recent(history.window_start(frames[-1]))) < len(log)
 
 
+def test_a_full_history_decide_as_the_t8_report_runs_it_matches_each_months_windowed_decision():
+    frames = _monthly_frames()
+    report = sv.decide(pd.concat(frames, ignore_index=True))  # all months, as size_width_deviation.decline_table runs it
+    log = history.FrameLog(spool_mod.Spool())
+    late_mixed = False
+    for m, frame in enumerate(frames):
+        log.append(frame)
+        if not len(frame):
+            continue
+        since = history.window_start(frame)
+        windowed = sv.decide(pd.concat(log.recent(since), ignore_index=True))
+        ids = set(frame["event_id"])
+        got = windowed[windowed["event_id"].isin(ids)].reset_index(drop=True)
+        want = report[report["event_id"].isin(ids)].reset_index(drop=True)
+        # check_dtype=False: the all-months concat also holds the later zero-row frame (object columns),
+        # which this month's window does not contain yet, so event_id's dtype can differ; values are what's compared.
+        pd.testing.assert_frame_equal(got, want, check_dtype=False)
+        if m >= 8 and {"taken", "not_taken"} <= set(want["status"]):
+            late_mixed = True
+    assert late_mixed
+
+
 def test_a_month_exactly_window_months_back_is_kept_and_one_more_is_dropped():
     assert WINDOW_MONTHS == 6
     log = history.FrameLog(spool_mod.Spool())
     log.append(_one("one_more_back", "2023-12-15"))  # WINDOW_MONTHS + 1 before the month below
     log.append(_one("exactly_back", "2024-01-15"))   # WINDOW_MONTHS before it
     log.append(pd.DataFrame(columns=sv.SCORE_COLS))  # a zero-row frame is always kept
+    log.append(_one("day_before", "2023-12-31"))     # one day before the boundary: dropped
+    log.append(_one("on_boundary", "2024-01-01"))    # newest == since: kept
     now = _one("now", "2024-07-10")
     log.append(now)
     since = history.window_start(now)
     assert since == pd.Timestamp("2024-01-01")
     kept = [f["event_id"].iloc[0] if len(f) else None for f in log.recent(since)]
-    assert kept == ["exactly_back", None, "now"]
+    assert kept == ["exactly_back", None, "on_boundary", "now"]
 
 
 def test_a_spooled_frame_leaves_memory_and_reads_back_equal():
