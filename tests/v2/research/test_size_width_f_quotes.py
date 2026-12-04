@@ -269,7 +269,7 @@ def test_table_is_built_once_per_side_and_rebuilt_for_a_new_chunk(tmp_path):
     subset = _chunk(frames, _plan(("E0", "AAA", ENTRY, EXIT)))  # other events build anew
     fq.table(subset)
     assert len(calls) == 3
-    assert fq.table(chunk) is first  # back to the first chunk: no new call
+    pd.testing.assert_frame_equal(fq.table(chunk), first)  # back to the first chunk: reloaded from scratch, no new call
     assert len(calls) == 3
 
 
