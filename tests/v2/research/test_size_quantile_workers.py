@@ -6,6 +6,8 @@ read, and the no-fit guard stops the pool before it exists. Fixtures come from t
 Stage A tests."""
 import multiprocessing
 import os
+import signal
+import threading
 import time
 
 import numpy as np
@@ -105,13 +107,24 @@ def test_no_worker_outlives_its_pool():
 
 def test_a_worker_over_its_memory_bound_stops_the_pool():
     tiny = Pool(workers=2, worker_memory_bytes=1_000_000)
-    with pytest.raises((MemoryError, OpsError)) as exc:
+    with pytest.raises(MemoryError):
         list(quantile_pool.pool_map(time.sleep, [30, 30], tiny, "memory test"))
-    if isinstance(exc.value, OpsError):
-        assert exc.value.problem.code == "RESOURCE_UNAVAILABLE"
-        assert exc.value.problem.message == ("quantile worker process exited unexpectedly "
-                                             "(a worker over its memory bound can cause this)")
     assert multiprocessing.active_children() == []
+
+
+def test_the_watchdog_is_stopped_after_each_task(monkeypatch):
+    monkeypatch.setattr(quantile_pool, "_LIMIT", 2**40)
+    threads = threading.active_count()
+    handler = signal.getsignal(signal.SIGUSR1)
+    try:
+        assert quantile_pool._bounded(len, [1, 2]) == 2
+        assert threading.active_count() == threads
+        assert signal.getsignal(signal.SIGUSR1) in (signal.SIG_IGN, handler)
+        with pytest.raises(ValueError):
+            quantile_pool._bounded(int, "x")
+        assert threading.active_count() == threads
+    finally:
+        signal.signal(signal.SIGUSR1, handler)
 
 
 def test_a_pooled_fit_memory_error_refuses_the_walk_and_writes_no_fit_receipt(monkeypatch, tmp_path):

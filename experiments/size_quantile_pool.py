@@ -2,18 +2,20 @@
 size_quantile_walk, size_quantile_stage_a and size_quantile_run; workers=1 keeps their serial code. Workers compute
 only: the parent writes every artifact. Results are in submission order."""
 from collections import namedtuple
+from functools import partial
 
 import numpy as np
 from threadpoolctl import threadpool_limits
 
 from engine.v2.models.training.fit_inputs import check_fitting_allowed
 from engine.v2.models.training.magnitude_ridge_hgb import fit_regression_predictions
-from experiments.memory_guard import start_rss_watchdog
+from experiments.memory_guard import rss_watchdog
 from experiments.worker_pool import ordered_map
 
 Pool = namedtuple("Pool", "workers worker_memory_bytes memory_cap_bytes", defaults=(1, 2**30, 8 * 2**30))
 SERIAL = Pool()
 _SHARED = None
+_LIMIT = None
 
 
 def admit(pool):
@@ -22,16 +24,23 @@ def admit(pool):
 
 
 def _init(limit_bytes, shared):
-    """Per-worker setup; the watchdog is never stopped because a worker process ends with its one pool."""
-    global _SHARED
+    """Per-worker setup: single-threaded BLAS, plus the memory limit and shared inputs for this worker's tasks."""
+    global _SHARED, _LIMIT
     threadpool_limits(limits=1)  # persists for the worker's life, so workers x threads == workers
-    start_rss_watchdog(limit_bytes)
+    _LIMIT = limit_bytes
     _SHARED = shared
 
 
+def _bounded(task, item):
+    """Run one task under the memory watchdog; the watchdog is armed only for the duration of one task."""
+    with rss_watchdog(_LIMIT):
+        return task(item)
+
+
 def pool_map(task, items, pool, name, shared=None):
-    return ordered_map(task, items, workers=pool.workers, worker_memory_bytes=pool.worker_memory_bytes,
-                       memory_cap_bytes=pool.memory_cap_bytes, name=name, initializer=_init,
+    return ordered_map(partial(_bounded, task), items, workers=pool.workers,
+                       worker_memory_bytes=pool.worker_memory_bytes, memory_cap_bytes=pool.memory_cap_bytes,
+                       name=name, initializer=_init,
                        initargs=(pool.worker_memory_bytes, shared),
                        crash_message="quantile worker process exited unexpectedly (a worker over its memory bound "
                                      "can cause this)")
