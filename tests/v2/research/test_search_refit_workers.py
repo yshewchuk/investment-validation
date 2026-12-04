@@ -16,6 +16,7 @@ from experiments import size_comparison_run as comparison
 from experiments import v2_magnitude_search_run as run
 from experiments import worker_pool
 from experiments.magnitude_search_records import read_record
+from experiments.magnitude_search_refits import refit_units
 from tests.v2.research.test_magnitude_search_selection_workers import _FakeExecutor, pool  # noqa: F401
 from tests.v2.research.test_size_search_integration import build_parity_context
 
@@ -124,6 +125,8 @@ def test_pooled_refits_match_serial_journal_and_report_bytes(tmp_path, monkeypat
             assert canonical_json(_strip(serial_journal[slot])) == canonical_json(_strip(pooled_journal[slot])), slot
             if slot.startswith(EXACT) and not _has_timing(serial_journal[slot]):
                 assert serial_journal[slot] == pooled_journal[slot], slot
+        expected_units = sum(len(refit_units(plan, item)) for item in serial_journal["selection"]["selections"])
+        assert sum(slot.startswith("outer-terminal:") for slot in pooled_journal) == expected_units
     finally:
         conn.close()
         try:
@@ -175,6 +178,22 @@ def test_refit_pooled_unit_refuses_a_candidate_outside_the_refit_units(monkeypat
                                 content_hash(stored), limits=LIMITS)
     assert (caught.value.problem.code, caught.value.problem.message) == (
         "INVALID_EXPERIMENT_SPEC", "refit unit is outside the sealed selection")
+    admitted.assert_not_called()
+
+
+def test_refit_pooled_unit_refuses_an_unknown_year_or_a_missing_candidate(monkeypatch):
+    admitted = Mock()
+    monkeypatch.setattr(outer, "validate_execution_limits", lambda limits: None)
+    monkeypatch.setattr(outer, "require_current", lambda *args: None)
+    monkeypatch.setattr(outer, "read_search_plan", lambda *args: _plan())
+    monkeypatch.setattr(outer, "_execute_admitted", admitted)
+    cases = (("2025", "rmse", "outer fold is outside the sealed search plan"),
+             ("2024", None, "refit unit is outside the sealed selection"))
+    for year, candidate_id, message in cases:
+        with pytest.raises(OpsError) as caught:
+            outer.refit_pooled_unit(None, None, None, Mock(run_id="run"), {}, None, year, candidate_id, "any",
+                                    limits=LIMITS)
+        assert (caught.value.problem.code, caught.value.problem.message) == ("INVALID_EXPERIMENT_SPEC", message)
     admitted.assert_not_called()
 
 
@@ -250,3 +269,28 @@ def test_refit_pool_refuses_worker_memory_above_the_parent_cap_before_any_execut
         run._refit_pool(**args)
     assert caught.value.problem == fail("INVALID_EXPERIMENT_SPEC", "worker memory bound exceeds the caller cap").problem
     assert _FakeExecutor.instances == []
+
+
+def _refit_task(monkeypatch, unit_result):
+    trials = SimpleNamespace(repository=None, request={}, plan_ref=None, registration=Mock(run_id="run"))
+    monkeypatch.setattr(run, "_PARALLEL", (None, None, trials, None, None))
+    monkeypatch.setattr(run.os, "sched_setaffinity", lambda *args: None)
+    monkeypatch.setattr(run, "refit_pooled_unit", unit_result)
+    return (("2024", "a"), 0, "sel", LIMITS)
+
+
+def test_parallel_refit_task_reports_whether_the_unit_failed(monkeypatch):
+    task = _refit_task(monkeypatch, lambda *args, **kwargs: {"status": "failed"})
+    assert run._parallel_refit_task(task) == ("ok", ("2024", "a", True))
+    monkeypatch.setattr(run, "refit_pooled_unit", lambda *args, **kwargs: {"status": "succeeded"})
+    assert run._parallel_refit_task(task) == ("ok", ("2024", "a", False))
+
+
+def test_parallel_refit_task_receipt_reraises_the_worker_problem(monkeypatch):
+    def boom(*args, **kwargs):
+        raise fail("EXPERIMENT_VARIANT_FAILED", "boom")
+    task = _refit_task(monkeypatch, boom)
+    receipt = run._parallel_refit_task(task)
+    with pytest.raises(OpsError) as caught:
+        run._verified_payload(receipt)
+    assert caught.value.problem == fail("EXPERIMENT_VARIANT_FAILED", "boom").problem
