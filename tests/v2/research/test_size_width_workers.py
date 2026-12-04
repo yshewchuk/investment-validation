@@ -224,6 +224,21 @@ def test_worker_settings_that_do_not_fit_refuse_before_any_write(tmp_path, monke
     assert calls == []
 
 
+@pytest.mark.parametrize("value", [True, 1.0])
+def test_a_non_int_worker_count_refuses_before_any_write(tmp_path, monkeypatch, value):
+    frames, pins, src = _world(tmp_path, monkeypatch)
+    calls, out = [], tmp_path / "out"
+    with pytest.raises(OpsError) as caught:
+        _inner(src, out, pins, frames, calls, workers=value, worker_memory_bytes=1, memory_cap_bytes=2)
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert not out.exists()
+    assert calls == []
+    sweep = size_width_sweep.Sweep(ks=(1.0,), names=("CND-PS",), pricing=size_width_pricing.PRICING)
+    with pytest.raises(OpsError) as scored_caught:
+        list(workers_mod.scored(_months(), sweep, functools.partial(_pool, 7), dict(workers=value, worker_memory_bytes=1, memory_cap_bytes=2), "test pricing"))
+    assert scored_caught.value.code == "INVALID_EXPERIMENT_SPEC"
+
+
 def test_workers_apply_to_the_inner_stage_only(tmp_path, monkeypatch):
     frames, pins, src = _world(tmp_path, monkeypatch)
     out = tmp_path / "out"

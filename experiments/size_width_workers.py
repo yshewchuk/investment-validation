@@ -74,7 +74,7 @@ def _task(month_path):
 def scored(months, sweep, pool_for, parallel, name):
     """(chunk, events, output, ready) per month, in order. ``parallel`` None or one worker passes every month through with ``ready`` {}.
     Otherwise a pool of ``parallel`` workers scores the months; a month that failed in a worker is passed through."""
-    if parallel is None or parallel["workers"] == 1:
+    if parallel is None or (type(parallel["workers"]) is int and parallel["workers"] == 1):
         for chunk, events, output in months: yield chunk, events, output, {}
         return
     fills = sweep.pricing.fills if size_width_f_rows.is_f(sweep.pricing) else None

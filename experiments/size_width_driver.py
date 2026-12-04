@@ -296,7 +296,7 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_width_prereg.require
     if stage not in base.STAGES:
         raise ValueError(f"stage must be one of {base.STAGES}, got {stage!r}")
     parallel = None
-    if workers != 1:
+    if type(workers) is not int or workers != 1:
         if stage != "inner": raise fail("INVALID_EXPERIMENT_SPEC", "workers apply to the inner stage only", details={"reason": "workers_inner_only"})
         parallel = {"workers": workers, "worker_memory_bytes": worker_memory_bytes, "memory_cap_bytes": memory_cap_bytes}
         worker_pool.ordered_map(abs, (), name="inner workers", **parallel)  # admission only: refuses bad settings or workers x memory over the cap
