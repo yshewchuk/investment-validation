@@ -38,7 +38,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--fill-variant", default=None, help="model A spec only, inner and outer: primary (default) or spread050; recorded in the receipts")
     parser.add_argument("--f-max-object-bytes", type=int, default=None, help="F spec only: per-fragment byte cap of the experiments.size_width_f_chains reader (default 768 MiB)")
     parser.add_argument("--no-ledger", action="store_true", required=True, help="required: every non-recorded run uses --no-ledger")
-    parser.add_argument("--workers", type=int, default=1, help="inner stage only: month scoring processes (default 1)")
+    parser.add_argument("--workers", type=int, default=1, help="inner stage only: processes for month pricing and the fake draws (default 1)")
     parser.add_argument("--worker-memory-bytes", type=int, default=None, help="needed when --workers > 1: memory bound of one worker")
     parser.add_argument("--memory-cap-bytes", type=int, default=None, help="needed when --workers > 1: bytes of the run's memory cap left for all workers; workers x worker memory must fit")
     return parser

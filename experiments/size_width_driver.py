@@ -191,7 +191,7 @@ def _inner(src, out, loaded):
             raise
         model, c = None, {"status": "smoke_no_fake", "calibration": None}
     else:
-        c = fake.run_fake(months, table, printed, model, sessions, out, inputs_hash, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "C"), windows=windows)
+        c = fake.run_fake(months, table, printed, model, sessions, out, inputs_hash, pricing=loaded.get("pricing", PRICING), on_counts=None if sweep.store is None else functools.partial(sweep.store.add_counts, "C"), parallel=loaded.get("parallel"), windows=windows)
     _log(f"c_status={c['status']}")
     anchor = {name: {str(k): v for k, v in row.items()} for name, row in fake.run_anchor(months, table, printed, sessions, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "anchor"), windows=windows).items()}
     res = tuning.run_inner(sweep, out, inputs_hash, windows)
@@ -282,7 +282,7 @@ def _outer(src, out, loaded):
 
 def run(src, stage, out_dir, *, event_ids=None, prereg=size_width_prereg.require_preregistration, f_inputs=None, workers=1, worker_memory_bytes=None, memory_cap_bytes=None):
     """Run one stage and write its receipts under ``out_dir``; returns a JSON-safe summary. ``event_ids`` is an optional smoke set; ``f_inputs`` (``size_width_f_select.FInputs``: pins, quote reader, snapshot id) is required iff the spec selects F.
-    ``workers`` > 1 (inner stage only) scores the months in a process pool; the memory settings are admitted before anything is written."""
+    ``workers`` > 1 (inner stage only) scores the months in a process pool and runs the fake draws in it; the memory settings are admitted before anything is written."""
     started = time.monotonic()
     _log(f"stage={stage} start rss={base._rss_mb():.0f}MB")
     receipt = prereg()

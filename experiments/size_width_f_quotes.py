@@ -127,6 +127,10 @@ class FQuotes:
                 self._tables[side] = frame
         return self._tables[side]
 
+    def has_exit(self):
+        """Whether the exit table of the chunk last passed to table() is already built."""
+        return (self._key, "exit") in self._built
+
     def _build(self, chunk, side):
         started, events = time.monotonic(), chunk["event_id"]
         if absent := [str(e) for e in events if str(e) not in self._plan.index]:
