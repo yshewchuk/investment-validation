@@ -8,7 +8,7 @@ import pandas as pd
 
 from engine.pnl_sim import DRAWS
 from experiments import size_pnl_shortvol as sv
-from experiments import size_width_choices, size_width_f_rows
+from experiments import size_width_choices, size_width_f_rows, size_width_history, size_width_spool
 from experiments.size_width_sizing import GRID
 from experiments.size_width_success import LADDER
 
@@ -64,7 +64,7 @@ def pick_e(by_k, ks):
 
 
 class Sweep:
-    """Scored history (it feeds each trailing cutoff), taken rows and decline reasons per (structure, arm); arm is a grid k or E_ARM."""
+    """Scored history, taken rows and declined frames per (structure, arm), kept in this sweep's scratch spool (EXP-189 #3472); decline reasons stay in memory. ``decide`` sees only the trailing window; arm is a grid k or E_ARM."""
     def __init__(self, ks=GRID, names=sv.NAMES, *, pricing=sv, ladder=False, choices=False):
         """``pricing`` is the one seam for strike resolution: it must expose simulate, score_events, decide, score, secured and resolve with the signatures of experiments.size_pnl_shortvol.
         ``choices`` records arm E's per-event choices of each output month in ``fresh_choices`` (size_width_choices)."""
@@ -75,6 +75,7 @@ class Sweep:
         self.taken_cols = _TAKEN + (size_width_f_rows.F_COLS if self.f else [])
         if not self.ks or len(set(self.ks)) != len(self.ks): raise ValueError(f"ks must be non-empty and unique: {self.ks}")
         if not self.names or len(set(self.names)) != len(self.names) or any(n not in sv.NAMES for n in self.names): raise ValueError(f"names must be non-empty, unique and in sv.NAMES: {self.names}")
+        self.spool = size_width_spool.Spool()  # one scratch file per sweep, released with the sweep
         self.scored, self.taken, self.declined, self.declined_frames = {}, {}, {}, {}
         self.priced = 0  # events simulated and kept, summed over every month (the smoke scope's refusal reads it)
 
@@ -95,8 +96,8 @@ class Sweep:
                 if output and self.store is not None and arm != E_ARM: self.store.candidates(self, chunk, scaled(events, arm), name, arm)
                 self._decide(chunk, events, frame, name, arm, ids, output, sessions)
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
-        print(f"[width_sweep] month events={len(events)} output={output} elapsed={time.time() - started:.1f}s rss={rss:.0f}MiB",
-              file=sys.stderr)
+        print(f"[width_sweep] month events={len(events)} output={output} elapsed={time.time() - started:.1f}s rss={rss:.0f}MiB"
+              f" scratch={self.spool.bytes / 2**20:.0f}MiB", file=sys.stderr)
         return pd.concat(self.fresh, ignore_index=True) if self.fresh else pd.DataFrame(columns=self.taken_cols + (RET_COLS if self.ladder else []) + ["arm"])
 
     def declined_rows(self):
@@ -112,13 +113,13 @@ class Sweep:
     def _decide(self, chunk, events, frame, name, arm, ids, output, sessions):
         """Adds ``frame`` to the history of (name, arm) and, when ``output``, decides, prices and records the taken rows and the declined ones."""
         key = (name, arm)
-        history = self.scored.setdefault(key, [])
+        history = self.scored.setdefault(key, size_width_history.FrameLog(self.spool))
         history.append(frame)
         if not output:
             return
-        decided = self.pricing.decide(pd.concat(history, ignore_index=True))
+        decided = self.pricing.decide(pd.concat(history.recent(size_width_history.window_start(frame)), ignore_index=True))
         declined = decided[decided["event_id"].isin(ids) & (decided["structure"] == name) & (decided["status"] != "taken")]
-        self.declined_frames.setdefault(key, []).append(out := declined[["event_id", "event_date", "structure", "status", "reason", "exp_pnl_sim"]].assign(arm=str(arm)))
+        self.declined_frames.setdefault(key, size_width_history.FrameLog(self.spool)).append(out := declined[["event_id", "event_date", "structure", "status", "reason", "exp_pnl_sim"]].assign(arm=str(arm)))
         self.fresh_declined.append(out)
         reasons = self.declined.setdefault(key, {})
         for reason, count in declined["reason"].fillna("none").value_counts().items():
@@ -156,7 +157,7 @@ class Sweep:
         rows["exit_date"] = rows["event_id"].map(lambda e: sessions.get(e, (np.nan, np.nan))[1])
         taken = rows[self.taken_cols + (RET_COLS if self.ladder else [])]
         if self.store is not None and len(taken): self.store.taken(self, chunk, ev, taken, arm)
-        self.taken.setdefault(key, []).append(taken)
+        self.taken.setdefault(key, size_width_history.FrameLog(self.spool)).append(taken)
         self.fresh.append(taken.assign(arm=str(arm)))
         if self.record_choices and arm == E_ARM:
             k1 = self.scored[(name, 1.0)][-1] if 1.0 in self.ks else None  # arms run in ks order, then E: this month's k = 1.0 frame
