@@ -1,4 +1,6 @@
 """EXP-189 W3: seeded fake-forecast draws, tuning C and its receipt, the perfect-forecast anchor (design section 4)."""
+import contextlib
+import functools
 import hashlib
 import math
 import resource
@@ -10,7 +12,8 @@ import numpy as np
 import pandas as pd
 
 from engine.pnl_sim import DRAWS
-from experiments import experiment_windows, label_availability
+from engine.v2.ops.errors import fail
+from experiments import experiment_windows, label_availability, size_width_f_store, size_width_workers
 from experiments import size_pnl_receipts as receipts
 from experiments import size_pnl_shortvol as sv
 from experiments import size_width_errmodel as errmodel
@@ -139,9 +142,17 @@ def _write_tuning_c(out, body, inputs_hash, model, cal, n, sim_draws, window=tun
         "fake": {"N": n, "seed_tag": SEED_TAG, "model": model, "calibration": cal, "sim_draws": sim_draws}})
 
 
-def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DRAWS, draws=DRAWS, pricing=sv, on_sweep=None, windows=experiment_windows.REGISTERED):
+def _unit(months, d, pricing, *, table, labels, model, sessions, draws, on_sweep, count, windows):
+    tally = []; tap = (lambda s: (on_sweep and on_sweep(s), tally.append(size_width_f_store.sweep_counts(s, windows)))) if count else on_sweep
+    return run_draw(months, table, labels, model, d, sessions, draws=draws, pricing=pricing, on_sweep=tap, windows=windows), tally
+
+
+def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DRAWS, draws=DRAWS, pricing=sv, on_sweep=None, windows=experiment_windows.REGISTERED, parallel=None, on_counts=None):
     """Calibrate the fake, else run draws 0..n-1 and write the tuning_C receipt. Returns {"status": "ok", "body", "calibration", "pooled"}
-    or {"status": "fake_not_calibrated", "calibration"} (no draws, no receipt)."""
+    or {"status": "fake_not_calibrated", "calibration"} (no draws, no receipt).
+    ``parallel`` {"workers", "worker_memory_bytes", "memory_cap_bytes"}: workers > 1 runs whole draws in a pool; ``on_counts(frame)`` gets each draw's A1.4 counts in order; ``on_sweep`` needs workers <= 1."""
+    pooled = size_width_workers.admit(parallel)
+    if pooled and on_sweep is not None: raise fail("INVALID_EXPERIMENT_SPEC", "on_sweep cannot run in workers", details={"reason": "workers_on_sweep"})
     n = tuning.admit_draws(n)
     tuning.admit_sim_draws(draws)
     if not tuning.fake_model_ok(model):
@@ -158,12 +169,14 @@ def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DR
     if not cal["ok"]:
         _say(f"stage end elapsed={time.time() - started:.1f}s status=fake_not_calibrated rss={_rss():.0f}MiB")
         return {"status": "fake_not_calibrated", "calibration": cal}
-    per_draw = []
-    for d in range(n):
-        per_draw.append(run_draw(months, table, labels, model, d, sessions, draws=draws, pricing=pricing, on_sweep=on_sweep, windows=windows))
-        elapsed = time.time() - started
-        _say(f"draw {d + 1}/{n} elapsed={elapsed:.1f}s eta={elapsed / (d + 1) * (n - d - 1):.1f}s "
-             f"rate={(d + 1) / max(elapsed, 1e-9) * 60:.1f}draws/min rss={_rss():.0f}MiB")
+    per_draw, run = [], functools.partial(_unit, table=table, labels=labels, model=model, sessions=sessions, draws=draws, on_sweep=on_sweep, count=on_counts is not None, windows=windows)
+    with contextlib.closing(size_width_workers.swept(months, run, range(n), pricing, parallel, "fake draws")) as results:
+        for d, (scores, tally) in enumerate(results):
+            per_draw.append(scores)
+            for rows in tally: on_counts(rows)
+            elapsed = time.time() - started
+            _say(f"draw {d + 1}/{n} elapsed={elapsed:.1f}s eta={elapsed / (d + 1) * (n - d - 1):.1f}s "
+                 f"rate={(d + 1) / max(elapsed, 1e-9) * 60:.1f}draws/min rss={_rss():.0f}MiB")
     body = tune_c(per_draw)
     _write_tuning_c(out, body, inputs_hash, model, cal, n, draws, window=tuning_label(windows))
     _say(f"stage end elapsed={time.time() - started:.1f}s status=ok rss={_rss():.0f}MiB")

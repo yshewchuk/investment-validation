@@ -620,7 +620,7 @@ def test_an_f_inner_run_hands_the_anchor_and_c_sweeps_their_store_hooks(tmp_path
         return real_anchor(*args, **kwargs)
 
     def c_stub(*args, **kwargs):  # the 4-event fit is refused (smoke_no_fake), so the fit is given a model and run_fake only records its hook
-        c_hooks.append(kwargs.get("on_sweep"))
+        c_hooks.append(kwargs.get("on_counts"))
         return {"status": "fake_not_calibrated", "calibration": None}
 
     monkeypatch.setattr(errmodel, "fit", lambda forecast, label: {"L": 1.0, "b": 0.8, "s": 0.2, "mean_log_y": 1.0, "n": 300})
@@ -628,7 +628,7 @@ def test_an_f_inner_run_hands_the_anchor_and_c_sweeps_their_store_hooks(tmp_path
     monkeypatch.setattr(fake, "run_anchor", anchor_spy)
     _f_run(src, out, "inner", _fill(pins), sel.FInputs(pins, qt._reader(qt._base(frames)), "snap-1"))
     assert len(anchor_hooks) == 1 and len(c_hooks) == 1
-    for hook, arm in ((anchor_hooks[0], "anchor"), (c_hooks[0], "C")):
-        assert isinstance(hook, functools.partial) and hook.func.__func__ is st.Store.count_sweep
+    for hook, arm, method in ((anchor_hooks[0], "anchor", st.Store.count_sweep), (c_hooks[0], "C", st.Store.add_counts)):
+        assert isinstance(hook, functools.partial) and hook.func.__func__ is method
         assert hook.args == (arm,) and hook.keywords == {}
         assert hook.func.__self__.out == out and hook.func.__self__.stage == "inner"

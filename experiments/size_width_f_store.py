@@ -30,6 +30,18 @@ def open_store(out, stage, pricing, windows=experiment_windows.REGISTERED):
     return Store(out, stage, pricing.fills.quotes, getattr(pricing.fills, "model", None), windows) if size_width_f_rows.is_f(pricing) else None
 
 
+def sweep_counts(sweep, windows):
+    """A1.4 non-trade counts of one anchor or C sweep: candidates and decline reasons per name and grid k, per window (E is not counted)."""
+    rows = []
+    for name in sweep.names:
+        for k in sweep.ks:
+            for window in [period_spans(windows)[w] for w in inner_names(windows)]:
+                got, group = fcounts.nontrades(sweep, name, k, window), {"structure": name, "k": float(k), "year": window[0].year}
+                rows.append({**group, "metric": "candidates", "reason": "", "count": got["candidates"]})
+                rows += [{**group, "metric": "nontrade", "reason": reason, "count": n} for reason, n in got["reasons"].items()]
+    return pd.DataFrame(rows, columns=_NONTRADE)
+
+
 class Store:
     def __init__(self, out, stage, quotes, model=None, windows=experiment_windows.REGISTERED):
         self.out, self.stage, self.quotes, self.keys, self.taken_buf, self.parts, self.flags, self.n = out, stage, quotes, [], [], {}, [], 0
@@ -75,15 +87,9 @@ class Store:
         self.taken_buf.append(rows.assign(arm=label, **model))
 
     def count_sweep(self, arm, sweep):
-        """A1.4 non-trade counts of one anchor or C sweep: candidates and decline reasons per name and grid k, per window (E is not counted)."""
-        rows = []
-        for name in sweep.names:
-            for k in sweep.ks:
-                for window in [period_spans(self.windows)[w] for w in inner_names(self.windows)]:
-                    got, group = fcounts.nontrades(sweep, name, k, window), {"arm": arm, "structure": name, "k": float(k), "year": window[0].year}
-                    rows.append({**group, "metric": "candidates", "reason": "", "count": got["candidates"]})
-                    rows += [{**group, "metric": "nontrade", "reason": reason, "count": n} for reason, n in got["reasons"].items()]
-        self.arm_counts.setdefault(arm, []).append(pd.DataFrame(rows, columns=_NONTRADE))
+        self.add_counts(arm, sweep_counts(sweep, self.windows))
+
+    def add_counts(self, arm, counts): self.arm_counts.setdefault(arm, []).append(counts.assign(arm=arm))  # sweep_counts leaves arm empty: the arm is set here
 
     def _buffer(self, chunk, i, eid, name, k, legs, points):
         """Buffers the positive-quantity legs of one row at each of ``points`` (no legs: nothing buffered)."""
