@@ -31,7 +31,7 @@ from experiments.size_quantile_binding import bind_b3
 from experiments.size_quantile_calibration import (MIN_TAIL, QCOLS, calibrate, predictions_from_receipts,
                                                   score_crps)
 from experiments.size_quantile_folds import annual_folds
-from experiments.size_quantile_pool import SERIAL
+from experiments.size_quantile_pool import SERIAL, admit
 from experiments.size_quantile_prereg import SPEC_PATH, load_spec, require_preregistration
 from experiments.size_quantile_reported import headline_flags, implied_table, reported_tables, s_frames
 from experiments.size_quantile_sources import training_labels
@@ -201,6 +201,7 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
                 spec_path=SPEC_PATH, ledger_path=None, run_log_path=None, experiments_dir=None, run_inputs_hash=None,
                 bound_spec_hash=None, bound_b3_binding=None, pool=SERIAL):
     """Run Stage A and publish its report; returns the parsed document (schema in the module docstring)."""
+    admit(pool)
     try:
         with stage("quantile stage A"):
             guard = require_preregistration(spec_path=spec_path, ledger_path=ledger_path,

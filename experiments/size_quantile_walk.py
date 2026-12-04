@@ -16,7 +16,7 @@ from experiments.size_pnl_prereg import _read_bounded
 from experiments.size_quantile_binding import bind_grid
 from experiments.size_quantile_fits import arm_id, configurations, fit_fold, select_configuration
 from experiments.size_quantile_folds import annual_folds
-from experiments.size_quantile_pool import SERIAL
+from experiments.size_quantile_pool import SERIAL, admit
 from experiments.size_quantile_sources import training_labels
 
 SCHEMA = "size_quantile_fit.v1"
@@ -142,6 +142,7 @@ def _walk(sealed, spec, years, out_dir, pool):
 
 def fit_walk_forward(sealed, spec, years, out_dir, pool=SERIAL):
     """Return {year: receipt} for consecutive years through the first fit_failed year; replay/write fit_<year>.json."""
+    admit(pool)
     try:
         return _walk(sealed, spec, years, out_dir, pool)
     except MemoryError:

@@ -4,6 +4,8 @@ byte-identity check lives in test_size_quantile_stage_a.py. CRPS scoring matches
 ValueError is raised in the parent, a worker over its memory bound refuses, admission refuses before any input is
 read, and the no-fit guard stops the pool before it exists. Fixtures come from the walk, calibration, run and
 Stage A tests."""
+import time
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -15,6 +17,7 @@ from experiments import size_quantile_calibration as calib
 from experiments import size_quantile_fits as fits
 from experiments import size_quantile_pool as quantile_pool
 from experiments import size_quantile_run as run_mod
+from experiments import size_quantile_stage_a as stage_a
 from experiments import size_quantile_walk as walk
 from experiments import worker_pool
 from experiments.size_quantile_pool import Pool
@@ -87,13 +90,26 @@ def test_fit_map_raises_a_worker_value_error_in_the_parent_with_the_serial_messa
     assert str(pooled.value) == str(serial.value)
 
 
-def test_a_worker_over_its_memory_bound_refuses_and_writes_no_fit_receipt(monkeypatch, tmp_path):
-    _label_reader(monkeypatch)
-    out = tmp_path / "fits"
+def test_a_worker_over_its_memory_bound_stops_the_pool():
     tiny = Pool(workers=2, worker_memory_bytes=1_000_000)
+    with pytest.raises((MemoryError, OpsError)) as exc:
+        list(quantile_pool.pool_map(time.sleep, [30, 30], tiny, "memory test"))
+    if isinstance(exc.value, OpsError):
+        assert exc.value.problem.code == "RESOURCE_UNAVAILABLE"
+        assert exc.value.problem.message == ("quantile worker process exited unexpectedly "
+                                             "(a worker over its memory bound can cause this)")
+
+
+def test_a_pooled_fit_memory_error_refuses_the_walk_and_writes_no_fit_receipt(monkeypatch, tmp_path):
+    _label_reader(monkeypatch)
+
+    def out_of_memory(*_args, **_kwargs):
+        raise MemoryError("simulated worker memory exhaustion")
+    monkeypatch.setattr(fits, "fit_map", out_of_memory)
+    out = tmp_path / "fits"
     with pytest.raises(OpsError) as exc:
-        walk.fit_walk_forward(wt._sealed(), wt.SPEC, wt.YEARS, out, pool=tiny)
-    assert exc.value.problem.code in {"RESOURCE_UNAVAILABLE", "RESOURCE_LIMIT_EXCEEDED"}
+        walk.fit_walk_forward(wt._sealed(), wt.SPEC, wt.YEARS, out, pool=POOL2)
+    assert exc.value.problem.code == "RESOURCE_LIMIT_EXCEEDED"
     assert not list(out.glob("fit_*.json"))
 
 
@@ -114,3 +130,40 @@ def test_fit_fold_under_the_no_fit_guard_refuses_before_any_pool_is_created(monk
     training = [(e, wt.LABEL[e]) for e in wt.T23]
     with no_fit_guard(), pytest.raises(RuntimeFitForbidden):
         fits.fit_fold(wt.SPEC, wt._sealed(), training, wt.E23, pool=POOL)
+
+
+SETTINGS_MESSAGE = "worker pool settings are invalid"
+CAP_MESSAGE = "worker memory bound exceeds the caller cap"
+INVALID_POOLS = [
+    (Pool(workers=True), SETTINGS_MESSAGE),
+    (Pool(1, 0, 0), SETTINGS_MESSAGE),
+    (Pool(workers=0), SETTINGS_MESSAGE),
+    (Pool(workers=-1), SETTINGS_MESSAGE),
+    (Pool(2, 2**30, 2**30), CAP_MESSAGE),
+]
+
+
+@pytest.mark.parametrize("pool, message", INVALID_POOLS)
+def test_direct_entry_points_refuse_an_invalid_pool_before_any_read_or_file_write(pool, message, tmp_path):
+    out = tmp_path / "out"
+    calls = {
+        "fit_fold": lambda: fits.fit_fold(None, None, None, None, pool=pool),
+        "score_crps": lambda: calib.score_crps(None, None, None, pool=pool),
+        "fit_walk_forward": lambda: walk.fit_walk_forward(None, None, None, out, pool=pool),
+        "run_stage_a": lambda: stage_a.run_stage_a(None, None, None, None, out, production_hash=None,
+                                                   table_hash=None, b3_read=None, b3_admit=None, pool=pool),
+    }
+    for name, call in calls.items():
+        with pytest.raises(OpsError) as exc:
+            call()
+        assert exc.value.problem.code == "INVALID_EXPERIMENT_SPEC", name
+        assert exc.value.problem.message == message, name
+    assert list(tmp_path.rglob("*")) == []
+
+
+def test_a_walk_refused_by_admission_writes_no_fit_file(tmp_path):
+    out = tmp_path / "fits"
+    with pytest.raises(OpsError) as exc:
+        walk.fit_walk_forward(None, None, None, out, pool=Pool(workers=0))
+    assert exc.value.problem.code == "INVALID_EXPERIMENT_SPEC"
+    assert list(tmp_path.rglob("*")) == []

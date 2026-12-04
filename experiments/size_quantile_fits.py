@@ -19,7 +19,7 @@ from engine.v2.models.training.magnitude_ridge_hgb import fit_regression_predict
 from engine.v2.ops.errors import fail
 from engine.v2.research.progress import Progress, decision, stage
 from experiments.size_quantile_metrics import pinball
-from experiments.size_quantile_pool import SERIAL, fit_map
+from experiments.size_quantile_pool import SERIAL, admit, fit_map
 
 FIRST_CONFIGURATION = (7, 300)
 
@@ -121,6 +121,7 @@ def select_configuration(spec, sealed, outputs, labels):
 
 def fit_fold(spec, sealed, training, evaluation_ids, *, validate_only=False, pool=SERIAL):
     """`training`: [(event_id, y)] label-qualified before the fold cutoff by the caller."""
+    admit(pool)
     raw = {}
     try:
         by_id = {r["event_id"]: r for r in sealed["rows"]}

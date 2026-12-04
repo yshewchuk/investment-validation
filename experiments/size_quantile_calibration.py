@@ -14,7 +14,7 @@ from engine.v2.research.progress import Progress, decision, stage
 from experiments.experiment_windows import REGISTERED
 from experiments.label_availability import available_before, printed_before
 from experiments.size_quantile_metrics import Rules, crps_quantile
-from experiments.size_quantile_pool import SERIAL, pool_map
+from experiments.size_quantile_pool import SERIAL, admit, pool_map
 
 LEVELS = Rules().levels
 QCOLS = ["q10", "q25", "q40", "q50", "q60", "q75", "q90"]
@@ -181,6 +181,7 @@ def score_crps(frames, events, calibrated, windows=REGISTERED, pool=SERIAL):
     """(frames with a crps column, Q3 CRPS exclusion rows, floor rows of the frames not in ARMS). An ARMS frame uses
     calibrate's pools (`calibrated`); any other frame builds its own pools from its quantiles with month_tables.
     In-period is emit_from to outer_end; one exclusion row per calendar year from emit_from's year to outer_year."""
+    admit(pool)
     if pool.workers > 1:  # one frame per task, merged in frame order; each frame's pools are keyed by its name
         tasks = [(name, frame, events, {k: v for k, v in calibrated.items() if k[0] == name}, windows)
                  for name, frame in frames.items()]
