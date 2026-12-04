@@ -19,9 +19,10 @@ from experiments import size_width_history as history
 from experiments import size_width_spool as spool_mod
 from experiments.size_pnl_pool import build_pool
 from experiments.size_width_band import PHIS
-from experiments.size_width_deviation import DeviationSweep
+from experiments.size_width_deviation import DeviationSweep, decline_table
 from experiments.size_width_sweep import Sweep
-from tests.v2.research.test_size_pnl_shortvol import _tables
+from tests.v2.research.test_size_pnl_shortvol import _tables, scored_frame, scored_row
+from tests.v2.research.test_size_width_deviation import JUNE, _cur
 from tests.v2.research.test_size_width_sweep import DRAW, NAME, _small_window, _two_months
 
 MONTHS = 14
@@ -96,8 +97,12 @@ def test_a_spooled_frame_leaves_memory_and_reads_back_equal():
     frame = _one("a", "2024-03-05", value=1.5)
     expected = _one("a", "2024-03-05", value=1.5)
     ref = weakref.ref(frame)
+    before = spool.bytes
     log.append(frame)
+    assert spool.bytes > before
+    before = spool.bytes
     rows.extend([{"event_id": "a", "k": 1.0}, {"event_id": "b", "k": 2.0}])
+    assert spool.bytes > before
     del frame
     gc.collect()
     assert ref() is None
@@ -109,6 +114,23 @@ def test_a_spooled_frame_leaves_memory_and_reads_back_equal():
     pd.testing.assert_frame_equal(back[0], expected)
     assert [f.dtypes.to_dict() for f in log.recent(None)] == [expected.dtypes.to_dict()]
     assert len(rows) == 2 and list(rows) == [{"event_id": "a", "k": 1.0}, {"event_id": "b", "k": 2.0}]
+
+
+def test_the_decline_table_reads_a_spooled_history():
+    prior = [scored_row(f"P{i}", pnl=i / 100.0, date="2024-01-15", name=NAME) for i in range(120)]
+    now = [_cur("t1"), _cur("t2"), _cur("b1", pnl=-100.0),
+           _cur("c1", status="undetermined", reason="ladder_too_coarse"),
+           _cur("c2", status="undetermined", reason="ladder_too_coarse"),
+           _cur("s1", status="undetermined", reason="structure_unresolved")]
+    sweep = Sweep()
+    log = history.FrameLog(sweep.spool)
+    log.append(scored_frame(*prior))
+    log.append(scored_frame(*now))
+    sweep.scored[(NAME, 1.0)] = log
+    rows = decline_table(sweep, {"jun": JUNE})
+    cell = {r["reason"]: r for r in rows if r["structure"] == NAME and r["tier"] == "ge_10B"}
+    assert {k: v["n"] for k, v in cell.items()} == {"taken": 2, "below_cutoff": 1, "ladder_too_coarse": 2,
+                                                    "structure_unresolved": 1}
 
 
 def test_a_record_log_is_an_append_only_list_of_dicts_with_no_hash():

@@ -81,7 +81,7 @@ def bucket_table(sweep, windows):
 
 def decline_table(sweep, windows):
     """Share of each outcome ("taken" included) per (window, structure, tier) over the production candidates."""
-    decided = {n: sweep.pricing.decide(pd.concat(f, ignore_index=True)) for n in sv.NAMES if (f := sweep.scored.get((n, 1.0)))}
+    decided = {n: sweep.pricing.decide(pd.concat(list(f), ignore_index=True)) for n in sv.NAMES if (f := sweep.scored.get((n, 1.0)))}
     rows = []
     for label, window in windows.items():
         for name, frame in decided.items():
