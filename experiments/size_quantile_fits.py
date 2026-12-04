@@ -9,6 +9,7 @@ defects refuse before any fit."""
 import itertools
 import math
 import numbers
+from contextlib import closing
 
 import numpy as np
 
@@ -18,6 +19,7 @@ from engine.v2.models.training.magnitude_ridge_hgb import fit_regression_predict
 from engine.v2.ops.errors import fail
 from engine.v2.research.progress import Progress, decision, stage
 from experiments.size_quantile_metrics import pinball
+from experiments.size_quantile_pool import SERIAL, admit, fit_map
 
 FIRST_CONFIGURATION = (7, 300)
 
@@ -117,8 +119,9 @@ def select_configuration(spec, sealed, outputs, labels):
     return winner, losses
 
 
-def fit_fold(spec, sealed, training, evaluation_ids, *, validate_only=False):
+def fit_fold(spec, sealed, training, evaluation_ids, *, validate_only=False, pool=SERIAL):
     """`training`: [(event_id, y)] label-qualified before the fold cutoff by the caller."""
+    admit(pool)
     raw = {}
     try:
         by_id = {r["event_id"]: r for r in sealed["rows"]}
@@ -137,13 +140,17 @@ def fit_fold(spec, sealed, training, evaluation_ids, *, validate_only=False):
         if validate_only:
             return None
         progress = Progress("quantile fits", len(configs) * len(levels))
-        with stage("quantile fold fits"):
+        jobs = [(recipes[(c, level)], None, None) for c in configs for level in levels]
+        if pool.workers == 1:
+            fits = (np.asarray(fit_regression_predictions(recipe, train_x, y, eval_x, columns=columns)["predictions"],
+                               float) for recipe, _, _ in jobs)
+        else:
+            fits = fit_map(jobs, pool, "quantile fold pool", (train_x, y, eval_x, columns))
+        with stage("quantile fold fits"), closing(fits):
             for c in configs:
                 cols = []
                 for level in levels:
-                    recipe = recipes[(c, level)]
-                    fit = fit_regression_predictions(recipe, train_x, y, eval_x, columns=columns)
-                    cols.append(np.asarray(fit["predictions"], float))
+                    cols.append(next(fits))
                     progress.tick()
                 raw[_key(c)] = np.column_stack(cols).tolist()
     except MemoryError:
