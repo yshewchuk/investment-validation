@@ -614,9 +614,9 @@ def collect_outer_results(conn, store, repository, registration, request, plan_r
     in-memory inputs; callers must not retain those rows. ``stored_selection`` verifies and reuses the
     run's frozen selection instead of recomputing trials.freeze(); a refusal never falls back to recompute.
     """
-    workers = validate_workers(request)
     require_current(conn, OWNER, MIGRATIONS)
     plan = read_search_plan(conn, store, registration, request, plan_ref)
+    workers = validate_workers(request)
     admitted = None
     if workers > 1:
         from experiments import v2_magnitude_search_run as driver

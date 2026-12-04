@@ -1,4 +1,5 @@
 """Pooled outer collect: a real spawn oracle against workers=1, admission refusals, selection mismatch and failure ordering on fakes."""
+import sqlite3
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -61,11 +62,28 @@ def test_pooled_collect_matches_serial_report_and_callbacks_without_writes(tmp_p
         with pytest.raises(OpsError) as caught:
             outer.collect_outer_results(conn, store, repository, registration, small_parent, ref)
         assert caught.value.problem.code == "INVALID_EXPERIMENT_SPEC"
+        assert caught.value.problem.message == "search worker count exceeds CPU or memory bounds"
         for bad in (0, "2"):
             with pytest.raises(OpsError) as caught:
                 outer.collect_outer_results(conn, store, repository, registration, {**request, "workers": bad}, ref)
             assert caught.value.problem.code == "INVALID_EXPERIMENT_SPEC"
+            assert caught.value.problem.message.startswith("stage-2 workers requires an integer")
         assert calls == []
+
+        # Read-only oracle: the collect worker startup opens the catalog read-only, with the same initargs replay_pool uses.
+        monkeypatch.setattr(run, "_PARALLEL", None)
+        monkeypatch.setattr(run.signal, "signal", lambda *args: None)
+        monkeypatch.setattr(run, "start_rss_watchdog", lambda *args, **kwargs: (lambda: None))
+        collect_request = {key: value for key, value in request.items() if key != "workers"}
+        database_path = conn.execute("PRAGMA database_list").fetchone()[2]
+        run._init_trial_worker(database_path, str(store.root), registration.run_id, collect_request, ref,
+                               2 ** 40, False, True)
+        assert isinstance(run._PARALLEL, tuple)
+        try:
+            with pytest.raises(sqlite3.OperationalError, match="readonly"):
+                run._PARALLEL[0].execute("CREATE TABLE collect_readonly_probe(x)")
+        finally:
+            run._PARALLEL[0].close()
     finally:
         conn.close()
         try:
