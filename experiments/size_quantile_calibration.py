@@ -3,6 +3,7 @@ Pure over caller-loaded frames of admitted events: no file I/O. `month_tables` i
 for Q and Q_raw, score_crps for every other frame (B0, and S, B1-B3, also scored). A thin tail drops only CRPS. Print
 `floor_report`; the 0.5 floor is provisional."""
 from collections import Counter
+from contextlib import closing
 from datetime import date
 
 import numpy as np
@@ -13,6 +14,7 @@ from engine.v2.research.progress import Progress, decision, stage
 from experiments.experiment_windows import REGISTERED
 from experiments.label_availability import available_before, printed_before
 from experiments.size_quantile_metrics import Rules, crps_quantile
+from experiments.size_quantile_pool import SERIAL, pool_map
 
 LEVELS = Rules().levels
 QCOLS = ["q10", "q25", "q40", "q50", "q60", "q75", "q90"]
@@ -170,10 +172,24 @@ def quantile_points(quantiles, d_lo, d_hi):
     return u, x
 
 
-def score_crps(frames, events, calibrated, windows=REGISTERED):
+def _score_one(task):
+    name, frame, events, own, windows = task
+    return score_crps({name: frame}, events, own, windows)
+
+
+def score_crps(frames, events, calibrated, windows=REGISTERED, pool=SERIAL):
     """(frames with a crps column, Q3 CRPS exclusion rows, floor rows of the frames not in ARMS). An ARMS frame uses
     calibrate's pools (`calibrated`); any other frame builds its own pools from its quantiles with month_tables.
     In-period is emit_from to outer_end; one exclusion row per calendar year from emit_from's year to outer_year."""
+    if pool.workers > 1:  # one frame per task, merged in frame order; each frame's pools are keyed by its name
+        tasks = [(name, frame, events, {k: v for k, v in calibrated.items() if k[0] == name}, windows)
+                 for name, frame in frames.items()]
+        out, exclusions, floors = {}, [], []
+        with closing(pool_map(_score_one, tasks, pool, "stage A CRPS arms")) as done:
+            for (name, frame), (scored, rows, extra) in zip(frames.items(), done):
+                out[name] = frame.assign(crps=scored[name]["crps"].to_numpy())
+                exclusions, floors = exclusions + rows, floors + extra
+        return out, exclusions, floors
     pools, out, exclusions, floors = dict(calibrated), {}, [], []
     for name, frame in frames.items():
         if not set(QCOLS + ["reason"]) <= set(frame.columns):
