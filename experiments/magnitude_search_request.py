@@ -2,6 +2,7 @@
 import itertools
 import json
 import math
+import os
 import re
 import sys
 
@@ -82,8 +83,15 @@ def validate_workers(request):
     _require(allows_workers(request_version(request.get("schema_version")))
              or regression_request_version(request.get("schema_version")) == 2,
              "stage-2 workers require a v2 or later search request")
-    _require(type(request["workers"]) is int and 1 <= request["workers"] <= 8,
-             "stage-2 workers requires an integer from 1 through 8")
+    # The floor of 8 keeps every previously accepted request accepted on any machine;
+    # the run-time preflight enforces the real CPU count.
+    try:
+        usable_cpus = len(os.sched_getaffinity(0))
+    except (AttributeError, OSError, ValueError):
+        usable_cpus = 0
+    cap = max(8, usable_cpus)
+    _require(type(request["workers"]) is int and 1 <= request["workers"] <= cap,
+             f"stage-2 workers requires an integer from 1 through {cap}")
     return request["workers"]
 
 

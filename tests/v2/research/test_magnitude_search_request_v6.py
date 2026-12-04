@@ -1,6 +1,7 @@
 """Opt-in neural profiles: bounded source-free declarations and legacy isolation."""
 import copy
 import json
+import os
 import subprocess
 import sys
 
@@ -12,6 +13,11 @@ from experiments import magnitude_search_request as compiler
 from experiments.magnitude_candidate_recipe import candidate_recipe
 from experiments.magnitude_search_request_versions import compile_request
 from tests.v2.research.test_magnitude_search_request_v5 import v5_request
+
+
+@pytest.fixture(autouse=True)
+def eight_cpus(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
 
 PROFILES = ["relu32_l2_0p01", "relu64x32_l2_0p01", "relu64x32_l2_0p1"]
 V7_ADDITIONS = [

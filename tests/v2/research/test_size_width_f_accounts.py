@@ -168,6 +168,8 @@ def test_a_nan_ladder_return_is_counted_as_nonpositive_debit(tmp_path):
     _month(sweep, chunk)
     frame = sweep.taken[(NAME, 1.0)][-1]
     frame.iloc[0, frame.columns.get_loc("ret_a0.00")] = np.nan
+    assert len(sweep.taken[(NAME, 1.0)]) == 1
+    sweep.taken[(NAME, 1.0)] = [frame]
     res = tuning.evaluate(sweep, {n: 1.0 for n in sv.NAMES}, WINDOW)
     assert res["account"]["nonpositive_debit"] == {f"{a:.2f}": (1 if a == 0.0 else 0) for a in LADDER}
 

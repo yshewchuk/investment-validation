@@ -6,6 +6,7 @@ from engine.forecast_sizing import forecast_params
 from engine.structures import STRUCTURES
 from experiments import size_pnl_shortvol as sv
 from experiments import size_width_account as account
+from experiments import size_width_history
 from experiments.size_width_band import tier
 from experiments.size_width_sweep import Sweep, in_window
 
@@ -32,7 +33,7 @@ class DeviationSweep(Sweep):
     """A drop-in Sweep that also records T8's raw rows: one per production (arm 1.0) taken trade."""
     def __init__(self, *args, **kw):
         super().__init__(*args, **kw)
-        self.deviation, self.unavailable = [], 0
+        self.deviation, self.unavailable = size_width_history.RecordLog(self.spool), 0
 
     def _decide(self, chunk, events, frame, name, arm, ids, output, sessions):
         super()._decide(chunk, events, frame, name, arm, ids, output, sessions)
@@ -40,20 +41,23 @@ class DeviationSweep(Sweep):
             return
         pos = {str(e): i for i, e in enumerate(chunk["event_id"])}
         info = {str(r["event_id"]): r for r in events.to_dict("records")}
-        exit_col = account.deciding_columns(self.taken[(name, arm)][-1])[0]
-        for row in self.taken[(name, arm)][-1].to_dict("records"):
+        taken_now = self.taken[(name, arm)][-1]  # one re-read from scratch
+        exit_col = account.deciding_columns(taken_now)[0]
+        batch = []
+        for row in taken_now.to_dict("records"):
             eid, ev = str(row["event_id"]), info[str(row["event_id"])]
             ratio = realised_ratio(chunk, pos[eid], name, ev["pred_move"], self.pricing)
             self.unavailable += ratio is None
-            self.deviation.append({"structure": name, "event_id": eid, "event_date": row["event_date"],
-                                   "mcap_usd": float("nan") if pd.isna(ev["mcap_usd"]) else float(ev["mcap_usd"]),
-                                   "ratio": float("nan") if ratio is None else ratio,
-                                   "ret": row[exit_col] / row["entry_cost"] - 1.0})
+            batch.append({"structure": name, "event_id": eid, "event_date": row["event_date"],
+                          "mcap_usd": float("nan") if pd.isna(ev["mcap_usd"]) else float(ev["mcap_usd"]),
+                          "ratio": float("nan") if ratio is None else ratio,
+                          "ret": row[exit_col] / row["entry_cost"] - 1.0})
+        self.deviation.extend(batch)
 
 
 def _cells(sweep, windows, column):
     """(window, structure, value, cell) for every non-empty cell of the finite-ratio rows; windows are half-open on event date."""
-    frame = pd.DataFrame(sweep.deviation, columns=["structure", "event_id", "event_date", "mcap_usd", "ratio", "ret"])
+    frame = pd.DataFrame(list(sweep.deviation), columns=["structure", "event_id", "event_date", "mcap_usd", "ratio", "ret"])
     frame["ratio"] = pd.to_numeric(frame["ratio"], errors="coerce").astype(float)
     frame = frame[np.isfinite(frame["ratio"])].assign(tier=lambda f: f["mcap_usd"].map(tier), bucket=lambda f: f["ratio"].map(bucket))
     for label, window in windows.items():
@@ -77,7 +81,7 @@ def bucket_table(sweep, windows):
 
 def decline_table(sweep, windows):
     """Share of each outcome ("taken" included) per (window, structure, tier) over the production candidates."""
-    decided = {n: sweep.pricing.decide(pd.concat(f, ignore_index=True)) for n in sv.NAMES if (f := sweep.scored.get((n, 1.0)))}
+    decided = {n: sweep.pricing.decide(pd.concat(list(f), ignore_index=True)) for n in sv.NAMES if (f := sweep.scored.get((n, 1.0)))}
     rows = []
     for label, window in windows.items():
         for name, frame in decided.items():

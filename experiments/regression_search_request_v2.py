@@ -208,9 +208,7 @@ def compile_request(request, *, horizons=None):
                   and set(request) in (_KEYS, _KEYS | {"workers"}),
                   "stage-2 request requires its closed regression v2 schema")
     if "workers" in request:
-        workers = request["workers"]
-        base._require(type(workers) is int and 1 <= workers <= 8,
-                      "stage-2 workers requires an integer from 1 through 8")
+        base.validate_workers(request)
         request.pop("workers")
     panel = validate_panel_request(request["panel_request"])
     if horizons is None:

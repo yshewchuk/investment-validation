@@ -153,7 +153,7 @@ def test_the_real_store_counts_every_outcome_once_through_main(tmp_path, monkeyp
             seen_scans.append(tuple(query.columns))
         return original_scan(self, query, *args, **kwargs)
 
-    def load_sealed(conn, store, spec, ref, *, max_object_bytes):
+    def load_sealed(conn, store, spec, ref, *, max_object_bytes, workers):
         repository = Repository(conn, store)
         return {"repository": repository, "snapshot": repository.resolve(main.snapshot_id), "binding": "bind-e2e",
                 "plan": {"plan_id": "plan-e2e"}, "excluded_events": 0,

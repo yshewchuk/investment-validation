@@ -39,6 +39,11 @@ from tests.v2.research.test_magnitude_search_request import request as size_requ
 from tests.v2.research.test_native_registration import artifact_object_bytes
 from tests.v2.research.test_size_review_contract import panel_request as wire_panel_request
 
+
+@pytest.fixture(autouse=True)
+def eight_cpus(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+
 _DELETE = object()
 
 
