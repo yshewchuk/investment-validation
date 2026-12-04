@@ -79,8 +79,8 @@ class Sweep:
         self.scored, self.taken, self.declined, self.declined_frames = {}, {}, {}, {}
         self.priced = 0  # events simulated and kept, summed over every month (the smoke scope's refusal reads it)
 
-    def add_month(self, chunk, events, pool, *, output, sessions, draws=DRAWS, sims=None):
-        """Simulate once, score every (structure, k) and E, decide on the accumulated history. ``output`` False (burn-in) only adds history.
+    def add_month(self, chunk, events, pool, *, output, sessions, draws=DRAWS, sims=None, frames=None):
+        """Simulate once, score every (structure, k) and E, decide on the accumulated history; ``sims`` and ``frames`` (a worker's, size_width_workers) stand in for simulate and _frames. ``output`` False (burn-in) only adds history.
         ``sessions`` maps event_id -> (entry_date, exit_date); a missing event leaves NaT dates and the account refuses it.
         Returns the month's fresh taken rows only (a frame with the ``_TAKEN`` columns, plus the F columns of an F sweep, plus ``arm``, and the ``RET_COLS`` columns when ``ladder`` is true; empty when ``output`` is False).
         The month's declined decisions are not returned: they are in ``declined_rows()``, which this call resets along with ``fresh``."""
@@ -92,7 +92,7 @@ class Sweep:
         self.priced += len(events)
         ids = set(events["event_id"].astype(str))
         for name in self.names:
-            for arm, frame in self._frames(chunk, events, sims, name):
+            for arm, frame in (self._frames(chunk, events, sims, name) if frames is None else frames[name]):
                 if output and self.store is not None and arm != E_ARM: self.store.candidates(self, chunk, scaled(events, arm), name, arm)
                 self._decide(chunk, events, frame, name, arm, ids, output, sessions)
         rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
