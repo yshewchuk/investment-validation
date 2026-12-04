@@ -970,7 +970,7 @@ loads), the sealed-panel refusals, `POPULATION_COLLAPSED` (no admitted event in 
 memory, or a chain object over the decode cap) and `RESULT_LIMIT_EXCEEDED` (another object over a decode cap).
 The report is published atomically and never overwritten; real runs are the supervisor's.
 `--workers N` (default 1) decodes the sealed panel fragments in N spawn processes with identical rows
-(`experiments/sealed_panel_read.py`); N < 1 refuses `INVALID_EXPERIMENT_SPEC` (`workers_invalid`) before anything is
+(`experiments/sealed_panel_read.py`); N that is not a positive integer refuses `INVALID_EXPERIMENT_SPEC` (`workers_invalid`) before anything is
 read, and a dead worker refuses `RESOURCE_UNAVAILABLE`; any failure writes no report. Each worker is a separate
 process with its own interpreter and decode memory.
 

@@ -53,6 +53,8 @@ def read(repository, snapshot, context, columns, *, workers=1):
         targets = [{**expected[k][0], "forecasts": [expected[k][1]]} for k in ordered[offset:offset + n]]
         units.append((cut, targets))
         offset += n
+    if offset != len(ordered):
+        raise fail("CONTRACT_MISMATCH", "qualified panel cohort incomplete")
     keep = (*(m for m in table.METADATA if m != "lineage"), *columns)
     history = {"context_id": context["history_context"]["context_id"]}
     setup = (str(artifact_store(repository).root), contract, query, context["request"]["limits"]["max_object_bytes"],

@@ -260,7 +260,7 @@ class _Conn:
 
 def _world(monkeypatch, fakes, *, crush=CRUSH, **cfg_changes):
     """Patch run's collaborators on the module. Returns the record of opened connections and panel loads."""
-    seen = {"conns": [], "loads": 0}
+    seen = {"conns": [], "loads": 0, "workers": []}
     cfg = {**CFG, **cfg_changes}
     snapshots = {"main": MAIN, "crush": crush}
 
@@ -270,6 +270,7 @@ def _world(monkeypatch, fakes, *, crush=CRUSH, **cfg_changes):
 
     def load_sealed(conn, store, spec, ref, *, max_object_bytes, workers):
         seen["loads"] += 1
+        seen["workers"].append(workers)
         return {**fakes.sealed(), "rows": ["dropped by the report"]}
 
     monkeypatch.setattr(wc, "_config", lambda path: cfg)
@@ -387,6 +388,14 @@ def test_a_successful_run_publishes_a_self_consistent_report_that_repeats_byte_f
     assert loaded["content_hash"] == content_hash({k: v for k, v in loaded.items() if k != "content_hash"})
     assert not [name for name in os.listdir(tmp_path) if name.endswith(".tmp")]
     assert len(seen["conns"]) == 2 and all(conn.closed for conn in seen["conns"])
+
+
+def test_a_successful_run_forwards_workers_to_the_sealed_panel_load(monkeypatch, tmp_path):
+    fakes = Fakes()
+    seen = _world(monkeypatch, fakes)
+    wc.run("config.json", str(tmp_path / "coverage.json"), workers=3, **fakes.readers())
+    assert seen["workers"] == [3]
+    assert seen["loads"] == 1
 
 
 def test_a_pinned_snapshot_document_that_differs_refuses_before_the_sealed_panel_loads(monkeypatch, tmp_path):
