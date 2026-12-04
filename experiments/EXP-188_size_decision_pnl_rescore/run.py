@@ -36,6 +36,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--expected", required=True, help="JSON with plan_id, registration_id, seal_id, panel_id of the v14 RERUN")
     parser.add_argument("--sources", required=True, help="MODULE:FUNC, called with the parsed args, returns a size_pnl_driver.Sources")
     parser.add_argument("--sources-config", default=None, help="JSON config read by the --sources factory (design section 13)")
+    parser.add_argument("--workers", type=int, default=1, help="pass A worker processes (1 is serial); the report stage refuses it")
+    parser.add_argument("--worker-memory-gb", type=float, default=None, help="used only with --workers > 1: the memory bound of one worker")
+    parser.add_argument("--parent-memory-gb", type=float, default=None, help="used only with --workers > 1: the memory bound of the parent process")
+    parser.add_argument("--max-rss-gb", type=float, default=None, help="used only with --workers > 1: the enclosing bounded_run --max-rss-gb")
     parser.add_argument("--no-ledger", action="store_true", required=True, help="required: every non-recorded run uses --no-ledger")
     return parser
 
@@ -82,7 +86,9 @@ def main(argv: list[str] | None = None) -> int:
             if args.stage != "report" and args.stored_gate is not None: raise fail(_INVALID, "--stored-gate is for the report stage only", details={"reason": "stored_gate_not_supported"})
             if args.stage != "report" and args.accept_gate_gap is not None: raise fail(_INVALID, "--accept-gate-gap is for the report stage only", details={"reason": "accept_gate_gap_not_supported"})
             if args.stage != "report" and args.gate_ladder is not None: raise fail(_INVALID, "--gate-ladder is for the report stage only", details={"reason": "gate_ladder_not_supported"})
-            from experiments import size_pnl_assemble, size_pnl_driver, size_pnl_gate_agreement  # after the gates, so a missing PLANNED row refuses first
+            if args.stage == "report" and args.workers != 1: raise fail(_INVALID, "--workers is not supported by the report stage", details={"reason": "workers_not_supported"})
+            from experiments import size_pnl_assemble, size_pnl_driver, size_pnl_gate_agreement, size_pnl_workers  # after the gates, so a missing PLANNED row refuses first
+            fan = size_pnl_workers.admit(args.workers, args.worker_memory_gb, args.parent_memory_gb, args.max_rss_gb)  # before the factory: a refused setting reads and writes nothing
             module_name, _, func = args.sources.partition(":")
             try:  # no colon gives func "", not an attribute; a bad module raises ImportError
                 factory = getattr(importlib.import_module(module_name), func)
@@ -99,8 +105,8 @@ def main(argv: list[str] | None = None) -> int:
                 ladder = _read_json(args.gate_ladder) if args.gate_ladder is not None else None
                 if args.gate_ladder is not None and ladder is None: raise fail(_INVALID, "--gate-ladder must be a JSON object", details={"reason": "gate_ladder_invalid"})
                 summary = size_pnl_assemble.assemble(args.out_dir, sources.plan_frame, admitted=sources.admitted, expected=sources.expected, spec_hash=receipt["spec_hash"], snapshot=sources.snapshot_id, stored_gate=stored, accepted_gap=args.accept_gate_gap, ladder=ladder, board_ledger=sources.board_ledger, windows=windows)
-            elif args.stage == "synthetic": summary = size_pnl_driver.run_synthetic(sources, args.out_dir, event_ids=event_ids, replay=args.replay, prereg=lambda: receipt)
-            else: summary = size_pnl_driver.run(sources, args.stage, args.out_dir, event_ids=event_ids, prereg=lambda: receipt)
+            elif args.stage == "synthetic": summary = size_pnl_driver.run_synthetic(sources, args.out_dir, event_ids=event_ids, replay=args.replay, prereg=lambda: receipt, fan=fan)
+            else: summary = size_pnl_driver.run(sources, args.stage, args.out_dir, event_ids=event_ids, prereg=lambda: receipt, fan=fan)
     except (OpsError, Refusal, DataError) as exc:
         details = exc.details if isinstance(exc, Refusal) else exc.problem.details
         print(json.dumps({"refused": exc.code, "message": re.sub(r"(?<![\w.])/[^\s:'\"]+", "<path>", str(exc)), "reason": details.get("reason")}))
