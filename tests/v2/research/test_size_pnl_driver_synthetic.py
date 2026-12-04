@@ -121,7 +121,7 @@ def fake_entries(labels, arm):
     return out
 
 
-def fake_scores(src, ready, plan, facts_all, labels):
+def fake_scores(src, ready, plan, facts_all, labels, fan=None):
     """One straddle row per (model, event), P&L offset by the model's order so the evaluation has a spread. Each row carries the
     model's pred_move: constant within each calendar quarter for the shrinkage model, arbitrary finite values for the others."""
     ids, dates = plan["event_id"].astype(str).to_numpy(), pd.to_datetime(plan["event_date"]).to_numpy()
@@ -258,8 +258,8 @@ def test_a_replay_receipt_with_other_frames_or_a_non_bool_verdict_is_ignored(tmp
 def test_a_replay_whose_second_scoring_differs_fails_x7_and_stops(tmp_path, monkeypatch, fakes):
     calls = []
 
-    def scores(*args):
-        frames, skipped, ladder, dropped, declined = fake_scores(*args)
+    def scores(*args, **kwargs):
+        frames, skipped, ladder, dropped, declined = fake_scores(*args, **kwargs)
         calls.append(1)
         if len(calls) == 2:  # the replay's second scoring returns altered P&L
             frames = [f.assign(pnl_dollars=f["pnl_dollars"] + 1.0) for f in frames]
@@ -274,8 +274,8 @@ def test_a_replay_whose_second_scoring_differs_fails_x7_and_stops(tmp_path, monk
 def test_a_replay_whose_declined_counts_differ_fails_x7(tmp_path, monkeypatch, fakes):
     calls = []
 
-    def scores(*args):
-        frames, skipped, ladder, dropped, _declined = fake_scores(*args)
+    def scores(*args, **kwargs):
+        frames, skipped, ladder, dropped, _declined = fake_scores(*args, **kwargs)
         declined = {mid: {name: [0, 1] for name in driver.shortvol.NAMES} for mid in args[1]}  # per model and unit: [declined, candidates]
         calls.append(1)
         if len(calls) == 2:  # the replay's second scoring returns the same frames with one more decline
@@ -436,7 +436,7 @@ def test_run_synthetic_refuses_an_expected_that_differs_from_the_plan_identity(t
 
 
 def test_an_empty_scored_population_refuses_before_any_decision(tmp_path, monkeypatch, fakes):
-    def all_undetermined(src, ready, plan, facts_all, labels):
+    def all_undetermined(src, ready, plan, facts_all, labels, fan=None):
         frames, skipped, ladder, dropped, declined = fake_scores(src, ready, plan, facts_all, labels)
         return [f.assign(status="undetermined") for f in frames], skipped, ladder, dropped, declined
 
@@ -449,7 +449,7 @@ def test_an_empty_scored_population_refuses_before_any_decision(tmp_path, monkey
 
 
 def test_a_refused_smoke_run_pins_nothing_and_a_broader_run_in_the_same_dir_succeeds(tmp_path, monkeypatch, fakes):
-    def all_undetermined(src, ready, plan, facts_all, labels):
+    def all_undetermined(src, ready, plan, facts_all, labels, fan=None):
         frames, skipped, ladder, dropped, declined = fake_scores(src, ready, plan, facts_all, labels)
         return [f.assign(status="undetermined") for f in frames], skipped, ladder, dropped, declined
 
@@ -465,7 +465,7 @@ def test_a_refused_smoke_run_pins_nothing_and_a_broader_run_in_the_same_dir_succ
 
 
 def test_one_decided_quarter_refuses_as_underclustered(tmp_path, monkeypatch, fakes):
-    def one_event_decided(src, ready, plan, facts_all, labels):
+    def one_event_decided(src, ready, plan, facts_all, labels, fan=None):
         frames, skipped, ladder, dropped, declined = fake_scores(src, ready, plan, facts_all, labels)
         return [f.assign(status=["taken" if e == "E1" else "undetermined" for e in f["event_id"]]) for f in frames], skipped, ladder, dropped, declined
 
