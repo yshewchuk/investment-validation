@@ -26,20 +26,23 @@ class _EntryQuotes(size_width_f_quotes.FQuotes):
         return self.entry
 
 _STATE = {}
+MAX_PAYLOAD_BYTES = 4 << 30  # per scratch payload (a quarter chunk with its F entry table); read at call time
 
 def _log(msg): print(f"[width_workers] {msg}", file=sys.stderr)
 
 @contextlib.contextmanager
 def _scratch():
     try: yield
-    except OSError as exc: raise fail("RESOURCE_UNAVAILABLE", "scratch worker payload failed", details={"reason": "scratch_unavailable"}) from exc
+    except (OSError, EOFError, pickle.UnpicklingError) as exc: raise fail("RESOURCE_UNAVAILABLE", "scratch worker payload failed", details={"reason": "scratch_unavailable"}) from exc
 
 def _dump(path, obj):
     with _scratch(), open(path, "wb") as handle: pickle.dump(obj, handle, protocol=pickle.HIGHEST_PROTOCOL)
     with _scratch(): return os.path.getsize(path)
 
 def _read(path):
-    with _scratch(), open(path, "rb") as handle: return pickle.load(handle)
+    with _scratch(), open(path, "rb") as handle:
+        if os.fstat(handle.fileno()).st_size > MAX_PAYLOAD_BYTES: raise fail("RESOURCE_UNAVAILABLE", "scratch worker payload exceeds the size cap", details={"reason": "payload_too_large"})
+        return pickle.load(handle)
 
 def _init(pool_for, ks, names, recipe):
     """Worker initializer: the pricing (current, or F on an entry-only quote adapter) and the scoring sweep, once per process."""
@@ -94,7 +97,7 @@ def scored(months, sweep, pool_for, parallel, name):
             for index, ((output, month_path, chunk_path), result) in enumerate(zip(meta, results, strict=True)):
                 if chunk_path != loaded_path: chunk, loaded_path = _read(chunk_path)[0], chunk_path  # one chunk object per quarter, as size_width_spool.Months
                 events = _read(month_path)[1]
-                os.remove(month_path)
+                with _scratch(): os.remove(month_path)
                 if result[0] == "error":
                     _log(f"{name} month {index} failed in a worker ({result[1]}); recomputing in the parent")
                     yield chunk, events, output, {}

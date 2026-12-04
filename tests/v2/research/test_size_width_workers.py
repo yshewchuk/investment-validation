@@ -261,3 +261,43 @@ def test_run_py_refuses_workers_with_the_report_stage(tmp_path, monkeypatch, cap
     monkeypatch.setattr(size_width_report, "assemble", boom)
     assert run_py.main(_argv(tmp_path, "--workers", "2", "--worker-memory-bytes", "1", "--memory-cap-bytes", "2", stage="report")) == 2
     assert json.loads(capsys.readouterr().out)["reason"] == "workers_not_supported"
+
+
+def test_read_refuses_an_over_cap_payload_before_unpickling(tmp_path, monkeypatch):
+    path = tmp_path / "payload.pkl"
+    size = workers_mod._dump(path, {"x": 1})
+    monkeypatch.setattr(workers_mod, "MAX_PAYLOAD_BYTES", size - 1)
+
+    def no_load(*args, **kwargs):
+        raise AssertionError("an over-cap payload must not be unpickled")
+
+    monkeypatch.setattr(workers_mod.pickle, "load", no_load)
+    with pytest.raises(OpsError) as caught:
+        workers_mod._read(path)
+    assert caught.value.code == "RESOURCE_UNAVAILABLE"
+    assert caught.value.problem.details["reason"] == "payload_too_large"
+
+
+def test_read_accepts_a_payload_at_exactly_the_cap(tmp_path, monkeypatch):
+    path = tmp_path / "payload.pkl"
+    size = workers_mod._dump(path, {"x": 1})
+    monkeypatch.setattr(workers_mod, "MAX_PAYLOAD_BYTES", size)
+    assert workers_mod._read(path) == {"x": 1}
+
+
+def test_read_refuses_a_truncated_payload_with_scratch_unavailable(tmp_path):
+    path = tmp_path / "payload.pkl"
+    path.write_bytes(b"")
+    with pytest.raises(OpsError) as caught:
+        workers_mod._read(path)
+    assert caught.value.code == "RESOURCE_UNAVAILABLE"
+    assert caught.value.problem.details["reason"] == "scratch_unavailable"
+
+
+def test_a_pooled_run_with_the_parent_cap_too_small_refuses_payload_too_large(monkeypatch):
+    monkeypatch.setattr(workers_mod, "MAX_PAYLOAD_BYTES", 10)
+    sweep = size_width_sweep.Sweep(ks=(1.0,), names=("CND-PS",), pricing=size_width_pricing.PRICING)
+    with pytest.raises(OpsError) as caught:
+        list(workers_mod.scored(_months(), sweep, functools.partial(_pool, 7), PARALLEL, "test pricing"))
+    assert caught.value.problem.details["reason"] == "payload_too_large"
+    assert multiprocessing.active_children() == []
