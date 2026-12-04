@@ -1,5 +1,6 @@
 """Closed v4 full HGB-axis grid compilation and refusal-before-expansion contracts."""
 import copy
+import os
 
 import pytest
 
@@ -11,6 +12,11 @@ from experiments.magnitude_search_request_v3 import hgb_losses
 from tests.v2.research.test_magnitude_search_request import request as v2_request
 from tests.v2.research.test_magnitude_search_request_v3 import (
     ELASTICNET_ALPHA, ELASTICNET_L1_RATIO, RIDGE_ALPHA, fail_if_called, set_value, v3_request)
+
+
+@pytest.fixture(autouse=True)
+def eight_cpus(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
 
 HGB_LEARNING_RATE = [0.05, 0.1]
 HGB_MAX_LEAF_NODES = [7, 15]

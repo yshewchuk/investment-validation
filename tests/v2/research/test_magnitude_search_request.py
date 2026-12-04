@@ -1,6 +1,7 @@
 """Independent closed-grid/count oracles for source-free stage-2 declarations."""
 import copy
 import json
+import os
 import sqlite3
 import subprocess
 import sys
@@ -14,6 +15,11 @@ from engine.v2.ops.errors import OpsError
 from engine.v2.research.eligibility_policy import eligibility_policy
 from engine.v2.research.magnitude_panel_table import recipe
 from experiments import magnitude_search_request as compiler
+
+
+@pytest.fixture(autouse=True)
+def eight_cpus(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
 
 
 def request():

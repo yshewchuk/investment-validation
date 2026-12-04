@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from engine.v2.foundation import content_hash
@@ -9,6 +11,11 @@ from experiments.magnitude_search_request_schema import LATEST
 from experiments.magnitude_search_request_versions import compile_request
 from experiments.magnitude_search_request_v3 import _space
 from experiments.size_search_binding import _panel_columns
+
+
+@pytest.fixture(autouse=True)
+def eight_cpus(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
 
 
 _V9_SETS = ["H", "HM", "HMO", "MO-", "M"]
@@ -185,7 +192,11 @@ def test_v10_workers_use_the_existing_bounded_worker_contract():
 
 @pytest.mark.parametrize("workers", [0, 65])
 def test_v10_workers_refuse_what_v9_refuses(workers):
-    with pytest.raises(OpsError):
+    with pytest.raises(OpsError) as caught:
         validate_workers({"schema_version": "magnitude_search_request.v9", "workers": workers})
-    with pytest.raises(OpsError):
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == "stage-2 workers requires an integer from 1 through 8"
+    with pytest.raises(OpsError) as caught:
         validate_workers({"schema_version": "magnitude_search_request.v10", "workers": workers})
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == "stage-2 workers requires an integer from 1 through 8"
