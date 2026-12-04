@@ -38,6 +38,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--fill-variant", default=None, help="model A spec only, inner and outer: primary (default) or spread050; recorded in the receipts")
     parser.add_argument("--f-max-object-bytes", type=int, default=None, help="F spec only: per-fragment byte cap of the experiments.size_width_f_chains reader (default 768 MiB)")
     parser.add_argument("--no-ledger", action="store_true", required=True, help="required: every non-recorded run uses --no-ledger")
+    parser.add_argument("--workers", type=int, default=1, help="inner stage only: month scoring processes (default 1)")
+    parser.add_argument("--worker-memory-bytes", type=int, default=None, help="needed when --workers > 1: memory bound of one worker")
+    parser.add_argument("--memory-cap-bytes", type=int, default=None, help="needed when --workers > 1: bytes of the run's memory cap left for all workers; workers x worker memory must fit")
     return parser
 
 
@@ -92,6 +95,7 @@ def main(argv: list[str] | None = None) -> int:
             event_ids = _read_json(args.event_ids) if args.event_ids is not None else None
             if args.event_ids is not None and not (isinstance(event_ids, list) and all(isinstance(e, str) for e in event_ids)): raise fail(_INVALID, "--event-ids must be a JSON array of strings", details={"reason": "event_ids_invalid"})
             if args.stage == "report" and args.event_ids is not None: raise fail(_INVALID, "--event-ids is not supported by the report stage", details={"reason": "event_ids_not_supported"})
+            if args.stage == "report" and args.workers != 1: raise fail(_INVALID, "--workers is not supported by the report stage", details={"reason": "workers_not_supported"})
             if args.stage == "report":
                 from experiments import size_width_report  # after the gates; no sources are read
                 size_width_f_select.check_report(receipt, args.out_dir)  # the report reads only inputs that bind the registered selection (F, or model A with its constants_id and a known variant)
@@ -106,6 +110,7 @@ def main(argv: list[str] | None = None) -> int:
                 pair = _factory(args.f_quotes, args, "--f-quotes", "f_quotes_invalid") if args.f_quotes is not None else None
                 if pair is not None and not (isinstance(pair, (tuple, list)) and len(pair) == 2 and callable(pair[0])): raise fail(_INVALID, "--f-quotes must return (read_quotes, snapshot_id)", details={"reason": "f_quotes_invalid"})
                 kwargs = {} if pair is None else {"f_inputs": size_width_f_select.FInputs(_read_json(args.f_pins), *pair, "primary" if args.fill_variant is None else args.fill_variant)}
+                if args.workers != 1: kwargs.update(workers=args.workers, worker_memory_bytes=args.worker_memory_bytes, memory_cap_bytes=args.memory_cap_bytes)
                 summary = size_width_driver.run(sources, args.stage, args.out_dir, event_ids=event_ids, prereg=lambda: receipt, **kwargs)
     except (OpsError, Refusal, DataError, fair_value_inputs.FairValueRefusal, fair_value_legs.FairValueRefusal) as exc:
         details = exc.problem.details if isinstance(exc, (OpsError, DataError)) else exc.details
