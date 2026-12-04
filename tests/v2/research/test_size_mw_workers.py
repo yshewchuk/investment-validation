@@ -102,7 +102,7 @@ def _serial_run(argv, out):
 
 # ---- A: the byte oracle ------------------------------------------------------------------
 
-def test_the_pooled_arms_write_the_serial_bytes_for_inner_then_outer(tmp_path, monkeypatch, m0, stubbed):  # noqa: ARG001
+def test_the_pooled_arms_write_the_serial_bytes_for_inner_then_outer(tmp_path, monkeypatch, m0, stubbed, capfd):  # noqa: ARG001
     frames, pins, src, out, receipt = _world(tmp_path, monkeypatch, m0)
     _prepare(src, out, receipt)  # the population is prepared once; both runs start from a copy of it
     serial, pooled = tmp_path / "serial", tmp_path / "pooled"
@@ -118,7 +118,13 @@ def test_the_pooled_arms_write_the_serial_bytes_for_inner_then_outer(tmp_path, m
                 "--f-pins", str(pins_file), "--f-quotes", f"{SOURCES_MODULE}:quotes", "--no-ledger"]
         with ProcessPoolExecutor(1, mp_context=get_context("spawn")) as executor:
             serial_doc = executor.submit(_serial_run, argv, str(serial)).result()
+        capfd.readouterr()  # drop the serial child's output
         pooled_doc = workers.run_arms(argv, pooled, **PARALLEL)
+        captured = capfd.readouterr()
+        # children's stderr is not captured by _arm_task's stdout redirect, so it reaches fd 2 and the operator
+        for arm in ARMS_ORDER:
+            assert any(line.startswith(f"[size_mw] {stage} ") and line.endswith(f" model={arm}") for line in captured.err.splitlines())
+        assert captured.err.count(f"[size_mw] stage={stage} end ") == len(ARMS_ORDER)
         assert pooled_doc == serial_doc
         assert [d["model"] for d in serial_doc["arms"]] == ARMS_ORDER
         assert [d["model"] for d in pooled_doc["arms"]] == ARMS_ORDER
@@ -240,7 +246,7 @@ def test_model_all_with_workers_refuses_on_the_real_guard_first(tmp_path, capsys
     code = RUN_MODULE.main(_inner_argv(tmp_path, tmp_path / "missing.json", "--model", "all", "--workers", "2"))
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2 and refusal["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refusal["reason"] == "planned_row_missing"
-    assert isinstance(refusal["message"], str) and refusal["message"]
+    assert "no PLANNED row for EXP-191 in the ledger" in refusal["message"]  # size_mw_prereg's literal
     assert not (tmp_path / "out").exists()
 
 

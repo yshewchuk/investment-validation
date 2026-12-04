@@ -375,7 +375,7 @@ After a stop (see Resume), do not restart the whole loop: run only the unfinishe
     HEAVY5="python3 tools/bounded_run.py --heavy --max-rss-gb 42 --cores 5 --"
     $HEAVY5 $RUN --stage inner --model all --workers 5 --worker-memory-bytes 8589934592 --memory-cap-bytes 42949672960 $F > "$LOGS/inner.log" 2>&1
 
-The first refusal in arm order stops the rest; with N above 1, later arms may already have committed, and a stopped arm has no summary (its `/tmp` config copy can remain). Do not rerun `--model all` over completed arms: resume with single-arm commands. Months inside an arm are still serial.
+The first refusal in arm order stops the rest; with N above 1, later arms may already have committed, and a stopped arm has no summary (its `/tmp` config copy can remain). Do not rerun `--model all` over completed arms: rename each partial `models/<arm>/` first (see Resume), then resume with single-arm commands. Months inside an arm are still serial.
 
 ### What to check
 
