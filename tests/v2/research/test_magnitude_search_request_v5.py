@@ -1,5 +1,6 @@
 """v5 fixed size_v1_4 family declaration and refusal-before-expansion contracts."""
 import json
+import os
 import subprocess
 import sys
 
@@ -10,6 +11,11 @@ from engine.v2.ops.errors import OpsError
 from experiments import magnitude_search_request as compiler
 from experiments import magnitude_search_request_versions as versions
 from tests.v2.research.test_magnitude_search_request_v4 import v4_request
+
+
+@pytest.fixture(autouse=True)
+def eight_cpus(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
 
 
 def v5_request():

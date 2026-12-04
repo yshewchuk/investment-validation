@@ -1,5 +1,6 @@
 """Closed v3 bounded-grid compilation and refusal-before-expansion contracts."""
 import copy
+import os
 
 import pytest
 
@@ -9,6 +10,11 @@ from experiments import magnitude_search_request as compiler
 from experiments import magnitude_search_request_v3 as v3_compiler
 from experiments import magnitude_search_request_versions as versions
 from tests.v2.research.test_magnitude_search_request import request
+
+
+@pytest.fixture(autouse=True)
+def eight_cpus(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
 
 
 RIDGE_ALPHA = [0.01, 0.1, 1.0, 10.0, 100.0]

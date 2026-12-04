@@ -294,13 +294,13 @@ def _parallel_preflight(conn, request, limits, workers):
         raise fail("INVALID_EXPERIMENT_SPEC", "search worker memory bound is missing") from None
     if type(parent_memory) is not int or parent_memory < 1:
         raise fail("INVALID_EXPERIMENT_SPEC", "search worker memory bound is invalid")
-    if workers > min(8, len(cpus)) or workers * limits["memory_bytes"] > parent_memory:
-        decision("search workers", f"refusing workers={workers}; cpu_bound={min(8, len(cpus))}; worker_memory_bytes={limits['memory_bytes']}; parent_memory_bytes={parent_memory}")
+    if workers > len(cpus) or workers * limits["memory_bytes"] > parent_memory:
+        decision("search workers", f"refusing workers={workers}; cpu_bound={len(cpus)}; worker_memory_bytes={limits['memory_bytes']}; parent_memory_bytes={parent_memory}")
         raise fail("INVALID_EXPERIMENT_SPEC", "search worker count exceeds CPU or memory bounds")
     database = conn.execute("PRAGMA database_list").fetchone()
     if database is None or len(database) < 3 or not database[2]:
         raise fail("INVALID_EXPERIMENT_SPEC", "parallel search requires a file-backed catalog")
-    decision("search workers", f"process pool workers={workers}; cpu_bound={min(8, len(cpus))}; worker_memory_bytes={limits['memory_bytes']}")
+    decision("search workers", f"process pool workers={workers}; cpu_bound={len(cpus)}; worker_memory_bytes={limits['memory_bytes']}")
     return cpus, database[2]
 
 

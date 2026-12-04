@@ -1,3 +1,5 @@
+import os
+
 import pytest
 
 from engine.v2.foundation import content_hash
@@ -9,6 +11,11 @@ from experiments.magnitude_search_request_schema import LATEST
 from experiments.magnitude_search_request_versions import compile_request
 from experiments.magnitude_search_request_v3 import _space
 from experiments.size_search_binding import _panel_columns
+
+
+@pytest.fixture(autouse=True)
+def eight_cpus(monkeypatch):
+    monkeypatch.setattr(os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
 
 
 _V9_SETS = ["H", "HM", "HMO", "MO-", "M"]
