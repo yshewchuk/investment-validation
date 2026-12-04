@@ -60,6 +60,28 @@ def _die_on_marker(item):
     return item
 
 
+TAG = None
+
+
+def _set_tag(tag):
+    global TAG
+    TAG = tag
+
+
+def _tagged_item(item):
+    return (TAG, item)
+
+
+def _fail_in_order(item):
+    name, marker = item
+    if name == "first":
+        _wait_for_marker(item)
+        raise ValueError("earlier")
+    with open(marker, "w"):
+        pass
+    raise ValueError("later")
+
+
 def _no_pool(monkeypatch):
     def boom(*args, **kwargs):
         raise AssertionError("a pool was constructed")
@@ -72,6 +94,21 @@ def test_results_keep_submission_order_when_completion_is_reversed(tmp_path):
     results = list(worker_pool.ordered_map(_wait_for_marker, items, workers=2, worker_memory_bytes=1,
                                            memory_cap_bytes=8, name="order"))
     assert results == ["first", "second"]
+
+
+def test_pooled_initializer_seeds_every_worker():
+    results = list(worker_pool.ordered_map(_tagged_item, [1, 2, 3], workers=2, worker_memory_bytes=1,
+                                           memory_cap_bytes=8, name="seeded", initializer=_set_tag,
+                                           initargs=("seeded",)))
+    assert results == [("seeded", 1), ("seeded", 2), ("seeded", 3)]
+
+
+def test_check_runs_in_parent_for_unpicklable_closure():
+    def check(result):
+        return (os.getpid(), result)
+    results = list(worker_pool.ordered_map(_square, [1, 2], workers=2, worker_memory_bytes=1,
+                                           memory_cap_bytes=8, name="parent-check", check=check))
+    assert results == [(os.getpid(), 1), (os.getpid(), 4)]
 
 
 def test_one_worker_runs_in_process_after_one_initializer_call(monkeypatch):
@@ -102,13 +139,10 @@ def test_memory_bound_is_refused_at_call_time_before_any_work(monkeypatch, capsy
     assert "workers=3" in capsys.readouterr().err
 
 
-def test_memory_bound_equal_to_cap_is_admitted(monkeypatch):
-    _no_pool(monkeypatch)
-    calls = []
-    results = worker_pool.ordered_map(_square, [1, 2], workers=3, worker_memory_bytes=10, memory_cap_bytes=30,
-                                      name="admitted", initializer=lambda *args: calls.append(args))
-    assert calls == []
-    results.close()
+def test_memory_bound_equal_to_cap_is_admitted():
+    results = list(worker_pool.ordered_map(_square, [1, 2], workers=3, worker_memory_bytes=10,
+                                           memory_cap_bytes=30, name="admitted"))
+    assert results == [1, 4]
 
 
 @pytest.mark.parametrize("setting", ["workers", "worker_memory_bytes", "memory_cap_bytes"])
@@ -138,6 +172,25 @@ def test_worker_exception_raises_at_its_position_and_leaves_no_children():
     assert multiprocessing.active_children() == []
 
 
+def test_earliest_failure_in_submission_order_wins_in_a_real_pool(tmp_path):
+    marker = str(tmp_path / "later-raised")
+    results = worker_pool.ordered_map(_fail_in_order, [("first", marker), ("second", marker)], workers=2,
+                                      worker_memory_bytes=1, memory_cap_bytes=8, name="earliest")
+    with pytest.raises(ValueError, match="^earlier$"):
+        list(results)
+    assert multiprocessing.active_children() == []
+
+
+def test_in_process_exception_propagates_at_its_position(monkeypatch, capsys):
+    _no_pool(monkeypatch)
+    results = worker_pool.ordered_map(_fail_on_bad, ["a", "bad", "c"], workers=1, worker_memory_bytes=1,
+                                      memory_cap_bytes=8, name="serial-failing")
+    assert next(results) == "a"
+    with pytest.raises(ValueError, match="^bad item$"):
+        next(results)
+    assert "[serial-failing] failed after" in capsys.readouterr().err
+
+
 def test_dead_worker_is_resource_unavailable_and_leaves_no_children():
     with pytest.raises(OpsError) as caught:
         list(worker_pool.ordered_map(_die_on_marker, ["ok", "die"], workers=2, worker_memory_bytes=1,
@@ -162,4 +215,6 @@ def test_stage_and_progress_lines_go_to_stderr_only(monkeypatch, capsys):
     captured = capsys.readouterr()
     for line in ("[metered] start", "1/2", "2/2", "ETA", "/s", "[metered] done"):
         assert line in captured.err
+    assert "[metered] done in " in captured.err
+    assert "peak RSS" in captured.err
     assert captured.out == ""
