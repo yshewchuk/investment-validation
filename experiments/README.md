@@ -37,7 +37,7 @@ The owning modules expose these helpers to native experiment callers; no compati
 
 | Owner and public function | Inputs, result and effects |
 | --- | --- |
-| `worker_pool.ordered_map` / `abort_executor` | Ordered map over a spawn pool (`workers=1` in-process), results in item order; items consumed lazily (`total=` for unsized iterables). Refuses `INVALID_EXPERIMENT_SPEC` at call time for settings not `int >= 1` or `workers * worker_memory_bytes > memory_cap_bytes`; a dead worker is `RESOURCE_UNAVAILABLE`; writes nothing. `abort_executor` cancels, terminates and joins a pool. Used by the search selection verify, `size_pnl_workers`, `size_width_workers` and `size_width_driver` (EXP-189 #3468); contract in the module docstring. |
+| `worker_pool.ordered_map` / `abort_executor` | Ordered map over a spawn pool (`workers=1` in-process), results in item order; items consumed lazily (`total=` for unsized iterables). Refuses `INVALID_EXPERIMENT_SPEC` at call time for settings not `int >= 1` or `workers * worker_memory_bytes > memory_cap_bytes`; a dead worker is `RESOURCE_UNAVAILABLE`; writes nothing. `abort_executor` cancels, terminates and joins a pool. Used by the search selection verify, outer refit pool, `size_pnl_workers`, `size_width_workers` and `size_width_driver` (EXP-189 #3468); contract in the module docstring. |
 | `size_pnl_workers.admit` / `fan_out` (EXP-188 `run.py --workers N`, default 1) | Pass A fan-out over models for `size_pnl_driver` (inner, outer, synthetic). Pass B, the history, the shared mask and R6 label reads stay in the parent; outputs are byte-identical for any N. N above 1 needs `--worker-memory-gb`, `--parent-memory-gb` and `--max-rss-gb` (the enclosing `bounded_run` cap), else `INVALID_EXPERIMENT_SPEC` (`workers_invalid`, `workers_memory`) before the sources factory; the report stage refuses `workers_not_supported`. |
 | `size_panel.materialize(repository, source, *, workers=1, **request)` | `workers` is a run-time choice outside the request and receipts. Explicit frozen-policy/history/source/price snapshot request and finite limits publish qualified HMOSX rows under the `.v5` table contract and return context plus a feature SnapshotRef. Publishes through the native artifact/catalog path; exact replay reuses the admitted receipt. No fitting or production caller. |
 | `size_panel.read(repository, source, feature_snapshot, *, columns=None, **request)` | Same bound request re-admits the exact stored panel, returning serialized feature snapshot/context/rows with a closed projection. No rebuild or producer override; malformed shape/projection, changed source, incompatible artifact, protected access and exceeded limits retain typed data refusals. See the owning [architecture contract](ARCHITECTURE.md#qualified-size-panel-opt-in). |
@@ -237,8 +237,8 @@ EXP-191 failure contract. The `size_mw_prereg` guard never writes, refuses a spe
 
 `size_pnl_gprod` (Amendment 3, G_PROD) is consumed only by `size_pnl_driver` (`Sources.gate`, the outer stage) and `size_pnl_sources.build_sources` (`load_gate`); it calls `size_pnl_gate_fold` (constants), `size_pnl_pool.pool_history`, `size_pnl_straddle.decide` (the `size_pnl_pricing` copy), `label_availability` and production's `tier4.interval_for`, and has no other caller.
 
-`distribution_trials` and `distribution_fitted` also consume the shared immutable journal APIs. `v2_magnitude_search_run` consumes `magnitude_search_plan.read_search_plan`/`plan_memo`, `magnitude_search_records.MIGRATIONS`/`OWNER`/`append_record`/`read_record`, `magnitude_search_trials.SearchTrials`, `magnitude_search_execution.validate_execution_limits`, `magnitude_search_refits.possible_slots`/`refit_units`/`per_candidate`, and `magnitude_search_outer.execute_outer_fold`/`shared_freeze`/`collect_outer_results` for source-sealed orchestration. `size_search_binding.prepare_plan` consumes `magnitude_search_plan.memoized_plan`; `shared_freeze` consumes `magnitude_search_trials.freeze_is_verified`; `magnitude_search_trials.plan_key` is consumed by `magnitude_search_outer.shared_freeze`/`execute_outer_fold`. Fresh inner trials may use bounded process execution; replay and selected outer evaluation remain serial.
-Its CLI also consumes `native_registration.read_native_registration`/`valid_registration_read_budget`/`MAX_NATIVE_EVIDENCE_BYTES` and `native_gate_worker.read_native_staged_input`. The runner uses `magnitude_search_request.validate_workers`, `size_job_budget.remaining`, `memory_guard.start_rss_watchdog`, and both no-fit guards; direct engine dependencies are contracts, data, foundation, models, ops and research (including legacy `engine.models.no_fit`). The [driver section](#serial-magnitude-search-driver) defines the public seal/run helpers and each CLI action's authority.
+`distribution_trials` and `distribution_fitted` also consume the shared immutable journal APIs. `v2_magnitude_search_run` consumes `magnitude_search_plan.read_search_plan`/`plan_memo`, `magnitude_search_records.MIGRATIONS`/`OWNER`/`append_record`/`read_record`, `magnitude_search_trials.SearchTrials`, `magnitude_search_execution.validate_execution_limits`, `magnitude_search_refits.possible_slots`/`refit_units`/`per_candidate`, and `magnitude_search_outer.execute_outer_fold`/`shared_freeze`/`collect_outer_results`/`admit_pooled_refits`/`refit_pooled_unit` for source-sealed orchestration. `size_search_binding.prepare_plan` consumes `magnitude_search_plan.memoized_plan`; `shared_freeze` consumes `magnitude_search_trials.freeze_is_verified`; `magnitude_search_trials.plan_key` is consumed by `magnitude_search_outer.shared_freeze`/`execute_outer_fold`. Fresh inner trials and selected outer refits may use bounded process execution; replay remains serial.
+Its CLI also consumes `native_registration.read_native_registration`/`valid_registration_read_budget`/`MAX_NATIVE_EVIDENCE_BYTES` and `native_gate_worker.read_native_staged_input`. The runner uses `worker_pool.ordered_map`/`abort_executor`, `magnitude_search_request.validate_workers`, `size_job_budget.remaining`, `memory_guard.start_rss_watchdog`, and both no-fit guards; direct engine dependencies are contracts, data, foundation, models, ops and research (including legacy `engine.models.no_fit`). The [driver section](#serial-magnitude-search-driver) defines the public seal/run helpers and each CLI action's authority.
 
 `magnitude_search_plan` is research-only metadata planning invoked by the standalone
 `v2_magnitude_search prepare|verify` and `v2_magnitude_search_run` CLIs; it has no
@@ -590,11 +590,20 @@ checks before committing the shared job deadline and before replay writes.
 On memory refusal, a worker stops repeated RSS watchdog interrupts before it
 returns the tagged refusal. Worker startup and per-task affinity checks return tagged
 refusals; each dispatched trial applies the same unfinished-claim rule as the
-serial path. At most `workers` tasks and small status results are in flight at
+serial path. In the trial pool, at most `workers` tasks and status results are in flight at
 once, with each batch traversed in roster order. Pool errors cancel pending
 work; active fit children are stopped and reaped before workers exit.
 Valid candidate failures are excluded by the sealed policy; all-candidate failure
 refuses. It never chooses a winner from outer scores.
+
+With `workers>1`, fresh outer refit units also run in `worker_pool.ordered_map`
+(`workers=1` keeps the serial parent loop). The parent first admits the frozen
+selection, runs each fold's shared comparison once and, for diagnostic registrations, fixes the job deadline.
+Each worker refuses `EXPERIMENT_IDENTITY_CONFLICT` before writing unless the
+stored selection matches the parent's hash, then writes only its unit's slots.
+The admission and per-worker RSS bound are those above. The first failing unit
+in unit order is raised and the pool is terminated; units then in flight stay
+unfinished claims, which refuse on resume.
 
 Repeating `run` reconciles publication only when the original native start and
 post-exit child result are both durable, using exactly the original limits.
