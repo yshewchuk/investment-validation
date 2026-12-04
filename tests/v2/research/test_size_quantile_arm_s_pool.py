@@ -4,6 +4,7 @@ see monkeypatches, so the real-fit test patches only parent-side label reads and
 import numpy as np
 import pytest
 
+from engine.v2.models.training.magnitude_ridge_hgb import fit_regression_predictions
 from engine.v2.ops.errors import OpsError
 from experiments import size_quantile_arm_s as arm_s
 from experiments.size_quantile_pool import Pool
@@ -71,6 +72,40 @@ def test_pooled_fits_write_the_serial_bytes_and_reads_follow_receipts(monkeypatc
                 assert f"arm_s_fit_{year}.json" in call["files"], (year, call["before"])
 
 
+def test_a_real_worker_valueerror_fails_only_its_year(monkeypatch, tmp_path):
+    sealed, ids, labels, events = _panel()
+    _patch_folds(monkeypatch, events, ids)
+    spec = at._spec(min_events=20)
+    receipts = {y: at._receipt(y, spec, event_ids=ids[y], configuration=[7, 300]) for y in ids}
+    out = tmp_path / "arm"
+    at._install(monkeypatch, out, labels=labels, real=True)
+    real_fit_map = arm_s.fit_map
+    seen = []
+
+    def corrupt_first_call(jobs, pool, name, shared):
+        jobs = list(jobs)
+        if not seen:  # 2022's first inner job gets no training rows, so the real fit raises inside a spawned worker
+            recipe, _, held = jobs[0]
+            jobs[0] = (recipe, [], held)
+        seen.append({"job": jobs[0], "shared": shared})
+        return real_fit_map(jobs, pool, name, shared)
+
+    monkeypatch.setattr(arm_s, "fit_map", corrupt_first_call)
+    result = arm_s.fit_arm_s(sealed, spec, receipts, out, pool=POOL)
+
+    assert len(seen) == 2  # both years reached the pool
+    x, y, eval_x, cols = seen[0]["shared"]
+    recipe, _, held = seen[0]["job"]
+    with pytest.raises(ValueError) as exc:
+        fit_regression_predictions(recipe, x[[]], y[[]], x[held], columns=cols)
+    oracle = str(exc.value)[:200]
+    assert result["2022"]["status"] == "fit_failed"
+    assert result["2022"]["receipt"]["failure"] == oracle
+    assert result["2022"]["receipt"]["raw"] == {}
+    assert (out / "arm_s_fit_2022.json").exists()
+    assert result["2023"]["status"] == "ok"  # a failed year does not stop later ones
+
+
 def _role(train_ids):
     return "median" if train_ids == at.T24 else "scale" if train_ids == OOF else "inner"
 
@@ -117,12 +152,16 @@ def test_the_first_failing_fit_in_serial_order_is_the_failure(monkeypatch, tmp_p
         assert closed == [True]  # the pooled generator is closed however the year ends
 
 
-@pytest.mark.parametrize("workers", [9, 0])
-def test_an_out_of_range_pool_refuses_before_any_label_read_fit_or_write(monkeypatch, tmp_path, workers):
+@pytest.mark.parametrize("workers, message", [
+    (9, "worker memory bound exceeds the caller cap"),
+    (0, "worker pool settings are invalid"),
+])
+def test_an_out_of_range_pool_refuses_before_any_label_read_fit_or_write(monkeypatch, tmp_path, workers, message):
     out = tmp_path / "arm"
     calls = at._install(monkeypatch, out)
     with pytest.raises(OpsError) as exc:
         arm_s.fit_arm_s(at._sealed(), at._spec(), {"bad": "receipts"}, out,
                         pool=Pool(workers=workers, worker_memory_bytes=2**30))
     assert exc.value.problem.code == "INVALID_EXPERIMENT_SPEC"
+    assert exc.value.problem.message == message
     assert calls == {"labels": [], "fits": []} and not out.exists()
