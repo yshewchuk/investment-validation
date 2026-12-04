@@ -251,11 +251,11 @@ def _verified_payload(receipt):
 
 def _verify_pool(order, workers, cpus, initargs, worker_memory_bytes, memory_cap_bytes):
     """Verify first-use trials on the shared pool; yields payloads in plan order."""
-    tasks = [(args, cpus[index % len(cpus)]) for index, args in enumerate(order)]
+    tasks = ((args, cpus[index % len(cpus)]) for index, args in enumerate(order))
     return ordered_map(_parallel_verify_task, tasks, workers=workers, worker_memory_bytes=worker_memory_bytes,
                        memory_cap_bytes=memory_cap_bytes, name="selection verify", initializer=_init_trial_worker,
                        initargs=initargs, check=_verified_payload,
-                       crash_message="search worker process exited unexpectedly")
+                       crash_message="search worker process exited unexpectedly", total=len(order))
 
 
 def _prepublish_task(task):

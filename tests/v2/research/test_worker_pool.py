@@ -139,6 +139,48 @@ def test_memory_bound_is_refused_at_call_time_before_any_work(monkeypatch, capsy
     assert "workers=3" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize("workers", [1, 2])
+def test_items_are_consumed_lazily(workers):
+    pulled = []
+
+    def gen():
+        for value in range(20):
+            pulled.append(value)
+            yield value
+
+    results = worker_pool.ordered_map(_square, gen(), total=20, workers=workers, worker_memory_bytes=1,
+                                      memory_cap_bytes=8, name="lazy")
+    assert pulled == []
+    assert next(results) == 0
+    assert len(pulled) == (2 if workers == 1 else 5)
+    assert list(results) == [1, 4, 9, 16, 25, 36, 49, 64, 81, 100, 121, 144, 169, 196, 225, 256, 289, 324, 361]
+
+
+def test_unsized_items_without_total_are_refused_at_call_time(monkeypatch):
+    _no_pool(monkeypatch)
+    pulled = []
+
+    def gen():
+        for value in range(3):
+            pulled.append(value)
+            yield value
+
+    with pytest.raises(OpsError) as caught:
+        worker_pool.ordered_map(_square, gen(), workers=2, worker_memory_bytes=1, memory_cap_bytes=8,
+                                name="unsized")
+    assert caught.value.problem == fail("INVALID_EXPERIMENT_SPEC", "worker pool item count is required").problem
+    assert pulled == []
+
+
+@pytest.mark.parametrize("total", [-1, True, 1.5, "3"])
+def test_invalid_total_is_refused_at_call_time(monkeypatch, total):
+    _no_pool(monkeypatch)
+    with pytest.raises(OpsError) as caught:
+        worker_pool.ordered_map(_square, [1, 2, 3], total=total, workers=2, worker_memory_bytes=1,
+                                memory_cap_bytes=8, name="bad-total")
+    assert caught.value.problem == fail("INVALID_EXPERIMENT_SPEC", "worker pool item count is required").problem
+
+
 def test_memory_bound_equal_to_cap_is_admitted():
     results = list(worker_pool.ordered_map(_square, [1, 2], workers=3, worker_memory_bytes=10,
                                            memory_cap_bytes=30, name="admitted"))
