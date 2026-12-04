@@ -605,6 +605,19 @@ The admission and per-worker RSS bound are those above. The first failing unit
 in unit order is raised and the pool is terminated; units then in flight stay
 unfinished claims, which refuse on resume.
 
+With `workers>1`, `collect_outer_results` (direct calls, the SIZE and IV
+reports, and `run_search`'s own collect) also replays its (fold, unit) slots in
+that pool; `workers=1` keeps the serial loop and the report is identical.
+Admission comes first, before selection checks or replays: the `workers` value,
+the plan read, then CPU count, `workers * child memory <= parent memory`, a
+file-backed catalog (`INVALID_EXPERIMENT_SPEC`) and the plan-reference size
+bound. Workers open the catalog read-only and refuse
+`EXPERIMENT_IDENTITY_CONFLICT` unless the stored selection hashes to the
+parent's. They return replayed inputs only for units feeding `input_callback`,
+which the parent calls in unit order; blends and metrics stay serial. The first
+failing unit in unit order is raised, the pool is terminated and no report is
+returned. Collect writes nothing, so rerunning after a failure is safe.
+
 Repeating `run` reconciles publication only when the original native start and
 post-exit child result are both durable, using exactly the original limits.
 Unfinished inner claims without that result, unfinished outer claims, or premature

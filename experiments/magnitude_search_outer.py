@@ -33,6 +33,7 @@ from experiments.magnitude_search_inputs import load_inputs, publish_inputs
 from experiments.magnitude_search_plan import PLAN_V2, PLAN_V3, read_search_plan, trial_key
 from experiments.magnitude_search_records import MIGRATIONS, OWNER, append_record, read_record
 from experiments.magnitude_search_blend_outer import blend_outer_result
+from experiments.magnitude_search_request import validate_workers
 from experiments.magnitude_search_refits import (
     blend_components,
     failed_terminal,
@@ -461,8 +462,8 @@ def admit_pooled_refits(conn, store, repository, registration, request, plan_ref
     return content_hash(selection)
 
 
-def refit_pooled_unit(conn, store, repository, registration, request, plan_ref, outer_year, candidate_id, selection_id, *, limits):
-    """Worker step for the driver's refit pool only; selection_id is the hash admit_pooled_refits returned in the parent. The selection journal is immutable, so the hash binds this worker to what the parent verified."""
+def _admit_pooled_unit(conn, store, registration, request, plan_ref, outer_year, candidate_id, selection_id, *, limits):
+    """Shared worker admission for refit and replay units: the stored selection must hash to the parent's verified selection_id."""
     validate_execution_limits(limits)
     require_current(conn, OWNER, MIGRATIONS)
     plan = read_search_plan(conn, store, registration, request, plan_ref)
@@ -475,8 +476,27 @@ def refit_pooled_unit(conn, store, repository, registration, request, plan_ref, 
     if selection is None or content_hash(selection) != selection_id:
         raise fail("EXPERIMENT_IDENTITY_CONFLICT", "refit selection differs from the parent's verified freeze")
     _checked_unit(plan, selection, outer_year, candidate_id)
+    return plan, fold, selection
+
+
+def refit_pooled_unit(conn, store, repository, registration, request, plan_ref, outer_year, candidate_id, selection_id, *, limits):
+    """Worker step for the driver's refit pool only; selection_id is the hash admit_pooled_refits returned in the parent. The selection journal is immutable, so the hash binds this worker to what the parent verified."""
+    plan, fold, selection = _admit_pooled_unit(conn, store, registration, request, plan_ref, outer_year, candidate_id,
+                                               selection_id, limits=limits)
     return _execute_admitted(conn, store, repository, registration, plan, fold, selection, limits,
                              candidate_id=candidate_id)
+
+
+def replay_pooled_unit(conn, store, repository, registration, request, plan_ref, outer_year, candidate_id, selection_id, *,
+                       limits, want_inputs):
+    """Read-only worker step for the collect pool: replays one sealed unit and returns (outcome, captured); captured is the (fold, inputs) the callback would receive, or None."""
+    plan, fold, selection = _admit_pooled_unit(conn, store, registration, request, plan_ref, outer_year, candidate_id,
+                                               selection_id, limits=limits)
+    captured = []
+    outcome = _execute_admitted(conn, store, repository, registration, plan, fold, selection, limits, replay_only=True,
+                                candidate_id=candidate_id,
+                                input_callback=(lambda *pair: captured.append(pair)) if want_inputs else None)
+    return outcome, (captured[0] if captured else None)
 
 
 def _execute_admitted(conn, store, repository, registration, plan, fold, selection, limits, *,
@@ -594,8 +614,13 @@ def collect_outer_results(conn, store, repository, registration, request, plan_r
     in-memory inputs; callers must not retain those rows. ``stored_selection`` verifies and reuses the
     run's frozen selection instead of recomputing trials.freeze(); a refusal never falls back to recompute.
     """
+    workers = validate_workers(request)
     require_current(conn, OWNER, MIGRATIONS)
     plan = read_search_plan(conn, store, registration, request, plan_ref)
+    admitted = None
+    if workers > 1:
+        from experiments import v2_magnitude_search_run as driver
+        admitted = driver.admit_collect_workers(conn, request, plan_ref, workers)
     log_memory("collect start", panel_memo=panel_memo_holder())
     def read(slot):
         return read_record(conn, store, registration.run_id, slot)
@@ -656,14 +681,21 @@ def collect_outer_results(conn, store, repository, registration, request, plan_r
     else:
         trials = SearchTrials(conn, store, repository, registration, request, plan_ref)
         selection = _native_selection(trials, plan, read)
+    wanted = [input_callback is not None and (unit is None or unit == required_by_year[fold["year"]][0])
+              for fold, _, unit in pending]
+    if workers > 1:
+        replayed = driver.replay_pool(store, registration, request, plan_ref, pending, wanted, content_hash(selection),
+                                      admitted, input_callback, workers)
+    else:
+        replayed = [_execute_admitted(conn, store, repository, registration, plan, fold, selection, limits,
+                                      replay_only=True, candidate_id=unit, input_callback=input_callback if want else None)
+                    for (fold, limits, unit), want in zip(pending, wanted)]
+    log_memory("after outer replays", panel_memo=panel_memo_holder())
     refits = []
     if refit_plan:
         outcomes, folds, blend_results = {}, [], {}
-        for fold, limits, unit in pending:
+        for (fold, _, unit), outcome in zip(pending, replayed):
             year = fold["year"]
-            outcome = _execute_admitted(conn, store, repository, registration, plan, fold, selection, limits,
-                                        replay_only=True, candidate_id=unit,
-                                        input_callback=input_callback if unit == required_by_year[year][0] else None)
             outcomes[(year, unit)] = outcome
             failed = _failed(outcome)
             refits.append({"outer_year": year, "candidate_id": unit,
@@ -690,9 +722,7 @@ def collect_outer_results(conn, store, repository, registration, request, plan_r
             folds.append(blend_results[(year, overall)] if blend_components(plan, overall) is not None
                          else outcomes[(year, overall)])
     else:
-        folds = [_execute_admitted(conn, store, repository, registration, plan, fold, selection, limits,
-                                   replay_only=True, input_callback=input_callback)
-                 for fold, limits, _ in pending]
+        folds = replayed
     predictions = [{**row, "outer_year": fold["outer_year"]} for fold in folds for row in fold["predictions"]]
     result = {"schema_version": "magnitude_search_outer_report.v1", "plan_id": plan["plan_id"],
         "folds": folds, "predictions": predictions, "metrics": magnitude_metrics(predictions, target=plan.get("target")),
