@@ -62,7 +62,9 @@ def test_pooled_fits_write_the_serial_bytes_and_reads_follow_receipts(monkeypatc
         assert (serial_dir / name).read_bytes() == (pooled_dir / name).read_bytes()
     assert pooled == serial
     median = np.asarray(serial["2023"]["receipt"]["raw"]["S"], float)[:, 0]
+    scale = np.asarray(serial["2023"]["receipt"]["raw"]["S"], float)[:, 1]
     assert np.ptp(median) > 0  # the identity is meaningful only if the fits are not constant
+    assert np.ptp(scale) > 0  # the median and scale columns must both vary
 
     reads = [c for c in calls["labels"] if set(ids["2022"]) & set(c["ids"])]
     assert reads  # 2023's training labels include 2022's evaluation events
