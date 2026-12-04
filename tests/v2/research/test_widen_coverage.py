@@ -268,7 +268,7 @@ def _world(monkeypatch, fakes, *, crush=CRUSH, **cfg_changes):
         seen["conns"].append(_Conn())
         return seen["conns"][-1], "store"
 
-    def load_sealed(conn, store, spec, ref, *, max_object_bytes):
+    def load_sealed(conn, store, spec, ref, *, max_object_bytes, workers):
         seen["loads"] += 1
         return {**fakes.sealed(), "rows": ["dropped by the report"]}
 

@@ -106,7 +106,7 @@ def world(monkeypatch):
     monkeypatch.setattr(qsrc, "_snapshot", snapshot)
     monkeypatch.setattr(qsrc, "to_document", lambda snap: snap)
     monkeypatch.setattr(qsrc, "admit_events", admit)
-    monkeypatch.setattr(qsrc._magnitude_panel_store, "read", read)
+    monkeypatch.setattr(qsrc.sealed_panel_read.store, "read", read)
     return st
 
 
