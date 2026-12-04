@@ -437,7 +437,7 @@ def test_run_py_forwards_event_ids_to_the_outer_stage(tmp_path, monkeypatch, cap
     ids_file.write_text(json.dumps(["E1", "E2"]), encoding="utf-8")
     seen = {}
 
-    def spy(src, stage, out_dir, *, event_ids=None, prereg=None):
+    def spy(src, stage, out_dir, *, event_ids=None, prereg=None, fan=None):
         seen.update(stage=stage, event_ids=event_ids)
         return {"stage": stage, "models": [], "excluded": {}, "rows": 0, "ladder_skipped": {}}
 

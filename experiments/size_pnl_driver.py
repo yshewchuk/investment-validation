@@ -21,6 +21,7 @@ from experiments.size_pnl_pricing import SHORTVOL as shortvol, STRADDLE as strad
 from experiments.size_pnl_shortvol import Refusal
 from experiments import size_pnl_report as report, size_pnl_synthetic as synthetic, size_pnl_synthetic_eval as synthetic_eval
 from experiments import size_pnl_breakeven as breakeven
+from experiments import size_pnl_workers as workers
 
 INNER = experiment_windows.REGISTERED.inner  # aliases of the registered windows, for callers not yet widened; run() uses the spec's windows
 OUTER = experiment_windows.REGISTERED.outer
@@ -288,7 +289,7 @@ def _reason_counts(reasons):
     return {str(key): int(counts[key]) for key in sorted(counts.index)}
 
 
-def _inner(src, out, ready, plan, facts_all, labels, windows):
+def _inner(src, out, ready, plan, facts_all, labels, windows, fan=workers.SERIAL):
     exits = _exits(src)
     items, quarters = {mid: [] for mid in ready}, pd.to_datetime(plan["event_date"]).dt.to_period("Q").nunique()
     kept, started, skipped, common, digest = 0, time.monotonic(), {}, {}, hashlib.sha256()
@@ -298,10 +299,9 @@ def _inner(src, out, ready, plan, facts_all, labels, windows):
         _bind_chunk(digest, label, chunk)
         kept +=len(chunk["event_id"])
         skipped = _tally(skipped, chunk)
-        built = {}
-        for mid, entry in ready.items():
-            events = model_events(entry["table"], facts_all, chunk, exits)  # facts_all: the run's only facts call
-            built[mid] = (events, _sims(chunk, events, pool_tables[mid], labels, windows))
+        evs = {mid: model_events(entry["table"], facts_all, chunk, exits) for mid, entry in ready.items()}  # facts_all: the run's only facts call
+        sims = workers.fan_out(fan, _sims_task, [(pool_tables[mid], evs[mid]) for mid in ready], (chunk, labels, windows), f"pnl inner sims {label}")
+        built = {mid: (evs[mid], s) for mid, s in zip(ready, sims)}
         for mid in sorted(pending):
             got = _equivalence(pool_tables[mid], *built[mid], chunk, labels, windows)
             if got is None: continue
@@ -429,6 +429,25 @@ def _month_scores(mid, table, events, chunk, labels, start_m, st, windows):
     return scored, {str(e) for e in events["event_id"] if sims.get(e) is None}
 
 
+def _month_task(item, shared):
+    mid, table, events, start_m = item
+    chunk, labels, windows = shared
+    return _month_scores(mid, table, events, chunk, labels, start_m, None, windows)
+
+
+def _sims_task(item, shared):
+    table, events = item
+    chunk, labels, windows = shared
+    return _sims(chunk, events, table, labels, windows)
+
+
+def _scored_month(fan, pools, at, chunk, labels, start_m, windows):
+    """Pass A for each ready model of ``at`` (its key order), fanned out: {mid: (scored, bad)}."""
+    mids = list(at)
+    got = workers.fan_out(fan, _month_task, [(mid, pools[mid], at[mid], start_m) for mid in mids], (chunk, labels, windows), f"pnl pass A {start_m:%Y-%m}")
+    return dict(zip(mids, got))
+
+
 def _kept(frame, bad):
     return frame[~frame["event_id"].astype(str).isin(bad)]
 
@@ -464,7 +483,7 @@ def _month(mid, events, scored, bad, chunk, start_m, st, *, emit_from, sessions=
     return frames
 
 
-def _outer(src, out, ready, plan, ids, facts_all, labels, windows):
+def _outer(src, out, ready, plan, ids, facts_all, labels, windows, fan=workers.SERIAL):
     """The outer stage: per ladder chunk and calendar month, decide, then read that month's labels (R6). Publishes decisions."""
     gate, outer_start = src.gate, pd.Timestamp(windows.outer[0])
     exits, pools, sessions = _exits(src), _pool_tables(ready), _sessions(src)
@@ -480,7 +499,7 @@ def _outer(src, out, ready, plan, ids, facts_all, labels, windows):
         for period in sorted({m for m, q in zip(month, quarter) if q == label}):
             start_m, month_frames = period.start_time, []
             at = {mid: events[mid][events[mid]["event_date"].dt.to_period("M") == period] for mid in ready}
-            scored = {mid: _month_scores(mid, pools[mid], at[mid], chunk, labels, start_m, state[mid], windows) for mid in ready}
+            scored = _scored_month(fan, pools, at, chunk, labels, start_m, windows)
             bad = set().union(*(m for _s, m in scored.values()))  # one shared population for all models (design section 4): ids with no simulation
             dropped |= bad
             for mid in ready:
@@ -505,7 +524,7 @@ def _outer(src, out, ready, plan, ids, facts_all, labels, windows):
     return rows, skipped
 
 
-def _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_hash, scope, windows):
+def _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_hash, scope, windows, fan=workers.SERIAL):
     """Publishes the inner stage's decisions (``decisions_inner.parquet``, receipt ``inner_decisions``) for the pre-registered
     verdict, which reads the inner window's last period. A second pass over the inner plan, the same per-chunk, per-month loop as ``_outer``: it costs a
     second simulation of the inner window. ``labels`` is read-only."""
@@ -522,7 +541,7 @@ def _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_hash, scop
         for period in sorted({m for m, q in zip(month, quarter) if q == label}):
             start_m, month_frames = period.start_time, []
             at = {mid: events[mid][events[mid]["event_date"].dt.to_period("M") == period] for mid in ready}
-            scored = {mid: _month_scores(mid, pools[mid], at[mid], chunk, labels, start_m, state[mid], windows) for mid in ready}
+            scored = _scored_month(fan, pools, at, chunk, labels, start_m, windows)
             bad = set().union(*(m for _s, m in scored.values()))  # one shared population for all models, as in _outer
             dropped |= bad
             for mid in ready:
@@ -537,7 +556,7 @@ def _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_hash, scop
     return decisions.publish(out, frames, body, stem="decisions_inner", receipt="inner_decisions")
 
 
-def run(src, stage, out_dir, *, event_ids=None, prereg=size_pnl_prereg.require_preregistration):
+def run(src, stage, out_dir, *, event_ids=None, prereg=size_pnl_prereg.require_preregistration, fan=workers.SERIAL):
     """Run one stage, write its receipts under ``out_dir``, and return a JSON-safe summary.
 
     ``event_ids`` is an optional smoke set: every model table, the plan and the labels are restricted to it, and its
@@ -604,17 +623,17 @@ def run(src, stage, out_dir, *, event_ids=None, prereg=size_pnl_prereg.require_p
     inputs_receipt = _receipt(out / "receipts" / f"inputs_{stage}.json", body, "inputs_receipt_changed")
     if not ready: raise _no_ready()
     if stage == "inner":
-        models, rows, skipped, by_model, common, non_trades, missing_facts, ladder_hash, checked = _inner(src, out, ready, plan, facts_all, labels, windows)
+        models, rows, skipped, by_model, common, non_trades, missing_facts, ladder_hash, checked = _inner(src, out, ready, plan, facts_all, labels, windows, fan=fan)
         _receipt(out / "receipts" / "inner.json",
                  {"stage": "inner", "models": models, "events": rows, "events_by_model": by_model, "ladder": ladder_hash,
                   "excluded": excluded, "scope": scope, "inputs": inputs_receipt["content_hash"],
                   "ladder_skipped": skipped, "common_dropped": common, "non_trades": non_trades, "missing_facts": missing_facts,
                   "equivalence": checked}, "inner_receipt_changed")
-        inner_decisions_rows = _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_receipt["content_hash"], scope, windows)
+        inner_decisions_rows = _inner_decisions(src, out, ready, plan, facts_all, labels, inputs_receipt["content_hash"], scope, windows, fan=fan)
         _log(f"stage={stage} end elapsed={time.monotonic() - started:.1f}s rss={_rss_mb():.0f}MB "
              f"ladder_skipped={skipped} common_dropped={common} non_trades={non_trades} missing_facts={missing_facts} inner_decisions_rows={inner_decisions_rows}")
     else:
-        rows, skipped = _outer(src, out, ready, plan, ids, facts_all, labels, windows)
+        rows, skipped = _outer(src, out, ready, plan, ids, facts_all, labels, windows, fan=fan)
         _log(f"stage={stage} end elapsed={time.monotonic() - started:.1f}s rss={_rss_mb():.0f}MB ladder_skipped={skipped}")
     _log(f"funnel admitted={len(src.admitted['events'])} paired={len(_common_ids(ready) & stage_ids)} excluded: "
          + " ".join(f"{reason}={len(ids_)}" for reason, ids_ in sorted(src.exclusions.items())) + f" common_dropped={_common_dropped(ready)}")
@@ -635,7 +654,7 @@ def _load_facts(src, wanted):
     return pd.concat([facts_all.drop(columns=list(_FACTS)), numeric], axis=1)
 
 
-def _synthetic_scores(src, ready, plan, facts_all, labels):
+def _synthetic_scores(src, ready, plan, facts_all, labels, fan=workers.SERIAL):
     """As-is scoring of the synthetic tables over the inner plan, with the static inner labels only (no outer read)."""
     exits, pools = _exits(src), _pool_tables(ready)
     dates = pd.to_datetime(plan["event_date"])
@@ -651,7 +670,7 @@ def _synthetic_scores(src, ready, plan, facts_all, labels):
         for period in sorted({m for m, q in zip(month, quarter) if q == label}):
             start_m, month_frames = period.start_time, []
             at = {mid: events[mid][events[mid]["event_date"].dt.to_period("M") == period] for mid in ready}
-            scored = {mid: _month_scores(mid, pools[mid], at[mid], chunk, labels, start_m, state[mid], experiment_windows.REGISTERED) for mid in ready}
+            scored = _scored_month(fan, pools, at, chunk, labels, start_m, experiment_windows.REGISTERED)
             for mid in ready:  # Pass A rows, before the shared mask: only a width_declined row is counted as a width decline (other non-scored reasons are other non-trades or missing facts)
                 for name in shortvol.NAMES:
                     f = scored[mid][0][("as_is", name)]
@@ -708,7 +727,7 @@ def _write_t11(out, text):
         tmp.unlink(missing_ok=True)
 
 
-def run_synthetic(src, out_dir, *, event_ids=None, replay=False, prereg=size_pnl_prereg.require_preregistration):
+def run_synthetic(src, out_dir, *, event_ids=None, replay=False, prereg=size_pnl_prereg.require_preregistration, fan=workers.SERIAL):
     """The SY2 synthetic stage on the inner window: score, evaluate X1-X7, publish decisions_synthetic and T11. Never tunes or reads 2025."""
     started = time.monotonic()
     _log(f"stage=synthetic start rss={_rss_mb():.0f}MB")
@@ -738,7 +757,7 @@ def run_synthetic(src, out_dir, *, event_ids=None, replay=False, prereg=size_pnl
     ready = _drop_facts_missing(src, ready, facts_all)  # before any table binding, scoring or receipt, as in the real run
     survivors = facts_all[~facts_all.index.astype(str).isin(_facts_missing(facts_all))]  # the facts receipt covers surviving events only
     scope = _scope(ids)
-    frames, skipped, ladder_hash, dropped, declined = _synthetic_scores(src, ready, plan, facts_all, labels)
+    frames, skipped, ladder_hash, dropped, declined = _synthetic_scores(src, ready, plan, facts_all, labels, fan=fan)
     full = pd.concat(frames, ignore_index=True)
     pop = synthetic_eval.population(full)  # E, the evaluated population; undetermined rows stay published as evidence
     kept, tickers = set(pop["event_id"].astype(str)), dict(zip(plan["event_id"].astype(str), plan["ticker"]))
@@ -751,7 +770,7 @@ def run_synthetic(src, out_dir, *, event_ids=None, replay=False, prereg=size_pnl
             "production": production["binding"], "tables": {mid: _table_binding(e, ids) for mid, e in ready.items()}, "crush_table_hash": src.crush_table_hash}
     inputs_receipt = _receipt(out / "receipts" / "inputs_synthetic.json", body, "inputs_receipt_changed")  # after both population refusals: a refused run pins nothing
     if replay:  # X7 evidence: the replay verdict is receipted, so a later plain run can read it
-        again = _synthetic_scores(src, ready, plan, facts_all, labels)
+        again = _synthetic_scores(src, ready, plan, facts_all, labels, fan=fan)
         equal = (_frames_digest(frames) == _frames_digest(again[0]) and declined == again[4] and ladder_hash == again[2])
         _receipt(out / "receipts" / "synthetic_replay.json", {"stage": "synthetic_replay", "scope": scope, "inputs": inputs_receipt["content_hash"],
                                                              "ladder": ladder_hash, "frames": _frames_digest(frames), "declined": content_hash(declined), "equal": equal}, "synthetic_replay_changed")
