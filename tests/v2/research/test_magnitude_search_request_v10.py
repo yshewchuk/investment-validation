@@ -192,7 +192,11 @@ def test_v10_workers_use_the_existing_bounded_worker_contract():
 
 @pytest.mark.parametrize("workers", [0, 65])
 def test_v10_workers_refuse_what_v9_refuses(workers):
-    with pytest.raises(OpsError):
+    with pytest.raises(OpsError) as caught:
         validate_workers({"schema_version": "magnitude_search_request.v9", "workers": workers})
-    with pytest.raises(OpsError):
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == "stage-2 workers requires an integer from 1 through 8"
+    with pytest.raises(OpsError) as caught:
         validate_workers({"schema_version": "magnitude_search_request.v10", "workers": workers})
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == "stage-2 workers requires an integer from 1 through 8"

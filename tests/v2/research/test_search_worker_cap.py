@@ -4,10 +4,13 @@ import sqlite3
 
 import pytest
 
+from engine.v2.foundation import content_hash
 from engine.v2.ops.errors import OpsError
 from experiments import magnitude_search_request as compiler
+from experiments.regression_search_request_v2 import compile_request as compile_regression_v2
 from experiments.v2_magnitude_search_run import _parallel_preflight
 from tests.v2.research.test_magnitude_search_request import request as v2_request
+from tests.v2.research.test_regression_search_request_v2 import v2_request as regression_v2_request
 
 GIB = 1024 ** 3
 V14 = "magnitude_search_request.v14"
@@ -39,11 +42,12 @@ def test_4_cpus_keeps_floor_of_8(monkeypatch):
         "stage-2 workers requires an integer from 1 through 8"
 
 
-def test_affinity_oserror_falls_back_to_floor_of_8(monkeypatch):
-    def raise_oserror(pid):
-        raise OSError("affinity unavailable")
+@pytest.mark.parametrize("error", [AttributeError, OSError, ValueError])
+def test_affinity_failure_falls_back_to_floor_of_8(monkeypatch, error):
+    def raise_error(pid):
+        raise error("affinity unavailable")
 
-    monkeypatch.setattr(os, "sched_getaffinity", raise_oserror, raising=False)
+    monkeypatch.setattr(os, "sched_getaffinity", raise_error, raising=False)
     assert compiler.validate_workers({"schema_version": V14, "workers": 8}) == 8
     assert refusal_message({"schema_version": V14, "workers": 9}) == \
         "stage-2 workers requires an integer from 1 through 8"
@@ -93,4 +97,26 @@ def test_workers_identity_with_and_without_field_on_32_cpus(monkeypatch):
     without = v2_request()
     with_workers = v2_request()
     with_workers["workers"] = 16
-    assert compiler.compile_request(with_workers) == compiler.compile_request(without)
+    compiled = compiler.compile_request(with_workers)
+    assert compiled == compiler.compile_request(without)
+    assert "workers" not in compiled["request"]
+    assert compiled["request"] == v2_request()
+    assert compiled["request_id"] == content_hash(compiled["request"])
+
+
+def test_regression_v2_workers_bounded_by_usable_cpus(monkeypatch):
+    pin_cpus(monkeypatch, 32)
+    assert compile_regression_v2(regression_v2_request(workers=16)) == \
+        compile_regression_v2(regression_v2_request())
+    with pytest.raises(OpsError) as caught:
+        compile_regression_v2(regression_v2_request(workers=33))
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == "stage-2 workers requires an integer from 1 through 32"
+
+
+def test_regression_v2_workers_refuse_above_floor_on_8_cpus(monkeypatch):
+    pin_cpus(monkeypatch, 8)
+    with pytest.raises(OpsError) as caught:
+        compile_regression_v2(regression_v2_request(workers=9))
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == "stage-2 workers requires an integer from 1 through 8"
