@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""EXP-191 runner, slices S1a, S1b, S2 and S2b, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner, outer and report stages; the inner and outer stages run one arm (M0, BC, M3, E-log, N-log or Q_raw). S2b: prepare reads Q_raw's pinned fit files from the --sources-config key exp190_fits_dir."""
+"""EXP-191 runner, slices S1a, S1b, S2 and S2b, manual-only (no production entrypoint calls it): the pre-registration guard, then the prepare, inner, outer and report stages; the inner and outer stages run one arm (M0, BC, M3, E-log, N-log or Q_raw). S2b: prepare reads Q_raw's pinned fit files from the --sources-config key exp190_fits_dir. #3425: --model all runs every arm of the stage (size_mw_workers), M0 first, with --workers N arm processes."""
 import argparse
 import contextlib
 import json
@@ -29,13 +29,17 @@ def main(argv=None) -> int:
     parser.add_argument("--sources", required=True, help="MODULE:FUNC, called with the parsed args, returns a Sources")
     parser.add_argument("--sources-config", default=None, help="JSON config read by the --sources factory")
     parser.add_argument("--no-ledger", action="store_true", required=True, help="required: every run uses --no-ledger")
-    parser.add_argument("--model", default=None, help="inner and outer: the arm, one of M0, BC, M3, E-log, N-log, Q_raw")
+    parser.add_argument("--model", default=None, help="inner and outer: the arm, one of M0, BC, M3, E-log, N-log, Q_raw, or all (every arm, M0 first)")
     parser.add_argument("--f-pins", default=None, help="inner and outer: the pinned F inputs JSON, with --f-quotes")
     parser.add_argument("--f-quotes", default=None, help="inner and outer: MODULE:FUNC returning (quote reader, snapshot id)")
     parser.add_argument("--fill-variant", default=None, help="inner and outer: the model A variant (needs --f-pins)")
+    parser.add_argument("--workers", type=int, default=1, help="inner and outer with --model all: arm processes (default 1)")
+    parser.add_argument("--worker-memory-bytes", type=int, default=None, help="needed when --workers > 1: memory bound of one arm process")
+    parser.add_argument("--memory-cap-bytes", type=int, default=None, help="needed when --workers > 1: bytes of the run's memory cap left for all arms; workers x worker memory must fit")
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="[%(name)s] %(message)s")  # F load and pricing progress to stderr (the default stream)
     try:
+        out = sys.stdout  # the one JSON document of a --model all run goes here
         with contextlib.redirect_stdout(sys.stderr):  # library prints go to stderr; stdout is one JSON document
             receipt = size_mw_prereg.require_preregistration()  # refuses first, with or without --no-ledger
             from experiments import size_mw_arms  # the spec's windows refuse before the bounded check
@@ -43,6 +47,12 @@ def main(argv=None) -> int:
             print(json.dumps(receipt), file=sys.stderr)
             if args.stage != "report" and os.environ.get("BOUNDED_RUN_NESTED") != "1":  # report reads only bound receipts and files
                 raise fail("RESOURCE_UNAVAILABLE", "run under tools/bounded_run.py --heavy", details={"reason": "not_bounded"})
+            if args.model == "all" or args.workers != 1:
+                if args.stage not in ("inner", "outer") or args.model != "all": raise fail("INVALID_EXPERIMENT_SPEC", "--model all and --workers > 1 go together, on the inner and outer stages only", details={"reason": "workers_need_all"})
+                from experiments import size_mw_workers  # after the guard and the bounded check
+                summary = size_mw_workers.run_arms(list(sys.argv[1:] if argv is None else argv), args.out_dir, workers=args.workers, worker_memory_bytes=args.worker_memory_bytes, memory_cap_bytes=args.memory_cap_bytes)
+                print(json.dumps(summary), file=out)
+                return 0
             if args.stage in ("inner", "outer"):
                 from experiments import size_mw_inner  # after the guard and the bounded check
                 size_mw_inner.check_model(args.model)

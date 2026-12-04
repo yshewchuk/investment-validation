@@ -367,6 +367,15 @@ Only after every stage's summary exists:
 
 After a stop (see Resume), do not restart the whole loop: run only the unfinished stages, in the same order.
 
+### Arms in parallel
+
+`--model all` replaces one stage's per-arm loop: M0 first, then every other distinct `run_as` arm, each a whole single-arm run writing only `models/<arm>/` (`size_mw_workers`). Run `inner`, then `outer`. `--workers N` (default 1) runs N arm processes and needs `--worker-memory-bytes` (one arm) and `--memory-cap-bytes` (all arms; N x the first must fit), with `bounded_run --max-rss-gb` raised to match. Successful output is the same for any N. For N=5 at the unmeasured 8 GiB bound per arm:
+
+    HEAVY5="python3 tools/bounded_run.py --heavy --max-rss-gb 42 --cores 5 --"
+    $HEAVY5 $RUN --stage inner --model all --workers 5 --worker-memory-bytes 8589934592 --memory-cap-bytes 42949672960 $F > "$LOGS/inner.log" 2>&1
+
+The first refusal in arm order stops the rest; with N above 1, later arms may already have committed, and a stopped arm has no summary (its `/tmp` config copy can remain). Do not rerun `--model all` over completed arms: resume with single-arm commands. Months inside an arm are still serial.
+
 ### What to check
 
 After each command: exit 0; the log's `[bounded] exited 0` line (heavy stages); the final JSON line; the artifact. A refusal exits 2 with `{"refused", "message", "reason"}`. Record each stage's elapsed time and last `rss=` (`size_mw` lines report the process peak).

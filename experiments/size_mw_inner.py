@@ -141,7 +141,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
         donors = sorted(set(rows.index.astype(str)) & set(printed.index.astype(str)))
         record[str(period)] = {"label_cutoff": cutoff.date().isoformat(), "pool_rows": len(donors), "pool_ids": content_hash(donors), "simulated_ids": content_hash(simulated), "output": output}
         if output: record[str(period)].update(e_choices_sha256=persisted[-1]["sha256"], scored_sha256=_write_scored(mdir, period, sweep, events, fresh, declined, model), labels_sha256=_write_labels(mdir, period, events, loaded["labels"]))
-        print(f"[size_mw] inner {period} C={cutoff.date().isoformat()} pool_rows={len(donors)} simulated={len(simulated)} of {len(events)} output={output}", file=sys.stderr)
+        print(f"[size_mw] inner {period} C={cutoff.date().isoformat()} pool_rows={len(donors)} simulated={len(simulated)} of {len(events)} output={output} model={model}", file=sys.stderr)
         driver._progress("size_mw inner", done, total, started)
     sweep.store.close(inputs_hash, None)  # report inputs are bound before the summary
     choice_receipt = choices.write_receipt(mdir, "inner", inputs_hash, None, persisted)
