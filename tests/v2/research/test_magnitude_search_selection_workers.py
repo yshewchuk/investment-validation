@@ -10,6 +10,7 @@ from engine.v2.ops.catalog import connect
 from engine.v2.ops.errors import OpsError, fail
 from experiments import magnitude_search_trials as trials
 from experiments import v2_magnitude_search_run as run
+from experiments import worker_pool
 from tests.v2.research.test_magnitude_search_trial_integrity import forge_complete, native_inputs
 
 
@@ -163,15 +164,15 @@ class _FakeTrials:
 @pytest.fixture
 def pool(monkeypatch):
     monkeypatch.setattr(_FakeExecutor, "instances", [])
-    monkeypatch.setattr(run, "ProcessPoolExecutor", _FakeExecutor)
+    monkeypatch.setattr(worker_pool, "ProcessPoolExecutor", _FakeExecutor)
     monkeypatch.setattr(run.os, "sched_setaffinity", lambda pid, mask: None)
     aborted = []
-    original_abort = run._abort_executor
+    original_abort = worker_pool.abort_executor
 
     def abort(executor):
         aborted.append(executor)
         original_abort(executor)
-    monkeypatch.setattr(run, "_abort_executor", abort)
+    monkeypatch.setattr(worker_pool, "abort_executor", abort)
     return aborted
 
 
@@ -184,7 +185,7 @@ def test_pool_yields_plan_order_with_bounded_window(monkeypatch, pool):
     records = {args: {"status": "succeeded", "index": index} for index, args in enumerate(order)}
     fake = _FakeTrials(records, {})
     monkeypatch.setattr(run, "_PARALLEL", (None, None, fake, None, {"plan_id": "plan"}))
-    payloads = list(run._verify_pool(order, 2, [0, 1], ("initargs",)))
+    payloads = list(run._verify_pool(order, 2, [0, 1], ("initargs",), 1, 8))
     executor = _FakeExecutor.instances[-1]
     assert payloads == [_payload(records[args]) for args in order]
     assert fake.calls == order
@@ -199,7 +200,7 @@ def test_pool_raises_first_failing_receipt_in_plan_order_and_aborts(monkeypatch,
     failures = {order[2]: fail("EXPERIMENT_IDENTITY_CONFLICT", "first"),
                 order[4]: fail("EXPERIMENT_VARIANT_FAILED", "later")}
     monkeypatch.setattr(run, "_PARALLEL", (None, None, _FakeTrials(records, failures), None, {"plan_id": "plan"}))
-    generator = run._verify_pool(order, 2, [0], ())
+    generator = run._verify_pool(order, 2, [0], (), 1, 8)
     yielded = [next(generator), next(generator)]
     with pytest.raises(OpsError) as caught:
         next(generator)
@@ -212,20 +213,35 @@ def test_pool_close_before_exhaustion_aborts_executor(monkeypatch, pool):
     order = [("2024", "2023", f"c{index}") for index in range(3)]
     records = {args: {"status": "succeeded", "index": index} for index, args in enumerate(order)}
     monkeypatch.setattr(run, "_PARALLEL", (None, None, _FakeTrials(records, {}), None, {"plan_id": "plan"}))
-    generator = run._verify_pool(order, 1, [0], ())
+    generator = run._verify_pool(order, 2, [0], (), 1, 8)
     assert next(generator) == _payload(records[order[0]])
     generator.close()
     assert len(pool) == 1 and pool[0] is _FakeExecutor.instances[-1]
 
 
 def test_pool_worker_crash_is_resource_unavailable_and_aborts(monkeypatch, pool):
-    monkeypatch.setattr(run, "ProcessPoolExecutor", _BrokenExecutor)
+    monkeypatch.setattr(worker_pool, "ProcessPoolExecutor", _BrokenExecutor)
     order = [("2024", "2023", "c0")]
     monkeypatch.setattr(run, "_PARALLEL", (None, None, _FakeTrials({}, {}), None, {"plan_id": "plan"}))
     with pytest.raises(OpsError) as caught:
-        list(run._verify_pool(order, 1, [0], ()))
+        list(run._verify_pool(order, 2, [0], (), 1, 8))
     assert caught.value.problem == fail("RESOURCE_UNAVAILABLE", "search worker process exited unexpectedly").problem
     assert len(pool) == 1
+
+
+def test_freeze_through_shared_pool_matches_serial_selection_bytes(tmp_path, monkeypatch, pool):
+    serial = _journal(tmp_path, "serial", monkeypatch)
+    pooled = _journal(tmp_path, "pooled", monkeypatch)
+    forge_complete(serial)
+    forge_complete(pooled)
+    expected = serial.recorder.freeze()
+    monkeypatch.setattr(run, "_PARALLEL", (None, None, pooled.recorder, None, pooled.plan))
+    actual = pooled.recorder.freeze(verify=lambda order: run._verify_pool(order, 2, [0], (), 1, 8))
+    assert canonical_json(actual) == canonical_json(expected)
+    assert canonical_json(serial.recorder._read("selection")) == canonical_json(pooled.recorder._read("selection"))
+    assert len(_FakeExecutor.instances) == 1
+    assert _FakeExecutor.instances[0].shut
+    assert pool == []
 
 
 def test_verify_only_pool_branch_rejects_limits_differing_from_sealed_request(monkeypatch):
