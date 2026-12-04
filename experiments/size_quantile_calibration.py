@@ -183,13 +183,16 @@ def score_crps(frames, events, calibrated, windows=REGISTERED, pool=SERIAL):
     In-period is emit_from to outer_end; one exclusion row per calendar year from emit_from's year to outer_year."""
     admit(pool)
     if pool.workers > 1:  # one frame per task, merged in frame order; each frame's pools are keyed by its name
-        tasks = [(name, frame, events, {k: v for k, v in calibrated.items() if k[0] == name}, windows)
-                 for name, frame in frames.items()]
-        out, exclusions, floors = {}, [], []
-        with closing(pool_map(_score_one, tasks, pool, "stage A CRPS arms")) as done:
-            for (name, frame), (scored, rows, extra) in zip(frames.items(), done):
-                out[name] = frame.assign(crps=scored[name]["crps"].to_numpy())
-                exclusions, floors = exclusions + rows, floors + extra
+        try:
+            tasks = [(name, frame, events, {k: v for k, v in calibrated.items() if k[0] == name}, windows)
+                     for name, frame in frames.items()]
+            out, exclusions, floors = {}, [], []
+            with closing(pool_map(_score_one, tasks, pool, "stage A CRPS arms")) as done:
+                for (name, frame), (scored, rows, extra) in zip(frames.items(), done):
+                    out[name] = frame.assign(crps=scored[name]["crps"].to_numpy())
+                    exclusions, floors = exclusions + rows, floors + extra
+        except MemoryError:
+            raise fail("RESOURCE_LIMIT_EXCEEDED", "quantile CRPS ran out of memory") from None
         return out, exclusions, floors
     pools, out, exclusions, floors = dict(calibrated), {}, [], []
     for name, frame in frames.items():

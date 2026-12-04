@@ -82,6 +82,22 @@ def test_pooled_score_crps_matches_serial_over_arms_and_other_frames():
     pd.testing.assert_frame_equal(pd.DataFrame(pooled[2]), pd.DataFrame(serial[2]), check_exact=True)
 
 
+def test_pooled_score_crps_memory_error_refuses_resource_limit(monkeypatch):
+    events, frame = ct._crps_frames()
+    shifted = frame.assign(**{c: frame[c] + 0.5 for c in calib.QCOLS})
+    frames = {"Q": frame, "B0": frame, "B1": shifted}
+    calibrated = {("Q", pd.Timestamp("2023-07-01")): (np.full(30, -5 / 3), np.full(30, 4 / 3))}
+
+    def out_of_memory(*args, **kwargs):
+        raise MemoryError
+
+    monkeypatch.setattr(calib, "pool_map", out_of_memory)
+    with pytest.raises(OpsError) as refusal:
+        calib.score_crps(frames, events, calibrated, pool=POOL)
+    assert refusal.value.problem.code == "RESOURCE_LIMIT_EXCEEDED"
+    assert refusal.value.problem.message == "quantile CRPS ran out of memory"
+
+
 def test_fit_map_raises_a_worker_value_error_in_the_parent_with_the_serial_message():
     sealed = wt._sealed()
     recipe = fits.recipe_for(wt.SPEC, sealed, (7, 300), 0.5)
