@@ -6,9 +6,9 @@ spec's windows block (stage_a_windows) gives outer_year, and the walk-forward's 
 spec pins it (A1d), else the emit_from year: a computed Y0 that differs from that refuses, and the full run refuses
 unless the last sealed year is outer_year. A spec declaring `selection_binding: pre_selection` runs on a sealed,
 unrun search and refuses seal_unavailable unless the driver seal is recorded: B3 is not_testable (selection_absent)
-and the selection record is never read. `--workers N` (default 1) runs the walk-forward fits and the arm CRPS
-scoring in N spawned processes (arm S stays serial); the fit receipts and the Stage A report are identical for
-any N (the smoke record's timing and peak RSS are not). Manual-only."""
+and the selection record is never read. `--workers N` (default 1) runs the walk-forward fits, arm S's within-year
+fits (years stay serial) and arm CRPS scoring in N spawned processes; the fit receipts and the Stage A report are
+identical for any N (the smoke record's timing and peak RSS are not). Manual-only."""
 import argparse
 import functools
 import hashlib

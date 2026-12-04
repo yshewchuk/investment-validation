@@ -510,6 +510,20 @@ def test_run_stage_a_forwards_its_pool_to_the_walk(monkeypatch, tmp_path):
     assert len(seen) == 1 and seen[0] is pool
 
 
+def test_run_stage_a_forwards_its_pool_to_arm_s(monkeypatch, tmp_path):
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
+    _install(monkeypatch, world)
+    real, seen = stage_a.fit_arm_s, []
+    pool = Pool(workers=1, worker_memory_bytes=2**29)  # serial, so nothing spawns; a distinct value from SERIAL
+
+    def recording(*args, **kwargs):
+        seen.append(kwargs["pool"])
+        return real(*args, **kwargs)
+    monkeypatch.setattr(stage_a, "fit_arm_s", recording)
+    _run(world, out, guard, pool=pool)
+    assert seen == [pool]
+
+
 def test_a_changed_binding_refuses_without_touching_the_report(monkeypatch, tmp_path, full_run):
     world, guard, out = _seeded_replay(monkeypatch, tmp_path, full_run)
     before = (out / REPORT).read_bytes()
@@ -1113,7 +1127,7 @@ def test_arm_s_refusal_propagates_and_publishes_no_report(monkeypatch, tmp_path)
     error = fail("EXPERIMENT_IDENTITY_CONFLICT", "raw_receipt_mismatch: refused",
                  details={"reason": "raw_receipt_mismatch"})
 
-    def refuse(*_args):
+    def refuse(*_args, **_kwargs):
         raise error
     monkeypatch.setattr(stage_a, "fit_arm_s", refuse)
     with pytest.raises(OpsError) as exc:
@@ -1126,7 +1140,7 @@ def test_q_walk_fit_failure_never_calls_arm_s(monkeypatch, tmp_path):
     world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _install(monkeypatch, world, regress=_fake_fit(boom=True))
 
-    def never(*_args):
+    def never(*_args, **_kwargs):
         raise AssertionError("arm S must not run when the Q walk failed")
     monkeypatch.setattr(stage_a, "fit_arm_s", never)
     doc = _run(world, out, guard)
