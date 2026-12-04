@@ -8,11 +8,10 @@ from engine.v2.data.errors import DataError
 from engine.v2.data.repository import Repository
 from engine.v2.foundation import content_hash, to_document
 from engine.v2.ops.errors import fail
-from engine.v2.research import _magnitude_panel_store
 from engine.v2.research.magnitude_inputs import qualify_magnitude_training_targets
 from engine.v2.research.magnitude_panel_qualified_table import recipe
 from engine.v2.research.progress import stage
-from experiments import size_search_binding
+from experiments import sealed_panel_read, size_search_binding
 from experiments.derived_rows import with_derived
 from experiments.native_registration import read_native_registration
 from experiments.magnitude_search_records import read_record
@@ -30,17 +29,17 @@ def _refuse(reason, message):
     return fail("EXPERIMENT_IDENTITY_CONFLICT", f"{reason}: {message}", details={"reason": reason})
 
 
-def _panel_rows(repository, feature, context):
+def _panel_rows(repository, feature, context, workers):
     try:
-        return _magnitude_panel_store.read(repository, feature, context, recipe("HMOSX")["model_columns"],
-                                           lineage=False)
+        return sealed_panel_read.read(repository, feature, context, recipe("HMOSX")["model_columns"],
+                                      workers=workers)
     except DataError as exc:
         if exc.code not in _PANEL_REFUSALS:
             raise
         raise _refuse("panel_mismatch", "the stored panel is not the sealed artifact") from None
 
 
-def _load(conn, store, spec, plan_ref, max_object_bytes, require_seal):
+def _load(conn, store, spec, plan_ref, max_object_bytes, require_seal, workers):
     registration = read_native_registration(conn, store, spec)
     document = registration.document
     if document["schema_version"] != size_search_binding.SCHEMA:
@@ -79,7 +78,7 @@ def _load(conn, store, spec, plan_ref, max_object_bytes, require_seal):
     if to_document(feature) != feature_pin:
         raise _refuse("panel_mismatch", "the stored panel snapshot is not the sealed one")
     with stage("quantile sealed panel"):
-        rows = _panel_rows(repository, feature, context)
+        rows = _panel_rows(repository, feature, context, workers)
     rows = [row for row in rows if row["horizon_sessions"] == LEAD and row["event_id"] in ids]
     rows = with_derived(rows, dictionary["model_columns"])
     event_ids = [e["event_id"] for e in events]
@@ -93,13 +92,16 @@ def _load(conn, store, spec, plan_ref, max_object_bytes, require_seal):
             "panel_id": panel_id}
 
 
-def load_sealed_panel(conn, store, spec, plan_ref, *, max_object_bytes=MAX_OBJECT_BYTES, require_seal=False):
+def load_sealed_panel(conn, store, spec, plan_ref, *, max_object_bytes=MAX_OBJECT_BYTES, require_seal=False,
+                      workers=1):
     """Return the sealed panel for one plan: admitted events, lead-1 rows and the HMOSXLP binding, plus the
     fold inputs `context`, `fold_events` and `evaluation_labels_before`. ``require_seal`` refuses unless the driver
-    seal is recorded (the pre-selection binding reads no selection record to prove the run)."""
+    seal is recorded (the pre-selection binding reads no selection record to prove the run). ``workers`` decodes the
+    panel fragments in that many spawn processes with identical rows (1 is the serial reader)."""
+    sealed_panel_read.admit_workers(workers)
     started = time.monotonic()
     try:
-        sealed = _load(conn, store, spec, plan_ref, max_object_bytes, require_seal)
+        sealed = _load(conn, store, spec, plan_ref, max_object_bytes, require_seal, workers)
     except _MALFORMED as exc:
         raise _refuse("sealed_malformed", f"a sealed panel document is malformed ({type(exc).__name__})") from None
     print(f"[quantile_sources] events={len(sealed['events'])} excluded={sealed['excluded_events']} "

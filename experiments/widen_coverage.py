@@ -22,6 +22,7 @@ from engine.v2.ops.experiments import experiment_spec_from_document
 from engine.v2.research._pricing import AMC, BMO, trading_calendar_from_snapshot
 from engine.v2.research._scan import read_table
 from engine.v2.research.progress import Progress, decision, stage
+from experiments import sealed_panel_read
 from experiments.native_registration import read_native_registration
 from experiments.size_pnl_sources import (_bound_snapshot, _config, _open, _read_json, _refuse, _snapshot,
                                           CHAIN_MAX_OBJECT_BYTES, MAX_OBJECT_BYTES, chain_decode_cap, _snapshot_mismatch,
@@ -182,7 +183,7 @@ def coverage(sealed, *, crush_snapshot, calendar=trading_calendar_from_snapshot,
     return {"years": rows, "years_below_floor": below, "dropped": dropped, "event_ids": sorted(ev[0] for ev in events)}
 
 
-def _build(conn, store, cfg, spec, ref, readers):
+def _build(conn, store, cfg, spec, ref, readers, workers):
     pinned = read_native_registration(conn, store, spec).document.get("snapshot")
     if not (isinstance(pinned, dict) and pinned.get("snapshot_id") == cfg["snapshot_id"]):
         raise _snapshot_mismatch()
@@ -205,7 +206,7 @@ def _build(conn, store, cfg, spec, ref, readers):
         if "earnings_events" not in crush.table_versions:
             raise _missing("earnings_events is absent from the crush snapshot")
     with stage("widen coverage sealed panel"):
-        sealed = load_sealed_panel(conn, store, spec, ref, max_object_bytes=CHAIN_MAX_OBJECT_BYTES)
+        sealed = load_sealed_panel(conn, store, spec, ref, max_object_bytes=CHAIN_MAX_OBJECT_BYTES, workers=workers)
     sealed.pop("rows", None)
     counted = coverage(sealed, crush_snapshot=crush, **readers)
     inputs = {"plan_id": sealed["plan"]["plan_id"], "panel_id": derive_panel_id(sealed["plan"]),
@@ -221,7 +222,8 @@ def _build(conn, store, cfg, spec, ref, readers):
             "dropped": counted["dropped"], "years": counted["years"]}
 
 
-def run(config_path, out_path, **readers):
+def run(config_path, out_path, *, workers=1, **readers):
+    sealed_panel_read.admit_workers(workers)
     if os.path.lexists(out_path):
         raise _refuse("output_exists", "the output already exists")
     if not os.path.isdir(os.path.dirname(os.path.abspath(out_path))):
@@ -235,7 +237,7 @@ def run(config_path, out_path, **readers):
     conn = None
     try:
         conn, store = _open(cfg)
-        body = _build(conn, store, cfg, spec, ref, readers)
+        body = _build(conn, store, cfg, spec, ref, readers, workers)
     except MemoryError:
         raise fail("RESOURCE_LIMIT_EXCEEDED", "the coverage report ran out of memory") from None
     except sqlite3.Error:
@@ -251,9 +253,10 @@ def main(argv=None):
         description="Per-year chain coverage of the sealed panel (W0a, widening design section 8).")
     parser.add_argument("--sources-config", required=True)
     parser.add_argument("--out", required=True)
+    parser.add_argument("--workers", type=int, default=1)
     args = parser.parse_args(argv)
     try:
-        document = run(args.sources_config, args.out)
+        document = run(args.sources_config, args.out, workers=args.workers)
     except (OpsError, DataError) as exc:
         details = getattr(getattr(exc, "problem", None), "details", None) or {}
         print(f"[widen coverage] refused {exc.code} {details.get('reason', '')}".rstrip(), file=sys.stderr)
