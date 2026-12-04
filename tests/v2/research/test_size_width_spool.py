@@ -2,7 +2,8 @@
 
 Synthetic F world with four quarters: 2023Q3, 2024Q1 and 2024Q3 in the inner window, 2025Q1 in the outer year; one event each (AAA, AAA, BBB, AAA).
 The byte and read tests compare the real run with the old in-memory behaviour, installed by monkeypatch (Months as a list, Spool as the
-same object for the whole run): that is the oracle, so no value here comes from the code under test.
+same object for the whole run, and the sweep histories FrameLog / RecordLog as plain lists that keep every month in memory): that is the
+oracle, so no value here comes from the code under test.
 """
 import gc
 import tempfile
@@ -19,6 +20,7 @@ from experiments import size_pnl_readers as readers
 from experiments import size_width_driver as driver
 from experiments import size_width_fake as fake
 from experiments import size_width_f_select as sel
+from experiments import size_width_history
 from experiments import size_width_spool as spool_mod
 from tests.v2.research import test_size_pnl_driver as pnl
 from tests.v2.research import test_size_width_f_quotes as qt
@@ -101,10 +103,27 @@ class _InMemorySpool:
         return token
 
 
+class _InMemoryFrames(list):
+    """The old sweep history: every month's frame kept in a plain list; ``recent`` hands back all of them, as before the trailing window."""
+    def __init__(self, spool):
+        super().__init__()
+
+    def recent(self, since):
+        return self
+
+
+class _InMemoryRecords(list):
+    """The old per-row history: a plain list of the dicts."""
+    def __init__(self, spool):
+        super().__init__()
+
+
 def _reference_run(monkeypatch, src, out, pins, frames, calls):
     with monkeypatch.context() as m:
         m.setattr(spool_mod, "Months", _List)
         m.setattr(spool_mod, "Spool", _InMemorySpool)
+        m.setattr(size_width_history, "FrameLog", _InMemoryFrames)
+        m.setattr(size_width_history, "RecordLog", _InMemoryRecords)
         _both_stages(src, out, pins, frames, calls)
 
 

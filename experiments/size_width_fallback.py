@@ -7,6 +7,7 @@ import pandas as pd
 from engine.structures import BUY
 from experiments import size_pnl_shortvol as sv
 from experiments import size_width_account as account
+from experiments import size_width_history
 from experiments.size_width_band import PHIS, WINDOW, band_range, frozen_bands, rho_ladder, tier
 from experiments.size_width_sweep import TAKEN_COLS, ALPHA, E_ARM, INNER, Sweep, admit_k, in_window, scaled
 from experiments.size_width_tuning import evaluate
@@ -63,7 +64,8 @@ class FallbackSweep(Sweep):
         if any(n not in factors for n in sv.NAMES):
             raise ValueError(f"no factor for {[n for n in sv.NAMES if n not in factors]}")
         self.phi = phi
-        self.factors, self.bands, self.trials = {n: admit_k(factors[n]) for n in sv.NAMES}, {n: band_range(body, n, phi) for n in sv.NAMES}, []
+        self.factors, self.bands = {n: admit_k(factors[n]) for n in sv.NAMES}, {n: band_range(body, n, phi) for n in sv.NAMES}
+        self.trials = size_width_history.RecordLog(self.spool)
 
     def _frames(self, chunk, events, sims, name):
         k = self.factors[name]
@@ -118,7 +120,7 @@ def t9(fb, base, phi, window):
     if phi != fb.phi:
         raise ValueError(f"t9 phi {phi} does not match the sweep phi {fb.phi}")
     mcap = _mcap(fb, lambda name: E_ARM)
-    trials = in_window(pd.DataFrame(fb.trials, columns=["structure", "event_id", "event_date", "rho"]), window).assign(tier=lambda d: [tier(mcap.get(str(e))) for e in d["event_id"]])
+    trials = in_window(pd.DataFrame(list(fb.trials), columns=["structure", "event_id", "event_date", "rho"]), window).assign(tier=lambda d: [tier(mcap.get(str(e))) for e in d["event_id"]])
     trades, taken, rows = split_trades(fb, window), _trades(base, lambda name: fb.factors[name], window), []
     for (name, t), grp in trials.groupby(["structure", "tier"]):
         got, band = grp["rho"].notna(), fb.bands.get(name)
