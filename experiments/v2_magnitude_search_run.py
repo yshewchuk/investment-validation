@@ -9,7 +9,6 @@ import signal
 import sqlite3
 import sys
 import tempfile
-from collections import deque
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from contextlib import redirect_stdout
@@ -59,6 +58,7 @@ from experiments.native_registration import (
 )
 from experiments.search_memory_log import log_memory, panel_memo_holder
 from experiments.size_job_budget import remaining
+from experiments.worker_pool import abort_executor as _abort_executor, ordered_map
 
 _PARALLEL = None
 _WORKER_WATCHDOG_STOP = None
@@ -243,31 +243,19 @@ def _parallel_verify_task(task):
     return receipt if receipt is not None else ("ok", out[0])
 
 
-def _verify_pool(order, workers, cpus, initargs):
-    """Verify first-use trials on a spawn pool; yields payloads in plan order with at most 2*workers in flight."""
-    executor = ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"),
-                                   initializer=_init_trial_worker, initargs=initargs)
-    with stage("selection verify"):
-        meter = Progress("selection verify", len(order))
-        window, submitted = deque(), 0
-        try:
-            while submitted < len(order) or window:
-                while submitted < len(order) and len(window) < 2 * workers:
-                    window.append(executor.submit(_parallel_verify_task, (order[submitted], cpus[submitted % len(cpus)])))
-                    submitted += 1
-                receipt = window.popleft().result()
-                if not (isinstance(receipt, tuple) and len(receipt) == 2 and receipt[0] == "ok"):
-                    _raise_receipt(receipt)
-                meter.tick()
-                yield receipt[1]
-        except BrokenProcessPool:
-            _abort_executor(executor)
-            raise fail("RESOURCE_UNAVAILABLE", "search worker process exited unexpectedly") from None
-        except BaseException:
-            _abort_executor(executor)
-            raise
-        else:
-            executor.shutdown()
+def _verified_payload(receipt):
+    if not (isinstance(receipt, tuple) and len(receipt) == 2 and receipt[0] == "ok"):
+        _raise_receipt(receipt)
+    return receipt[1]
+
+
+def _verify_pool(order, workers, cpus, initargs, worker_memory_bytes, memory_cap_bytes):
+    """Verify first-use trials on the shared pool; yields payloads in plan order."""
+    tasks = ((args, cpus[index % len(cpus)]) for index, args in enumerate(order))
+    return ordered_map(_parallel_verify_task, tasks, workers=workers, worker_memory_bytes=worker_memory_bytes,
+                       memory_cap_bytes=memory_cap_bytes, name="selection verify", initializer=_init_trial_worker,
+                       initargs=initargs, check=_verified_payload,
+                       crash_message="search worker process exited unexpectedly", total=len(order))
 
 
 def _prepublish_task(task):
@@ -303,20 +291,6 @@ def _parallel_preflight(conn, request, limits, workers):
     decision("search workers", f"process pool workers={workers}; cpu_bound={len(cpus)}; worker_memory_bytes={limits['memory_bytes']}")
     return cpus, database[2]
 
-
-def _abort_executor(executor):
-    """Cancel queued work, terminate workers, and join them after child cleanup."""
-    processes = list(getattr(executor, "_processes", {}).values())
-    terminate = getattr(executor, "terminate_workers", None)
-    if callable(terminate):
-        terminate()
-    else:
-        for process in processes:
-            if process.is_alive():
-                process.terminate()
-    for process in processes:
-        process.join()
-    executor.shutdown(wait=True, cancel_futures=True)
 
 MAX_REPORT_BYTES = 64 * 1024 * 1024
 
@@ -497,7 +471,8 @@ def _run_search(conn, store, repository, registration, request, plan_ref, *, lim
     if workers > 1:
         decision("selection verify", f"workers={workers}")
     verify = (lambda order: _verify_pool(order, workers, cpus, (conn_path, str(store.root), registration.run_id,
-              request, plan_ref, limits["memory_bytes"], True))) if workers > 1 else None
+              request, plan_ref, limits["memory_bytes"], True), limits["memory_bytes"],
+              request["limits"]["parent"]["memory_bytes"])) if workers > 1 else None
     selected = trials.freeze(verify=verify)
     log_memory("after freeze", panel_memo=panel_memo_holder(), trials_memo=getattr(trials, "_memo", None))
     with shared_freeze(registration.run_id, plan_ref, selected):

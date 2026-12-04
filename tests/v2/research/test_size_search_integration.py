@@ -498,6 +498,7 @@ def test_real_serial_isolated_and_parallel_trials_have_equal_journaled_fit_resul
             candidate["candidate_id"] for candidate in parallel_plan["candidates"]]
 
         from experiments import v2_magnitude_search_run as search_run_module
+        from experiments import worker_pool
         original_executor = search_run_module.ProcessPoolExecutor
         executor_calls = []
 
@@ -506,6 +507,7 @@ def test_real_serial_isolated_and_parallel_trials_have_equal_journaled_fit_resul
             return original_executor(*args, **kwargs)
 
         monkeypatch.setattr(search_run_module, "ProcessPoolExecutor", spy_executor)
+        monkeypatch.setattr(worker_pool, "ProcessPoolExecutor", spy_executor)
 
         run_search(*serial, limits=serial[4]["limits"]["child"])
         serial_executor_calls = list(executor_calls)

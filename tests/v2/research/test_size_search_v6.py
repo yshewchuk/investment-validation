@@ -147,6 +147,7 @@ def test_v6_workers_one_and_two_match_candidates_results_and_metrics(case, tmp_p
     import math
 
     from experiments import v2_magnitude_search_run as search_run
+    from experiments import worker_pool
     from experiments.magnitude_report import magnitude_metrics
     from experiments.size_search_report import collect
 
@@ -158,6 +159,7 @@ def test_v6_workers_one_and_two_match_candidates_results_and_metrics(case, tmp_p
         return original_executor(*args, **kwargs)
 
     monkeypatch.setattr(search_run, "ProcessPoolExecutor", spy_executor)
+    monkeypatch.setattr(worker_pool, "ProcessPoolExecutor", spy_executor)
 
     def execute(name, workers):
         path = tmp_path / name
