@@ -16,6 +16,7 @@ from experiments.size_pnl_prereg import _read_bounded
 from experiments.size_quantile_binding import bind_grid
 from experiments.size_quantile_fits import arm_id, configurations, fit_fold, select_configuration
 from experiments.size_quantile_folds import annual_folds
+from experiments.size_quantile_pool import SERIAL, admit
 from experiments.size_quantile_sources import training_labels
 
 SCHEMA = "size_quantile_fit.v1"
@@ -84,7 +85,7 @@ def _publish(path, body, keys):
         os.unlink(tmp)
 
 
-def _walk(sealed, spec, years, out_dir):
+def _walk(sealed, spec, years, out_dir, pool):
     bind_grid(spec, sealed["plan"])
     folds = annual_folds(sealed, years)
     ordinals = [int(y) for y in years]
@@ -125,7 +126,7 @@ def _walk(sealed, spec, years, out_dir):
                 decision("quantile walk", f"year={year} replay, no refit")
             else:
                 try:
-                    raw = fit_fold(spec, sealed, train, fold["evaluation_event_ids"])["raw"]
+                    raw = fit_fold(spec, sealed, train, fold["evaluation_event_ids"], pool=pool)["raw"]
                     status, failure = "ok", None
                 except ValueError as exc:
                     status, raw, failure = "fit_failed", {}, str(exc)[:200]
@@ -139,9 +140,10 @@ def _walk(sealed, spec, years, out_dir):
     return receipts
 
 
-def fit_walk_forward(sealed, spec, years, out_dir):
+def fit_walk_forward(sealed, spec, years, out_dir, pool=SERIAL):
     """Return {year: receipt} for consecutive years through the first fit_failed year; replay/write fit_<year>.json."""
+    admit(pool)
     try:
-        return _walk(sealed, spec, years, out_dir)
+        return _walk(sealed, spec, years, out_dir, pool)
     except MemoryError:
         raise fail("RESOURCE_LIMIT_EXCEEDED", "the quantile walk-forward ran out of memory") from None

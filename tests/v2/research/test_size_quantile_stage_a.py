@@ -23,6 +23,7 @@ from experiments import size_quantile_fits as fits
 from experiments import size_quantile_prereg as prereg
 from experiments import size_quantile_stage_a as stage_a
 from experiments import size_quantile_walk as walk
+from experiments.size_quantile_pool import SERIAL, Pool
 
 Q_KEYS = ["q10", "q25", "q40", "q50", "q60", "q75", "q90"]  # the arm's quantile columns, as the report names them
 
@@ -282,7 +283,7 @@ def _label_fetches(calls):
 
 
 def _run(world, out, guard, *, calls=None, years=YEARS, production_hash=TABLE_HASH, table_hash=TABLE_HASH,
-         b3=None, monkeypatch=None, bound_b3_binding=None, **store):
+         b3=None, monkeypatch=None, bound_b3_binding=None, pool=SERIAL, **store):
     """Stage A on the fake shared store (calls records every fetch). b3, when given, replaces the faked binders' B3
     (needs monkeypatch); bound_b3_binding is the binding run_inputs bound, if any."""
     if b3 is not None:
@@ -292,7 +293,7 @@ def _run(world, out, guard, *, calls=None, years=YEARS, production_hash=TABLE_HA
                                production_hash=production_hash, table_hash=table_hash, b3_read=B3_READ,
                                b3_admit=B3_ADMIT, spec_path=guard["spec_path"], ledger_path=guard["ledger_path"],
                                run_log_path=guard["run_log_path"], experiments_dir=guard["experiments_dir"],
-                               bound_b3_binding=bound_b3_binding)
+                               bound_b3_binding=bound_b3_binding, pool=pool)
 
 
 def _refusal(exc):
@@ -476,6 +477,37 @@ def test_replay_is_identical_and_leaves_the_report_unchanged(monkeypatch, tmp_pa
     assert _run(world, out, guard) == full_run["doc"]
     assert (out / REPORT).read_bytes() == before
     assert not list(out.glob("*.tmp"))
+
+
+def test_pooled_crps_writes_the_report_bytes_of_the_serial_run(monkeypatch, tmp_path, capsys, full_run):
+    # The serial run is full_run. Only its fits are copied, so the walk and arm S receipts replay and no report exists.
+    world, guard, out = full_run["world"], full_run["guard"], tmp_path / "out"
+    shutil.copytree(full_run["out"] / "fits", out / "fits")
+    _install(monkeypatch, world)
+    capsys.readouterr()  # reset: only the pooled run's output is checked
+    doc = _run(world, out, guard, pool=Pool(workers=2, worker_memory_bytes=2**30))
+    assert "[stage A CRPS arms] start" in capsys.readouterr().err
+    assert doc["crps_rows"]
+    arms = ("Q", "Q_raw", "B0", "S", "B1", "B2", "B3")
+    assert all(set(arms) <= set(row) for row in doc["crps_rows"])
+    assert (out / REPORT).read_bytes() == (full_run["out"] / REPORT).read_bytes()
+
+
+def test_run_stage_a_forwards_its_pool_to_the_walk(monkeypatch, tmp_path):
+    class Sentinel(Exception):
+        pass
+
+    world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
+    _install(monkeypatch, world)
+    pool, seen = Pool(workers=2, worker_memory_bytes=2**30), []
+
+    def fake_walk(*_args, **kwargs):
+        seen.append(kwargs["pool"])
+        raise Sentinel
+    monkeypatch.setattr(stage_a, "fit_walk_forward", fake_walk)
+    with pytest.raises(Sentinel):
+        _run(world, out, guard, pool=pool)
+    assert len(seen) == 1 and seen[0] is pool
 
 
 def test_a_changed_binding_refuses_without_touching_the_report(monkeypatch, tmp_path, full_run):

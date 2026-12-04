@@ -18,6 +18,7 @@ from experiments import lib
 from experiments import size_pnl_inputs
 from experiments import size_pnl_tables
 from experiments import size_quantile_amendment as amendment
+from experiments.size_quantile_pool import SERIAL, Pool
 from experiments import size_quantile_run as run_mod
 from tests.v2.research import test_size_quantile_stage_a as base
 
@@ -475,7 +476,7 @@ def test_memory_error_in_a_smoke_fit_refuses_resource_limit_with_no_record(monke
     world, guard, out = _world(), _guard(tmp_path), tmp_path / "out"
     _env(monkeypatch, world, out)
 
-    def out_of_memory(*_args):
+    def out_of_memory(*_args, **_kwargs):
         raise MemoryError
     monkeypatch.setattr(run_mod, "fit_walk_forward", out_of_memory)
     with pytest.raises(OpsError) as exc:
@@ -510,7 +511,7 @@ def test_main_refusal_prints_the_code_to_stderr_and_returns_1(monkeypatch, capsy
 
 
 def test_main_success_prints_one_json_line_and_returns_0(monkeypatch, capsys):
-    monkeypatch.setattr(run_mod, "run", lambda *_args: {"mode": "smoke", "content_hash": "sha256:x"})
+    monkeypatch.setattr(run_mod, "run", lambda *_args, **_kwargs: {"mode": "smoke", "content_hash": "sha256:x"})
     assert run_mod.main(["--sources-config", "c.json", "--out-dir", "o", "--tickers", "3"]) == 0
     lines = capsys.readouterr().out.splitlines()
     assert len(lines) == 1 and json.loads(lines[0]) == {"mode": "smoke", "content_hash": "sha256:x"}
@@ -518,7 +519,7 @@ def test_main_success_prints_one_json_line_and_returns_0(monkeypatch, capsys):
 
 def test_main_accepts_no_ledger_as_a_noop_and_passes_the_same_args(monkeypatch):
     recorded = []
-    monkeypatch.setattr(run_mod, "run", lambda *args: recorded.append(args) or {"mode": "smoke"})
+    monkeypatch.setattr(run_mod, "run", lambda *args, **_kwargs: recorded.append(args) or {"mode": "smoke"})
     assert run_mod.main(["--sources-config", "c.json", "--out-dir", "o", "--tickers", "3", "--no-ledger"]) == 0
     assert recorded == [("c.json", "o", 3)]
 
@@ -583,14 +584,23 @@ def test_main_forwards_the_spec_path_as_a_path(monkeypatch, tmp_path):
     recorded, spec = [], tmp_path / "EXP-192_x" / "spec.yaml"
     monkeypatch.setattr(run_mod, "run", lambda *args, **kwargs: recorded.append((args, kwargs)) or {"mode": "smoke"})
     assert run_mod.main(["--sources-config", "c.json", "--out-dir", "o", "--spec-path", str(spec)]) == 0
-    assert recorded == [(("c.json", "o", None), {"spec_path": spec})]
+    assert recorded == [(("c.json", "o", None), {"spec_path": spec, "pool": SERIAL})]
 
 
 def test_main_without_the_option_passes_no_spec_path(monkeypatch):
     recorded = []
     monkeypatch.setattr(run_mod, "run", lambda *args, **kwargs: recorded.append((args, kwargs)) or {"mode": "smoke"})
     assert run_mod.main(["--sources-config", "c.json", "--out-dir", "o"]) == 0
-    assert recorded == [(("c.json", "o", None), {})]
+    assert recorded == [(("c.json", "o", None), {"pool": SERIAL})]
+
+
+def test_main_forwards_the_worker_flags_as_a_pool(monkeypatch):
+    recorded = []
+    monkeypatch.setattr(run_mod, "run", lambda *args, **kwargs: recorded.append((args, kwargs)) or {"mode": "smoke"})
+    argv = ["--sources-config", "c.json", "--out-dir", "o", "--workers", "3", "--worker-memory-gb", "2",
+            "--pool-memory-gb", "12"]
+    assert run_mod.main(argv) == 0
+    assert recorded == [(("c.json", "o", None), {"pool": Pool(3, 2 * 2**30, 12 * 2**30)})]
 
 
 def test_full_path_whose_sealed_years_do_not_end_in_2025_refuses_before_any_artifact(monkeypatch, tmp_path):
@@ -663,3 +673,32 @@ def test_a_full_run_under_a_new_id_completes_with_its_own_spec(monkeypatch, tmp_
     assert run_inputs["years"] == ALL_YEARS and run_inputs["years"][0] == "2022"
     assert run_inputs["spec_hash"] == expected
     assert report["inputs"]["spec_hash"] == expected
+
+
+class _Stop(Exception):
+    """Raised by the fakes after they record the pool, so no real stage A or fit runs."""
+
+
+def test_run_forwards_the_same_pool_to_stage_a_and_to_the_walk(monkeypatch, tmp_path):
+    world, guard = _world(), _guard(tmp_path)
+    pool, seen = Pool(2, 2**30, 8 * 2**30), []
+
+    def stage_a(*_args, **kwargs):
+        seen.append(kwargs["pool"])
+        raise _Stop
+
+    def walk(*_args, **kwargs):
+        seen.append(kwargs["pool"])
+        raise _Stop
+    monkeypatch.setattr(run_mod, "run_stage_a", stage_a)
+    monkeypatch.setattr(run_mod, "fit_walk_forward", walk)
+    out = tmp_path / "out"
+    _env(monkeypatch, world, out)
+    with pytest.raises(_Stop):
+        run_mod.run("cfg.json", out, pool=pool, **_paths(guard))
+    assert len(seen) == 1 and seen[0] is pool
+    smoke_out = tmp_path / "smoke"
+    _env(monkeypatch, world, smoke_out)
+    with pytest.raises(_Stop):
+        run_mod.run("cfg.json", smoke_out, 3, pool=pool, **_paths(guard))
+    assert len(seen) == 2 and seen[1] is pool
