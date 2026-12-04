@@ -132,19 +132,20 @@ def test_the_pooled_arms_write_the_serial_bytes_for_inner_then_outer(tmp_path, m
 
 # ---- B: admission, before any arm or write ------------------------------------------------
 
-@pytest.mark.parametrize("settings", [
-    dict(workers=2, worker_memory_bytes=2, memory_cap_bytes=3),  # 2 x 2 > 3
-    dict(workers=2),  # the memory settings are missing
-    dict(workers=0, worker_memory_bytes=1, memory_cap_bytes=1),
-    dict(workers=True, worker_memory_bytes=1, memory_cap_bytes=2),  # a bool is not an int
+@pytest.mark.parametrize("settings,message", [
+    (dict(workers=2, worker_memory_bytes=2, memory_cap_bytes=3), "worker memory bound exceeds the caller cap"),  # 2 x 2 > 3
+    (dict(workers=2), "worker pool settings are invalid"),  # the memory settings are missing
+    (dict(workers=0, worker_memory_bytes=1, memory_cap_bytes=1), "worker pool settings are invalid"),
+    (dict(workers=True, worker_memory_bytes=1, memory_cap_bytes=2), "worker pool settings are invalid"),  # a bool is not an int
 ], ids=["over_cap", "memory_missing", "zero_workers", "bool_workers"])
-def test_admission_refuses_before_any_arm_starts_or_any_write(tmp_path, monkeypatch, settings):
+def test_admission_refuses_before_any_arm_starts_or_any_write(tmp_path, monkeypatch, settings, message):
     calls = []
     monkeypatch.setattr(workers, "_arm_task", lambda item: calls.append(item))
     out = tmp_path / "out"
     with pytest.raises(OpsError) as caught:
         workers.run_arms([], out, **settings)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert message in str(caught.value)
     assert calls == [] and not out.exists()
 
 
@@ -159,7 +160,9 @@ def test_an_m0_refusal_is_raised_and_no_other_arm_starts(tmp_path, monkeypatch):
     monkeypatch.setattr(workers, "_arm_task", fake)
     with pytest.raises(Refusal) as caught:
         workers.run_arms(["--stage", "inner"], tmp_path / "out")
-    assert caught.value.details["reason"] == "population_missing" and caught.value.details["arm"] == "M0"
+    assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
+    assert caught.value.details == {"reason": "population_missing", "arm": "M0"}
+    assert "M0: x" in str(caught.value)
     assert calls == ["M0"]
 
 
@@ -206,6 +209,7 @@ def test_a_later_arms_refusal_names_the_arm_and_no_arm_after_it_starts(tmp_path,
         workers.run_arms(["--stage", "inner"], out)
     assert caught.value.code == "EXPERIMENT_IDENTITY_CONFLICT"
     assert caught.value.details == {"reason": "population_changed", "arm": "BC"}
+    assert "BC: x" in str(caught.value)
     assert [arm for arm, _ in calls] == ["M0", "BC"]
 
 
@@ -220,6 +224,7 @@ def test_workers_go_only_with_model_all_on_the_inner_and_outer_stages(tmp_path, 
         assert RUN_MODULE.main(argv) == 2
         refusal = json.loads(capsys.readouterr().out)
         assert refusal["refused"] == "INVALID_EXPERIMENT_SPEC" and refusal["reason"] == "workers_need_all"
+        assert "--model all and --workers > 1 go together, on the inner and outer stages only" in refusal["message"]
     assert not (tmp_path / "out").exists()
 
 
@@ -227,6 +232,7 @@ def test_model_all_with_workers_and_no_memory_flags_refuses_invalid_spec(tmp_pat
     code = RUN_MODULE.main(_inner_argv(tmp_path, _expected_file(tmp_path), "--model", "all", "--workers", "2"))
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2 and refusal["refused"] == "INVALID_EXPERIMENT_SPEC"
+    assert "worker pool settings are invalid" in refusal["message"]
     assert not (tmp_path / "out").exists()
 
 
@@ -234,6 +240,7 @@ def test_model_all_with_workers_refuses_on_the_real_guard_first(tmp_path, capsys
     code = RUN_MODULE.main(_inner_argv(tmp_path, tmp_path / "missing.json", "--model", "all", "--workers", "2"))
     refusal = json.loads(capsys.readouterr().out)
     assert code == 2 and refusal["refused"] == "EXPERIMENT_IDENTITY_CONFLICT" and refusal["reason"] == "planned_row_missing"
+    assert isinstance(refusal["message"], str) and refusal["message"]
     assert not (tmp_path / "out").exists()
 
 

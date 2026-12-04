@@ -1,4 +1,4 @@
-"""EXP-191 model arms: the four stored arms (M0, M3, E-log, N-log), each bound to its roster model; BC (design 2.1), M0's table scaled by its monthly ratio, bound to M0's roster entry under bias.model_id; and Q_raw (size_mw_qraw), bound to its pinned fit files. Manual-only: consumed by size_mw_prepare/inner/outer/run.py."""
+"""EXP-191 model arms: the four stored arms (M0, M3, E-log, N-log), each bound to its roster model; BC (design 2.1), M0's table scaled by its monthly ratio, bound to M0's roster entry under bias.model_id; and Q_raw (size_mw_qraw), bound to its pinned fit files. Manual-only: consumed by size_mw_prepare/inner/outer/workers/run.py."""
 import sys
 
 import pandas as pd
