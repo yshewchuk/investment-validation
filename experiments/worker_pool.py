@@ -14,11 +14,12 @@ API contract:
   initializer, items and results must be picklable.
 - ``check(result)`` runs in the parent in submission order; its return value is yielded. If it raises,
   that is a task failure.
-- The earliest failure in submission order is raised. Any exit other than normal exhaustion (task or
-  check error, dead worker, ``close()``, KeyboardInterrupt) cancels queued tasks and terminates and
-  joins the workers. A dead worker raises RESOURCE_UNAVAILABLE with ``crash_message``.
-- The helper writes no files or records. Callers publish artifacts only after taking every result, and
-  must resume the iterator past the last result (``next(it, None)``) or iterate it fully.
+- The earliest failure in submission order is raised. For ``workers > 1``, any exit other than normal
+  exhaustion (task or check error, dead worker, ``close()``, KeyboardInterrupt) cancels queued tasks and
+  terminates and joins the workers. A dead worker raises RESOURCE_UNAVAILABLE with ``crash_message``.
+- The helper writes no files or records. Callers publish artifacts only after taking every result. The
+  pool is shut down and the stage closed before the last result is yielded, so a caller that takes exactly
+  ``len(items)`` results leaves no workers behind, and closing the iterator afterwards does nothing.
 - stderr: ``stage(name)`` start/done/failed lines and ``Progress(name, len(items))`` progress lines.
 """
 from collections import deque
@@ -63,21 +64,27 @@ def ordered_map(task, items, *, workers, worker_memory_bytes, memory_cap_bytes, 
 
 
 def _in_process(task, items, name, initializer, initargs, check):
+    last = []
     with stage(name):
         if initializer is not None:
             initializer(*initargs)
         meter = Progress(name, len(items))
-        for item in items:
+        for index, item in enumerate(items):
             result = task(item)
             if check is not None:
                 result = check(result)
             meter.tick()
-            yield result
+            if index < len(items) - 1:
+                yield result
+            else:
+                last.append(result)
+    yield from last
 
 
 def _pooled(task, items, workers, name, initializer, initargs, check, crash_message):
     executor = ProcessPoolExecutor(max_workers=workers, mp_context=get_context("spawn"),
                                    initializer=initializer, initargs=initargs)
+    last = []
     with stage(name):
         meter = Progress(name, len(items))
         window, submitted = deque(), 0
@@ -90,7 +97,10 @@ def _pooled(task, items, workers, name, initializer, initargs, check, crash_mess
                 if check is not None:
                     result = check(result)
                 meter.tick()
-                yield result
+                if window or submitted < len(items):
+                    yield result
+                else:
+                    last.append(result)
         except BrokenProcessPool:
             abort_executor(executor)
             raise fail("RESOURCE_UNAVAILABLE", crash_message) from None
@@ -99,3 +109,4 @@ def _pooled(task, items, workers, name, initializer, initargs, check, crash_mess
             raise
         else:
             executor.shutdown()
+    yield from last

@@ -226,6 +226,7 @@ def test_pool_worker_crash_is_resource_unavailable_and_aborts(monkeypatch, pool)
     with pytest.raises(OpsError) as caught:
         list(run._verify_pool(order, 2, [0], (), 1, 8))
     assert caught.value.problem == fail("RESOURCE_UNAVAILABLE", "search worker process exited unexpectedly").problem
+    assert caught.value.problem.code == "RESOURCE_UNAVAILABLE"
     assert len(pool) == 1
 
 

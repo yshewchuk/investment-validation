@@ -207,6 +207,21 @@ def test_close_after_first_result_leaves_no_children():
     assert multiprocessing.active_children() == []
 
 
+@pytest.mark.parametrize("workers", [1, 2])
+def test_taking_exactly_len_items_leaves_no_children_without_another_next(workers, capsys):
+    results = worker_pool.ordered_map(_square, [1, 2, 3], workers=workers, worker_memory_bytes=1,
+                                      memory_cap_bytes=8, name="exact")
+    assert next(results) == 1
+    assert next(results) == 4
+    assert next(results) == 9
+    assert multiprocessing.active_children() == []
+    captured = capsys.readouterr()
+    assert "[exact] done in " in captured.err
+    assert "[exact] failed" not in captured.err
+    results.close()
+    assert "failed" not in capsys.readouterr().err
+
+
 def test_stage_and_progress_lines_go_to_stderr_only(monkeypatch, capsys):
     monkeypatch.setattr(worker_pool, "Progress", functools.partial(Progress, min_interval=0))
     results = list(worker_pool.ordered_map(_square, [2, 3], workers=1, worker_memory_bytes=1,
