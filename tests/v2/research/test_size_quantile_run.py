@@ -673,3 +673,32 @@ def test_a_full_run_under_a_new_id_completes_with_its_own_spec(monkeypatch, tmp_
     assert run_inputs["years"] == ALL_YEARS and run_inputs["years"][0] == "2022"
     assert run_inputs["spec_hash"] == expected
     assert report["inputs"]["spec_hash"] == expected
+
+
+class _Stop(Exception):
+    """Raised by the fakes after they record the pool, so no real stage A or fit runs."""
+
+
+def test_run_forwards_the_same_pool_to_stage_a_and_to_the_walk(monkeypatch, tmp_path):
+    world, guard = _world(), _guard(tmp_path)
+    pool, seen = Pool(2, 2**30, 8 * 2**30), []
+
+    def stage_a(*_args, **kwargs):
+        seen.append(kwargs["pool"])
+        raise _Stop
+
+    def walk(*_args, **kwargs):
+        seen.append(kwargs["pool"])
+        raise _Stop
+    monkeypatch.setattr(run_mod, "run_stage_a", stage_a)
+    monkeypatch.setattr(run_mod, "fit_walk_forward", walk)
+    out = tmp_path / "out"
+    _env(monkeypatch, world, out)
+    with pytest.raises(_Stop):
+        run_mod.run("cfg.json", out, pool=pool, **_paths(guard))
+    assert len(seen) == 1 and seen[0] is pool
+    smoke_out = tmp_path / "smoke"
+    _env(monkeypatch, world, smoke_out)
+    with pytest.raises(_Stop):
+        run_mod.run("cfg.json", smoke_out, 3, pool=pool, **_paths(guard))
+    assert len(seen) == 2 and seen[1] is pool

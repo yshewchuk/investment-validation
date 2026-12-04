@@ -22,6 +22,7 @@ def admit(pool):
 
 
 def _init(limit_bytes, shared):
+    """Per-worker setup; the watchdog is never stopped because a worker process ends with its one pool."""
     global _SHARED
     threadpool_limits(limits=1)  # persists for the worker's life, so workers x threads == workers
     start_rss_watchdog(limit_bytes)

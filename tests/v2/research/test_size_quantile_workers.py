@@ -4,6 +4,8 @@ byte-identity check lives in test_size_quantile_stage_a.py. CRPS scoring matches
 ValueError is raised in the parent, a worker over its memory bound refuses, admission refuses before any input is
 read, and the no-fit guard stops the pool before it exists. Fixtures come from the walk, calibration, run and
 Stage A tests."""
+import multiprocessing
+import os
 import time
 
 import numpy as np
@@ -27,6 +29,10 @@ from tests.v2.research import test_size_quantile_walk as wt
 
 POOL = Pool(workers=3, worker_memory_bytes=2**30)
 POOL2 = Pool(workers=2, worker_memory_bytes=2**30)
+
+
+def _pid(_):
+    return os.getpid()
 
 
 def _available(end):
@@ -90,6 +96,13 @@ def test_fit_map_raises_a_worker_value_error_in_the_parent_with_the_serial_messa
     assert str(pooled.value) == str(serial.value)
 
 
+def test_no_worker_outlives_its_pool():
+    results = quantile_pool.pool_map(_pid, [0, 1, 2], POOL2, "pid test")
+    pids = [next(results) for _ in range(3)]
+    assert all(pid != os.getpid() for pid in pids)
+    assert not {child.pid for child in multiprocessing.active_children()} & set(pids)
+
+
 def test_a_worker_over_its_memory_bound_stops_the_pool():
     tiny = Pool(workers=2, worker_memory_bytes=1_000_000)
     with pytest.raises((MemoryError, OpsError)) as exc:
@@ -98,6 +111,7 @@ def test_a_worker_over_its_memory_bound_stops_the_pool():
         assert exc.value.problem.code == "RESOURCE_UNAVAILABLE"
         assert exc.value.problem.message == ("quantile worker process exited unexpectedly "
                                              "(a worker over its memory bound can cause this)")
+    assert multiprocessing.active_children() == []
 
 
 def test_a_pooled_fit_memory_error_refuses_the_walk_and_writes_no_fit_receipt(monkeypatch, tmp_path):
