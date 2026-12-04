@@ -235,7 +235,7 @@ EXP-191 failure contract. The `size_mw_prereg` guard never writes, refuses a spe
 
 `size_pnl_gprod` (Amendment 3, G_PROD) is consumed only by `size_pnl_driver` (`Sources.gate`, the outer stage) and `size_pnl_sources.build_sources` (`load_gate`); it calls `size_pnl_gate_fold` (constants), `size_pnl_pool.pool_history`, `size_pnl_straddle.decide` (the `size_pnl_pricing` copy), `label_availability` and production's `tier4.interval_for`, and has no other caller.
 
-`distribution_trials` and `distribution_fitted` also consume the shared immutable journal APIs. `v2_magnitude_search_run` consumes `magnitude_search_plan.read_search_plan`/`plan_memo`, `magnitude_search_records.MIGRATIONS`/`OWNER`/`append_record`/`read_record`, `magnitude_search_trials.SearchTrials`, `magnitude_search_execution.validate_execution_limits`, `magnitude_search_refits.possible_slots`/`refit_units`/`per_candidate`, and `magnitude_search_outer.execute_outer_fold`/`shared_freeze`/`collect_outer_results` for source-sealed orchestration. `size_search_binding.prepare_plan` consumes `magnitude_search_plan.memoized_plan`; `shared_freeze` consumes `magnitude_search_trials.freeze_is_verified`; `magnitude_search_trials.plan_key` is consumed by `magnitude_search_outer.shared_freeze`/`execute_outer_fold`. Fresh inner trials may use bounded process execution; replay and selected outer evaluation remain serial.
+`distribution_trials` and `distribution_fitted` also consume the shared immutable journal APIs. `v2_magnitude_search_run` consumes `magnitude_search_plan.read_search_plan`/`plan_memo`, `magnitude_search_records.MIGRATIONS`/`OWNER`/`append_record`/`read_record`, `magnitude_search_trials.SearchTrials`, `magnitude_search_execution.validate_execution_limits`, `magnitude_search_refits.possible_slots`/`refit_units`/`per_candidate`, and `magnitude_search_outer.execute_outer_fold`/`shared_freeze`/`collect_outer_results`/`admit_pooled_refits`/`refit_pooled_unit` for source-sealed orchestration. `size_search_binding.prepare_plan` consumes `magnitude_search_plan.memoized_plan`; `shared_freeze` consumes `magnitude_search_trials.freeze_is_verified`; `magnitude_search_trials.plan_key` is consumed by `magnitude_search_outer.shared_freeze`/`execute_outer_fold`. Fresh inner trials and selected outer refits may use bounded process execution; replay remains serial.
 Its CLI also consumes `native_registration.read_native_registration`/`valid_registration_read_budget`/`MAX_NATIVE_EVIDENCE_BYTES` and `native_gate_worker.read_native_staged_input`. The runner uses `magnitude_search_request.validate_workers`, `size_job_budget.remaining`, `memory_guard.start_rss_watchdog`, and both no-fit guards; direct engine dependencies are contracts, data, foundation, models, ops and research (including legacy `engine.models.no_fit`). The [driver section](#serial-magnitude-search-driver) defines the public seal/run helpers and each CLI action's authority.
 
 `magnitude_search_plan` is research-only metadata planning invoked by the standalone
@@ -593,6 +593,15 @@ once, with each batch traversed in roster order. Pool errors cancel pending
 work; active fit children are stopped and reaped before workers exit.
 Valid candidate failures are excluded by the sealed policy; all-candidate failure
 refuses. It never chooses a winner from outer scores.
+
+With `workers>1`, fresh outer refit units also run in `worker_pool.ordered_map`
+(`workers=1` keeps the serial parent loop). The parent first admits the frozen
+selection, runs each fold's shared comparison once and fixes the job deadline.
+Each worker refuses `EXPERIMENT_IDENTITY_CONFLICT` before writing unless the
+stored selection matches the parent's hash, then writes only its unit's slots.
+The admission and per-worker RSS bound are those above. The first failing unit
+in unit order is raised and the pool is terminated; units then in flight stay
+unfinished claims, which refuse on resume.
 
 Repeating `run` reconciles publication only when the original native start and
 post-exit child result are both durable, using exactly the original limits.

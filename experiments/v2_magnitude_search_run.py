@@ -39,7 +39,8 @@ from engine.v2.ops.migrations import require_current
 from engine.v2.research.progress import Progress, decision, stage
 from experiments.magnitude_search_errors import artifact_failure
 from experiments.magnitude_search_execution import validate_execution_limits
-from experiments.magnitude_search_outer import collect_outer_results, execute_outer_fold, shared_freeze
+from experiments.magnitude_search_outer import (admit_pooled_refits, collect_outer_results, execute_outer_fold,
+                                                refit_pooled_unit, shared_freeze)
 from experiments.magnitude_search_plan import plan_memo, read_search_plan, trial_key
 from experiments.magnitude_search_records import MIGRATIONS, OWNER, append_record, read_record
 from experiments.magnitude_search_refits import per_candidate, possible_slots, refit_units
@@ -243,6 +244,18 @@ def _parallel_verify_task(task):
     return receipt if receipt is not None else ("ok", out[0])
 
 
+def _parallel_refit_task(task):
+    (year, unit), cpu_id, selection_id, limits = task
+    out = []
+
+    def work():
+        conn, store, trials = _PARALLEL[:3]
+        out.append(refit_pooled_unit(conn, store, trials.repository, _hydrated(trials.registration), trials.request,
+                                     trials.plan_ref, year, unit, selection_id, limits=limits))
+    receipt = _guarded(cpu_id, work)
+    return receipt if receipt is not None else ("ok", (year, unit, isinstance(out[0], dict) and out[0].get("status") == "failed"))
+
+
 def _verified_payload(receipt):
     if not (isinstance(receipt, tuple) and len(receipt) == 2 and receipt[0] == "ok"):
         _raise_receipt(receipt)
@@ -258,14 +271,19 @@ def _verify_pool(order, workers, cpus, initargs, worker_memory_bytes, memory_cap
                        crash_message="search worker process exited unexpectedly", total=len(order))
 
 
+def _hydrated(registration):
+    """One hydration for every cohort of a short-lived child; any other registration is returned unchanged."""
+    if isinstance(registration, NativeRegistration) and registration.hydrate is not None:
+        return NativeRegistration(registration.run_id, registration.binding_json, registration.document)
+    return registration
+
+
 def _prepublish_task(task):
     args_list, cpu_id = task
 
     def work():
         trials = _PARALLEL[2]
-        registration = trials.registration
-        if isinstance(registration, NativeRegistration) and registration.hydrate is not None:  # one hydration for every cohort of this short-lived child
-            trials.registration = NativeRegistration(registration.run_id, registration.binding_json, registration.document)
+        trials.registration = _hydrated(trials.registration)
         return trials.prepublish(args_list)
     return _guarded(cpu_id, work)
 
@@ -361,6 +379,21 @@ def release_parent_caches(label, *trials):
         raise
     except Exception as error:
         decision("search release", f"{label}: release failed ({type(error).__name__}); continuing")
+
+
+def _refit_pool(conn, store, repository, registration, request, plan_ref, trials, fresh, *, workers, cpus, conn_path, limits):
+    selection_id = admit_pooled_refits(conn, store, repository, registration, request, plan_ref,
+                                       {year for year, _ in fresh}, limits=limits)
+    release_parent_caches("before refit pool", trials)
+    tasks = [(pair, cpus[index % len(cpus)], selection_id, limits) for index, pair in enumerate(fresh)]
+    results = ordered_map(_parallel_refit_task, tasks, workers=workers, worker_memory_bytes=limits["memory_bytes"],
+                          memory_cap_bytes=request["limits"]["parent"]["memory_bytes"], name="search refits",
+                          initializer=_init_trial_worker, initargs=(conn_path, str(store.root), registration.run_id,
+                          request, plan_ref, limits["memory_bytes"], True), check=_verified_payload,
+                          crash_message="search worker process exited unexpectedly")
+    for year, unit, failed in results:
+        if failed:
+            decision("search refit failed", f"{unit} year={year}")
 
 
 def _run_search(conn, store, repository, registration, request, plan_ref, *, limits, collect_results=True, before_dispatch=None, isolate=False):
@@ -477,7 +510,19 @@ def _run_search(conn, store, repository, registration, request, plan_ref, *, lim
     log_memory("after freeze", panel_memo=panel_memo_holder(), trials_memo=getattr(trials, "_memo", None))
     with shared_freeze(registration.run_id, plan_ref, selected):
         completed = set(completed_outer)
-        if per_candidate(plan):
+        if workers > 1:
+            try:
+                units = [(item["outer_year"], unit) for item in selected["selections"]
+                         for unit in refit_units(plan, item)]
+            except (ValueError, TypeError, KeyError):
+                raise fail("EXPERIMENT_IDENTITY_CONFLICT", "stored selection is malformed") from None
+            fresh_units = [pair for pair in units if pair not in completed]
+            decision("search refits", f"{len(units)} units; {len(units) - len(fresh_units)} completed replays; "
+                     f"{len(fresh_units)} fresh refits; workers={workers}")
+            if fresh_units:
+                _refit_pool(conn, store, repository, registration, request, plan_ref, trials, fresh_units,
+                            workers=workers, cpus=cpus, conn_path=conn_path, limits=limits)
+        elif per_candidate(plan):
             try:
                 units = [(item["outer_year"], unit) for item in selected["selections"]
                          for unit in refit_units(plan, item)]

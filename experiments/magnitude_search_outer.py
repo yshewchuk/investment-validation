@@ -12,6 +12,7 @@ from engine.v2.ops.errors import OpsError, fail
 from engine.v2.ops.fingerprints import source_closure
 from engine.v2.ops.migrations import require_current
 from engine.v2.research.magnitude_inputs import load_magnitude_targets
+from engine.v2.research.progress import decision, stage
 from experiments.magnitude_failure_reason import valid_reason
 from experiments.magnitude_report import magnitude_metrics
 from experiments.magnitude_search_evidence import (
@@ -385,6 +386,35 @@ def _replay_failed(saved, store, started, key, outer_year, chosen, fold, plan, e
     return terminal
 
 
+def _checked_unit(plan, selection, outer_year, candidate_id):
+    item = next((entry for entry in selection["selections"] if entry["outer_year"] == outer_year), None)
+    try:
+        units = [] if item is None else refit_units(plan, item)
+    except (ValueError, TypeError, KeyError):
+        raise _conflict() from None
+    if candidate_id is not None and candidate_id not in units:
+        raise fail("INVALID_EXPERIMENT_SPEC", "refit unit is outside the sealed selection")
+
+
+def _admitted_selection(trials, plan, read, registration, plan_ref):
+    shared = _SHARED
+    if shared is not None and shared[:2] == (registration.run_id, plan_key(plan_ref)):
+        return _native_selection(trials, plan, read, shared[2])
+    return _native_selection(trials, plan, read)
+
+
+def _bound_fold(binding, plan, fold):
+    key = "regression_execution" if "target" in plan else "magnitude_execution"
+    return {**fold, "evaluation_labels_before": binding[key]["evaluation_labels_before"]}
+
+
+def _compare(conn, store, repository, registration, plan, fold, limits, replay_only):
+    if registration.document.get("schema_version") in ("native_experiment_registration.v1.6", "native_experiment_registration.v1.7", "native_experiment_registration.v1.8"):
+        from experiments.size_comparison_run import execute as compare
+        _equal(limits, plan["request"]["limits"]["child"])
+        compare(conn, store, repository, registration, plan, fold, limits=limits, replay_only=replay_only)
+
+
 def execute_outer_fold(conn, store, repository, registration, request, plan_ref, outer_year, *, limits,
                        candidate_id=None):
     """Refit one frozen unit (the overall winner, or a winner_rules refit unit by candidate_id) once; replay complete evidence without fitting.
@@ -406,22 +436,45 @@ def execute_outer_fold(conn, store, repository, registration, request, plan_ref,
     def read(slot):
         return read_record(conn, store, registration.run_id, slot)
     trials = SearchTrials(conn, store, repository, registration, request, plan_ref)
-    shared = _SHARED
-    if shared is not None and shared[0] == registration.run_id and shared[1] == plan_key(plan_ref):
-        selection = _native_selection(trials, plan, read, shared[2])
-    else:
-        selection = _native_selection(trials, plan, read)
-    if candidate_id is not None:
-        item = next((entry for entry in selection["selections"]
-                     if entry["outer_year"] == outer_year), None)
-        if item is None:
-            raise fail("INVALID_EXPERIMENT_SPEC", "refit unit is outside the sealed selection")
-        try:
-            units = refit_units(plan, item)
-        except (ValueError, TypeError, KeyError):
-            raise _conflict() from None
-        if candidate_id not in units:
-            raise fail("INVALID_EXPERIMENT_SPEC", "refit unit is outside the sealed selection")
+    selection = _admitted_selection(trials, plan, read, registration, plan_ref)
+    _checked_unit(plan, selection, outer_year, candidate_id)
+    return _execute_admitted(conn, store, repository, registration, plan, fold, selection, limits,
+                             candidate_id=candidate_id)
+
+
+def admit_pooled_refits(conn, store, repository, registration, request, plan_ref, years, *, limits):
+    """Parent step before the refit pool: admit the shared freeze, then journal each requested fold's comparison once so workers only replay it."""
+    validate_execution_limits(limits)
+    require_current(conn, OWNER, MIGRATIONS)
+    plan = read_search_plan(conn, store, registration, request, plan_ref)
+    trials = SearchTrials(conn, store, repository, registration, request, plan_ref)
+    selection = _admitted_selection(trials, plan, lambda slot: read_record(conn, store, registration.run_id, slot),
+                                    registration, plan_ref)
+    with stage("refit shared work"):
+        for item in plan["folds"]:
+            if item["outer"]["year"] in years:
+                fold = _bound_fold(registration.document, plan, item["outer"])
+                _compare(conn, store, repository, registration, plan, fold, limits, False)
+                decision("refit shared work", f"comparison year={item['outer']['year']}")
+    if diagnostic_keys(registration.document):
+        resolved_limits(conn, store, registration, plan, limits)
+    return content_hash(selection)
+
+
+def refit_pooled_unit(conn, store, repository, registration, request, plan_ref, outer_year, candidate_id, selection_id, *, limits):
+    """Worker step for the driver's refit pool only; selection_id is the hash admit_pooled_refits returned in the parent. The selection journal is immutable, so the hash binds this worker to what the parent verified."""
+    validate_execution_limits(limits)
+    require_current(conn, OWNER, MIGRATIONS)
+    plan = read_search_plan(conn, store, registration, request, plan_ref)
+    fold = next((item["outer"] for item in plan["folds"] if item["outer"]["year"] == outer_year), None)
+    if fold is None:
+        raise fail("INVALID_EXPERIMENT_SPEC", "outer fold is outside the sealed search plan")
+    if (candidate_id is None) == per_candidate(plan):
+        raise fail("INVALID_EXPERIMENT_SPEC", "refit unit is outside the sealed selection")
+    selection = read_record(conn, store, registration.run_id, "selection")
+    if selection is None or content_hash(selection) != selection_id:
+        raise fail("EXPERIMENT_IDENTITY_CONFLICT", "refit selection differs from the parent's verified freeze")
+    _checked_unit(plan, selection, outer_year, candidate_id)
     return _execute_admitted(conn, store, repository, registration, plan, fold, selection, limits,
                              candidate_id=candidate_id)
 
@@ -430,8 +483,7 @@ def _execute_admitted(conn, store, repository, registration, plan, fold, selecti
                       replay_only=False, input_callback=None, candidate_id=None):
     """Bind each fold independently after this call's complete native admission."""
     binding, outer_year = registration.document, fold["year"]
-    execution_key = "regression_execution" if "target" in plan else "magnitude_execution"
-    fold = {**fold, "evaluation_labels_before": binding[execution_key]["evaluation_labels_before"]}
+    fold = _bound_fold(binding, plan, fold)
     item = next(entry for entry in selection["selections"] if entry["outer_year"] == outer_year)
     overall = item["selected_candidate_id"]
     required = required_units(plan, item) if per_candidate(plan) else [overall]
@@ -454,10 +506,7 @@ def _execute_admitted(conn, store, repository, registration, plan, fold, selecti
         return append_record(conn, store, registration.run_id, "outer-" + slot + ":" + key, body, replay=False)
     if "target" in plan and saved("start") is not None and saved("terminal") is None:
         raise fail("EXPERIMENT_IDENTITY_CONFLICT", "search journal slot is already committed")
-    if binding.get("schema_version") in ("native_experiment_registration.v1.6", "native_experiment_registration.v1.7", "native_experiment_registration.v1.8"):
-        from experiments.size_comparison_run import execute as compare
-        _equal(limits, plan["request"]["limits"]["child"])
-        compare(conn, store, repository, registration, plan, fold, limits=limits, replay_only=replay_only)
+    _compare(conn, store, repository, registration, plan, fold, limits, replay_only)
     execution = execution_for_candidate(binding, candidate)
     regression = execution.get("schema_version") == "regression_candidate_execution.v1"
     if replay_only or saved("terminal") is not None:
