@@ -93,3 +93,19 @@ Mutation diagnostics are optional evidence, never authority over a backend resul
 | Evidence exceeds its byte budget | The retained evidence is truncated, not the failure outcome. |
 
 Authored-source import/size policies consume the uninstrumented work snapshot selected by the driver; behavioral tests still exercise instrumented imports. Operator details and artifact names are in [the testing guide](../tests/README.md).
+
+## `v2_dist_fill_store.py`: filled `feature_panel` from a research store
+
+Slice 2a of [#3538](https://github.com/yshewchuk/investment-validation/issues/3538): `--store-root` names a private store copy (`catalog.sqlite` plus snapshot objects) and `--out` a new report directory. The tool reads the `--scope` head (default `shadow`) and runs `engine.v2.features.dist_fill` over that snapshot's `price_history`. It opens the catalog read-only and writes nothing into the store: publishing the filled panel there as a child snapshot, and rebuilding tier-4, are later slices.
+
+Re-seal path (planned): publish the filled panel and rebuilt `tier4_forecasts` into a fresh unsealed copy, then let the existing capture chain seal the widened store; `production_hash` is then the new `tier4_forecasts` manifest hash and the binding names the child snapshot the chain publishes. No separate tier-4 binding is added.
+
+| Order | Condition | Outcome |
+|---|---|---|
+| 1 | `--out` exists or its parent is missing; no `catalog.sqlite` | Refused before the catalog is opened; nothing created |
+| 2 | Any search `seal` or `driver-seal` record whose artifact file exists under `--store-root` (a copy of a snapshot closure holds none), or a seal record with an unreadable reference | `SNAPSHOT_CONFLICT`, reason `store_sealed` |
+| 3 | Incompatible catalog, no scope head, missing `feature_panel` or `price_history`, `feature_panel` not exactly one fragment, over the fixed 512 MiB object cap or missing a required column | The data or ops layer's refusal |
+| 4 | No cell filled | `CONTRACT_MISMATCH`, reason `empty_fill` |
+| 5 | Read or write error | Propagates; the staging directory is removed and `--out` is not created |
+
+`--out` is published whole by one rename and holds `feature_panel.parquet` (the source fragment's rows and schema; only filled `dist_high`/`dist_ema` cells differ), `rows.parquet` (`dist_fill`'s raw status rows) and `receipt.json` (`dist_fill_report.v1`: source scope and snapshot, loaded `feature_panel` object and `price_history` manifest hashes, written panel sha256, filled cells and, per panel year, panel rows and uncovered rows by `dist_fill` status). The receipt holds no timestamp or path and is also printed on stdout. Progress goes to stderr (stage start and end with elapsed time; `dist_fill` logs tickers done/total, rate, ETA and peak RSS). Single process: one pass over a few hundred tickers, well under 15 minutes, so no `workers` option.
