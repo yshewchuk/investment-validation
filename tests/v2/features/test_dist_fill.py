@@ -12,6 +12,7 @@ import pytest
 
 from engine.data.features import panel as legacy
 from engine.v2.data import reference_catalog
+from engine.v2.data import errors
 from engine.v2.data.errors import DataError
 from engine.v2.data.reference_catalog import ReferenceInput
 from engine.v2.data.repository import Repository
@@ -438,6 +439,28 @@ def test_oversized_fragment_is_refused_by_the_forwarded_cap(tmp_path):
     with pytest.raises(DataError) as raised:
         fill_missing_dist(_panel("ZZCAP", _prices().date.iloc[[301]]), loader, log=_quiet)
     assert raised.value.code == "RESULT_LIMIT_EXCEEDED"
+
+
+def test_repository_error_from_the_loader_propagates(tmp_path, monkeypatch):
+    conn, clock, store, _base = _capture_setup(tmp_path)
+    source = tmp_path / "legacy"
+    _write_px(source / "earnings_predictions" / "data" / "raw" / "yfinance", "ZZCAP", _prices())
+    report = capture(conn, store, source, root=tmp_path, scope="shadow", clock=clock)
+    repository = Repository(conn, store)
+    loader = price_history_loader(repository, repository.resolve(report["result_snapshot_id"]),
+                                  max_object_bytes=CAP)
+    sentinel = errors.fail("CONTRACT_MISMATCH", "boom")
+
+    def failing_scan(*_args, **_kwargs):
+        raise sentinel
+
+    monkeypatch.setattr(repository, "scan", failing_scan)
+    panel = _panel("ZZCAP", _prices().date.iloc[[301]])
+    before = panel.copy(deep=True)
+    with pytest.raises(DataError) as raised:
+        fill_missing_dist(panel, loader, log=_quiet)
+    assert raised.value is sentinel
+    pd.testing.assert_frame_equal(panel, before, check_exact=True)
 
 
 def test_bad_close_on_the_anchor_bar_invalidates_its_event():
