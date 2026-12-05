@@ -110,7 +110,8 @@ def run(store_root, fill_report, out, scope):
             rows, years = forecast_counts(stored, built)
             path = staging / "forecast_rows.parquet"
             rows.to_parquet(path, index=False)
-            rows_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            with path.open("rb") as handle:
+                rows_sha = hashlib.file_digest(handle, "sha256").hexdigest()
             new = sum(e[p]["new"] for e in years.values() for p in tier4.PRODUCES)
             lost = sum(e[p]["lost"] for e in years.values() for p in tier4.PRODUCES)
             decision(

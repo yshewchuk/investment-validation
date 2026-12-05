@@ -666,7 +666,9 @@ def test_a_refused_parent_read_is_refused_before_the_build(
 
     monkeypatch.setattr(tool.inputs, "read_stored", refuse_read)
     out = tmp_path / "out"
-    _refused(capsys, _argv(chain.root, chain.report, out), "CONTRACT_MISMATCH", "duplicate_keys")
+    argv = _argv(chain.root, chain.report, out)
+    payload = _refused(capsys, argv, "CONTRACT_MISMATCH", "duplicate_keys")
+    assert payload["message"] == "forced"
     assert seen == [_fill(chain)["source_snapshot_id"]]
     assert not out.exists()
     _untouched(chain, tmp_path)

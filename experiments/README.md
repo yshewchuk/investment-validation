@@ -1130,11 +1130,12 @@ C1, writes the forecast counts, commits C2 and publishes `--out`.
 **Refusals** (exit 2, a JSON line on stderr), in order: `out_exists`, `out_parent_missing`, `catalog_missing`,
 `fill_receipt_unreadable`, `fill_receipt_invalid` (not a `dist_fill_publish.v1` receipt with its six string keys, its
 `source_scope` is not `--scope`, or its publish scope is); catalog compatibility; `lineage`; P's stored table's
-`column_missing`, `table_too_large`, `incomplete_read` and `duplicate_keys`; the build's refusals, with
-`tier4.Tier4Error` as `tier4_build`; `commit`'s; then `head_moved` if the scope is not at the returned child.
+`column_missing`, `table_too_large`, a read over the byte cap (`RESULT_LIMIT_EXCEEDED`), `incomplete_read` and
+`duplicate_keys`; the build's refusals, with `tier4.Tier4Error` as `tier4_build`; `commit`'s; then `head_moved` if the
+scope is not at the returned child.
 
-A failure before the commit transaction, including in the counts, leaves the head unchanged. A failure after it leaves the scope moved to C2,
-unless another writer has moved it again (`head_moved`). Neither creates `--out`. A rerun with a new `--out` rebuilds and
+A failure before the commit transaction, including in the counts, leaves the head unchanged. A failure after it leaves
+the scope moved to C2, unless another writer has moved it again (`head_moved`). Neither creates `--out`. A rerun with a new `--out` rebuilds and
 returns the same child only if the scope is still at C2 and the build repeats exactly; otherwise it refuses. Other errors
 propagate and exit 1, so only a receipt shows success.
 
@@ -1146,6 +1147,6 @@ of `binding` (`snapshot_id` is C1), the fields `commit` returns, `scope`, `publi
 `forecast_rows.parquet` compares P's stored table with the built one: one row per (`ticker`, `event_date`) in either,
 with `in_parent`, `in_child` and, per producer, `<producer>_before` and `<producer>_after` (forecast non-null).
 `forecast_years` gives, per event year, `rows_before`, `rows_after` and per producer `before`, `after`, `new` and
-`lost`. The B0-scorable share is not computed here; it is derived from these rows at report time.
+`lost`. The B0-scorable share is not computed here; these raw rows are kept so a later report can derive it.
 
 No `workers` option, for the same reasons as the parity command: this is the same build, followed by one serial commit.
