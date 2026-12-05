@@ -6,6 +6,7 @@ The UNCHANGED legacy tier4 builder (legacy store, legacy prepares) is the oracle
 from __future__ import annotations
 
 import hashlib
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -24,6 +25,7 @@ from engine.features import (
     clear_panel_caches,
     load_panel,
 )
+from engine.models import registry
 from engine.models.training import iv_crush, size_model
 from engine.v2.data import errors, objects
 from engine.v2.data.query import ARROW_TYPES
@@ -238,6 +240,7 @@ def _no_reads(monkeypatch):
         raise AssertionError("a table was read before the refusal")
 
     monkeypatch.setattr(tool, "read_table", refuse)
+    monkeypatch.setattr(tool, "_scan_interval", refuse)
 
 
 def _reason(excinfo) -> str:
@@ -267,9 +270,13 @@ def test_build_matches_the_legacy_oracle_without_reading_the_legacy_store(world,
     assert binding["table_manifest_hashes"] == {
         n: snap.table_versions[n].manifest_hash for n in TABLES}
     assert binding["snapshot_id"] == snap.snapshot_id
-    assert set(binding["models"]) == set(tier4.PRODUCES)
     calendar_file = Path(paths.GSPC_DAILY)
     assert binding["calendar_sha256"] == hashlib.sha256(calendar_file.read_bytes()).hexdigest()
+    registry_file = Path(registry.REGISTRY_PATH)
+    assert binding["registry_sha256"] == hashlib.sha256(registry_file.read_bytes()).hexdigest()
+    assert set(binding["models"]) == set(tier4.PRODUCES)
+    expected = {p: world.oracle[f"{p}_model_id"].dropna().iloc[0] for p in tier4.PRODUCES}
+    assert binding["models"] == expected
 
 
 def test_build_ignores_a_calendar_cached_from_another_file(world, monkeypatch, tmp_path):
@@ -317,7 +324,67 @@ def test_a_missing_calendar_is_refused_before_any_read(world, monkeypatch, tmp_p
     _no_reads(monkeypatch)
     with pytest.raises(errors.DataError) as err:
         _build(world)
-    assert _reason(err) == "calendar_missing"
+    assert _reason(err) == "calendar_unreadable"
+
+
+def test_a_fifo_calendar_is_refused_without_blocking(world, monkeypatch, tmp_path):
+    fifo = tmp_path / "gspc_daily.csv"
+    os.mkfifo(fifo)
+    monkeypatch.setattr(paths, "GSPC_DAILY", fifo)
+    _no_reads(monkeypatch)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "calendar_unreadable"
+
+
+def test_a_calendar_over_the_size_cap_is_refused_before_any_read(world, monkeypatch):
+    monkeypatch.setattr(tool, "MAX_FILE_BYTES", 64)
+    _no_reads(monkeypatch)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "calendar_unreadable"
+
+
+def test_a_registry_over_the_size_cap_is_refused_before_any_read(world, monkeypatch, tmp_path):
+    small = tmp_path / "gspc_daily.csv"
+    small.write_text("x\n")
+    monkeypatch.setattr(paths, "GSPC_DAILY", small)
+    monkeypatch.setattr(tool, "MAX_FILE_BYTES", 64)
+    _no_reads(monkeypatch)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "registry_unreadable"
+
+
+def test_a_symlinked_registry_is_refused_before_any_read(world, monkeypatch, tmp_path):
+    link = tmp_path / "registry.json"
+    link.symlink_to(registry.REGISTRY_PATH)
+    monkeypatch.setattr(registry, "REGISTRY_PATH", link)
+    _no_reads(monkeypatch)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "registry_unreadable"
+
+
+def test_a_registry_changed_during_the_build_is_refused(world, monkeypatch, tmp_path):
+    copy = tmp_path / "registry.json"
+    copy.write_bytes(Path(registry.REGISTRY_PATH).read_bytes())
+    monkeypatch.setattr(registry, "REGISTRY_PATH", copy)
+
+    def append_then_return_oracle(*_args, **_kwargs):
+        with copy.open("a") as handle:
+            handle.write("\n")
+        return world.oracle
+
+    monkeypatch.setattr(tier4, "build_forecasts", append_then_return_oracle)
+    tier4.clear_prepared_frames()
+    try:
+        with pytest.raises(errors.DataError) as err:
+            _build(world)
+        assert _reason(err) == "registry_changed"
+    finally:
+        calendar.trading_calendar.cache_clear()
+        tier4.clear_prepared_frames()
 
 
 def test_a_snapshot_without_feature_panel_is_refused_before_any_read(world, monkeypatch):
@@ -378,3 +445,35 @@ def test_duplicate_panel_keys_are_refused(world, monkeypatch):
     with pytest.raises(errors.DataError) as err:
         _build(world)
     assert _reason(err) == "duplicate_keys"
+
+
+@pytest.mark.parametrize("column", [
+    "n_prior", "abs_move", "dist_high", "dist_ema", "or_implied", "ema12r_abs", "spy_vol20",
+    "mean_prior_or_implied", "pre_iv30", "ret5",
+])
+def test_a_panel_column_a_producer_reads_is_required(world, monkeypatch, column):
+    real = Repository.table_contract
+
+    def without(self, snapshot, name):
+        contract = real(self, snapshot, name)
+        if name != "feature_panel":
+            return contract
+        return SimpleNamespace(columns=[c for c in contract.columns if c.name != column])
+
+    monkeypatch.setattr(Repository, "table_contract", without)
+    _no_reads(monkeypatch)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "column_missing"
+
+
+def test_a_read_returning_fewer_rows_than_the_manifest_is_refused(world, monkeypatch):
+    real = tool.read_table
+
+    def drop_last(*args, **kwargs):
+        return real(*args, **kwargs).iloc[:-1]
+
+    monkeypatch.setattr(tool, "read_table", drop_last)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "incomplete_read"

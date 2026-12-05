@@ -1,29 +1,31 @@
 """Build tier4_forecasts from a v2 snapshot: legacy fits and folds, stand-in ``prepare``."""
 
 import dataclasses
-import hashlib
-from pathlib import Path
 from resource import RUSAGE_SELF, getrusage
 
 import pandas as pd
 
-from engine import calendar, paths
+from engine import calendar, features, paths
 from engine.data.features import tier4
-from engine.features import DAILY_STATE_FIELDS, add_absolute_features, add_quote_indicators
 from engine.models import registry
-from engine.models.training import implied_t1, iv_crush, runup_move
+from engine.models.training import implied_t1, iv_crush, runup_move, size_model
 from engine.v2.data import errors
 from engine.v2.research._scan import _scan_interval, read_table
 from engine.v2.research.progress import decision, stage
-from experiments.tier4_oos_refit import WINDOW
+from experiments.size_pnl_gate_fold import file_sha256
+from experiments.tier4_oos_refit import MAX_OBJECT_BYTES, WINDOW
 
 TABLES = ("feature_panel", "earnings_events", "daily_market")
-MAX_OBJECT_BYTES = 512 << 20
+MAX_FILE_BYTES = 16 << 20
+#: Preflight must require every panel column the producers read; derived names read their source.
+_SOURCE = {**features.ABSOLUTE_FEATURES, **features.QUOTE_INDICATORS}
+_READS = (*size_model.FEATURES, *iv_crush.FEATURES, *features.EVENT_HISTORY_FEATURES)
+_PANEL_READS = sorted({size_model.TARGET, *(_SOURCE.get(name, name) for name in _READS)})
 #: table -> (row cap, columns it must carry).
 SPEC = {
-    "feature_panel": (2_000_000, ["ticker", "date", *iv_crush.PANEL_VOL_COLUMNS]),
+    "feature_panel": (2_000_000, ["ticker", "date", *_PANEL_READS]),
     "earnings_events": (2_000_000, ["event_id", "ticker", "event_date", "session"]),
-    "daily_market": (40_000_000, ["ticker", "date", "src_iv", *DAILY_STATE_FIELDS]),
+    "daily_market": (40_000_000, ["ticker", "date", "src_iv", *features.DAILY_STATE_FIELDS]),
 }
 
 
@@ -31,12 +33,11 @@ def _refuse(reason, message):
     return errors.fail("CONTRACT_MISMATCH", message, details={"reason": reason})
 
 
-def _file_sha256(path):
-    return hashlib.sha256(Path(path).read_bytes()).hexdigest()
-
-
-def _as_date(frame):
-    return frame if frame.empty else frame.rename(columns={"event_date": "date"})
+def _file_sha256(path, name):
+    try:
+        return file_sha256(path, max_bytes=MAX_FILE_BYTES)
+    except (OSError, ValueError) as exc:
+        raise _refuse(f"{name}_unreadable", f"{path}: {exc}") from None
 
 
 def _keyed(frame, date_col, by):
@@ -44,12 +45,6 @@ def _keyed(frame, date_col, by):
     dates = pd.to_datetime(frame[date_col])
     keyed = frame.assign(ticker=frame["ticker"].astype(str), _y=dates.dt.year, **{date_col: dates})
     return keyed.sort_values(by, kind="stable").drop(columns="_y").reset_index(drop=True)
-
-
-def _panel(frame):
-    dated = frame.assign(date=pd.to_datetime(frame["date"]))
-    featured = add_quote_indicators(add_absolute_features(dated))
-    return featured.sort_values(["ticker", "date"]).reset_index(drop=True)
 
 
 def _crush(panel, events, daily):
@@ -69,11 +64,11 @@ def stand_in_models(events, daily):
         frame = implied_t1.build_dataset(
             window, panel=panel, daily=day, decision_days=(tier4.IM_T1_HORIZON,)
         )
-        return _as_date(frame)
+        return frame.rename(columns={"event_date": "date"})
 
     def runup_prepare(panel):
         frame = runup_move.build_dataset(window, panel=panel, daily=day, horizon=runup_move.HORIZON)
-        return _as_date(frame)
+        return frame.rename(columns={"event_date": "date"})
 
     implied = dataclasses.replace(tier4.im_t1_feature_model(), prepare=implied_prepare)
     runup = dataclasses.replace(tier4.runup_move_feature_model(), prepare=runup_prepare)
@@ -113,10 +108,9 @@ def _read(repository, snapshot, name, cols):
 def build(repository, snapshot, *, log):
     """``(tier4 frame, binding)`` for ``snapshot``, reading only the three inputs."""
     checked = {name: _check(repository, snapshot, name) for name in TABLES}
-    if not Path(paths.GSPC_DAILY).exists():
-        raise _refuse("calendar_missing", f"{paths.GSPC_DAILY} is missing")
     calendar.trading_calendar.cache_clear()
-    calendar_sha = _file_sha256(paths.GSPC_DAILY)
+    outside = {"calendar": paths.GSPC_DAILY, "registry": registry.REGISTRY_PATH}
+    before = {name: _file_sha256(path, name) for name, path in outside.items()}
     frames = {}
     with stage("read"):
         for name, (rows, cols, _) in checked.items():
@@ -126,7 +120,10 @@ def build(repository, snapshot, *, log):
     decision("tier4", f"peak RSS {getrusage(RUSAGE_SELF).ru_maxrss} kB after read")
     if frames["feature_panel"].duplicated(["ticker", "date"]).any():
         raise _refuse("duplicate_keys", "feature_panel key repeats")
-    panel = _panel(frames["feature_panel"])
+    # Mirrors legacy load_panel(): dates, absolute features, quote indicators, key order.
+    dated = frames["feature_panel"].assign(date=pd.to_datetime(frames["feature_panel"]["date"]))
+    panel = features.add_quote_indicators(features.add_absolute_features(dated))
+    panel = panel.sort_values(["ticker", "date"]).reset_index(drop=True)
     events = _keyed(frames["earnings_events"], "event_date", ["_y", "event_id"])
     daily = _keyed(frames["daily_market"], "date", ["ticker", "date"])
     models = stand_in_models(events, daily)
@@ -135,15 +132,16 @@ def build(repository, snapshot, *, log):
         frame = tier4.normalize(
             tier4.build_forecasts(panel, models=models, tier3_snapshot=panel_sha, log=log)
         )
-    if _file_sha256(paths.GSPC_DAILY) != calendar_sha:
-        raise _refuse("calendar_changed", "the calendar changed during the build")
+    for name, path in outside.items():
+        if _file_sha256(path, name) != before[name]:
+            raise _refuse(f"{name}_changed", f"the {name} file changed during the build")
     decision("tier4", f"peak RSS {getrusage(RUSAGE_SELF).ru_maxrss} kB after build")
     binding = {
         "snapshot_id": snapshot.snapshot_id,
         "table_manifest_hashes": {n: snapshot.table_versions[n].manifest_hash for n in TABLES},
         "panel_object_sha256": panel_sha,
-        "registry_sha256": _file_sha256(registry.REGISTRY_PATH),
-        "calendar_sha256": calendar_sha,
+        "registry_sha256": before["registry"],
+        "calendar_sha256": before["calendar"],
         "models": {p: m.model_id for p, m in models.items()},
     }
     return frame, binding

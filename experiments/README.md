@@ -1048,13 +1048,15 @@ is replaced, so it reads the snapshot instead of the legacy store. `earnings_eve
 (event year, then `event_id`), because the implied-move and run-up fits depend on row order. It reads only
 `feature_panel`, `earnings_events` and `daily_market`.
 
-**One input is outside the snapshot.** The trading calendar is the legacy `data/raw/polygon/gspc_daily.csv`
-(`paths.GSPC_DAILY`), reloaded for each build and bound by hash.
+**Two files are read from outside the snapshot** (besides the installed code): the legacy trading calendar
+(`paths.GSPC_DAILY`) and the model registry (`registry.REGISTRY_PATH`). Each must be a regular, non-symlink file of at
+most 16 MiB; each is hashed before use, bound in `binding` and re-hashed after the build.
 
 **Refusals** are `DataError` `CONTRACT_MISMATCH` with `details.reason`, in this order: for each table in turn
-`table_missing`, `column_missing`, `table_too_large`, `panel_fragments` (all before any table read); then
-`calendar_missing`; after reads `incomplete_read` and `duplicate_keys`; after the build `calendar_changed`. Other data
-errors and `tier4.Tier4Error` propagate. No partial result is returned.
+`table_missing`, `column_missing` (`feature_panel` needs every column a producer reads), `table_too_large`,
+`panel_fragments`; then `calendar_unreadable` and `registry_unreadable` (all before any table read); after reads
+`incomplete_read` and `duplicate_keys`; after the build `calendar_changed` or `registry_changed`. Other data errors and
+`tier4.Tier4Error` propagate. No partial result is returned.
 
 `binding` holds `snapshot_id`, `table_manifest_hashes` (the three tables), `panel_object_sha256` (also each row's
 `tier3_snapshot`), `registry_sha256`, `calendar_sha256` and `models` (producer to model id).
