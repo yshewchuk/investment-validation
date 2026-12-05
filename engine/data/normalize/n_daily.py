@@ -14,6 +14,8 @@ Unit handling, all applied here and nowhere else:
 """
 from __future__ import annotations
 
+import sys
+import time
 from functools import lru_cache
 from pathlib import Path
 from typing import Iterable, Iterator
@@ -28,6 +30,7 @@ from engine.data.normalize.common import (
     mcap_to_usd,
     read_gz_json,
 )
+from engine.memprobe import rss_bytes
 
 __all__ = [
     "SUMMARY_FIELDS",
@@ -124,9 +127,24 @@ class _CompactRows:
             }
 
 
+#: Seconds between ``[daily index]`` progress lines while consuming responses.
+_PROGRESS_INTERVAL_S = 30.0
+
+
+def _daily_index_log(message: str) -> None:
+    """One ``[daily index]`` line on stderr, with the current RSS appended."""
+    rss = rss_bytes() / 1e9
+    print(f"[daily index] {message} rss={rss:.2f}G", file=sys.stderr, flush=True)
+
+
 @lru_cache(maxsize=1)
 def fetch_daily_index() -> dict[str, dict[str, _CompactRows]]:
     """Index the fetch store's MARKET-WIDE summaries/cores rows by ticker.
+
+    Each row keeps only the :data:`SOURCE_COLUMNS` of its kind (the columns
+    :func:`normalize_frames` and :func:`count_daily_dates` read), keyed by the
+    ticker, so the ``ticker`` field itself is not stored. Anyone who starts
+    reading a new raw column must add it to ``SOURCE_COLUMNS``.
 
     On a fresh machine this is the *only* source of daily data: the legacy
     per-ticker trees do not exist, and the restore path re-pulls through the
@@ -157,9 +175,25 @@ def fetch_daily_index() -> dict[str, dict[str, _CompactRows]]:
     """
     from engine.data.normalize.fetch_store import iter_orats_rows
 
+    started = time.monotonic()
+    responses = 0
+    rows_indexed = 0
     index: dict[str, dict[str, _CompactRows]] = {}
     for endpoint, kind in (("hist/summaries", "summaries"), ("hist/cores", "cores")):
+        wanted = frozenset(SOURCE_COLUMNS[kind])
+        _daily_index_log(f"start {endpoint}")
+        last_log = time.monotonic()
         for source in iter_orats_rows(endpoint, order_by_fetched_at=True):
+            responses += 1
+            now = time.monotonic()
+            if now - last_log >= _PROGRESS_INTERVAL_S:
+                last_log = now
+                elapsed = now - started
+                _daily_index_log(
+                    f"{endpoint} responses={responses} rows={rows_indexed}"
+                    f" elapsed={elapsed:.0f}s"
+                    f" responses/s={responses / elapsed:.2f}"
+                )
             # A response fetched for ONE ticker is fetched back on demand.
             if (source.params or {}).get("ticker"):
                 continue
@@ -172,10 +206,15 @@ def fetch_daily_index() -> dict[str, dict[str, _CompactRows]]:
                 if parts is None:
                     parts = {"summaries": _CompactRows(), "cores": _CompactRows()}
                     index[key] = parts
-                parts[kind].append(row)
+                parts[kind].append({k: v for k, v in row.items() if k in wanted})
+                rows_indexed += 1
     for parts in index.values():
         for rows in parts.values():
             rows.freeze()
+    _daily_index_log(
+        f"done tickers={len(index)} rows={rows_indexed}"
+        f" elapsed={time.monotonic() - started:.0f}s"
+    )
     return index
 
 
