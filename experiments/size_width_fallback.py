@@ -67,6 +67,13 @@ class FallbackSweep(Sweep):
         self.factors, self.bands = {n: admit_k(factors[n]) for n in sv.NAMES}, {n: band_range(body, n, phi) for n in sv.NAMES}
         self.trials = size_width_history.RecordLog(self.spool)
 
+    @classmethod
+    def scorer(cls, factors, bands, phi, pricing):
+        """A scoring-only sweep for a worker: the parent's factors and bands as given, no receipt read, no trials spool."""
+        self = cls.__new__(cls); Sweep.__init__(self, pricing=pricing)
+        self.factors, self.bands, self.phi, self.trials = factors, bands, phi, []
+        return self
+
     def _frames(self, chunk, events, sims, name):
         k = self.factors[name]
         frame = self.pricing.score_events(chunk, scaled(events, k), sims, name, alpha=ALPHA)

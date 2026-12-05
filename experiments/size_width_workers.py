@@ -1,6 +1,7 @@
 """EXP-189 #3468: per-month simulate and candidate scoring in a worker pool, consumed in month order by the parent.
 ``scored`` yields ``(chunk, events, output, ready)``; ``ready`` is ``{"sims", "frames"}`` from a worker, or ``{}`` where the parent scores the month. Scratch is removed when it ends.
-``swept`` (#3499) runs whole fake draws one per task, each draw's months serial in its worker; a draw that fails in a worker is recomputed in the parent."""
+``swept`` (#3499) runs whole fake draws one per task, each draw's months serial in its worker; a draw that fails in a worker is recomputed in the parent.
+The anchor is one more swept task (#3524); ``scored(scorers=)`` also scores the inner width_flex months, one frames/trials pair per scorer, in the pool."""
 import contextlib
 import os
 import pickle
@@ -53,15 +54,15 @@ def _pricing(recipe):
 def _recipe(pricing):
     return (type(pricing.fills), pricing.fills.quotes._plan, pricing.fills.quotes._model, getattr(pricing.fills, "model", None)) if size_width_f_rows.is_f(pricing) else ("sv" if pricing is sv else None)
 
-def _init(pool_for, ks, names, recipe):
-    """Worker initializer: the pricing (current, or F on an entry-only quote adapter) and the scoring sweep, once per process."""
+def _init(pool_for, ks, names, recipe, scorers=None):
+    """Worker initializer: the pricing (current, or F on an entry-only quote adapter) and the scoring sweeps (``scorers(pricing)`` when given), once per process."""
     pricing, fills = _pricing(recipe)
-    _STATE.update(pricing=pricing, sweep=Sweep(ks, names, pricing=pricing), pool_for=pool_for, fills=fills, chunk=(None, None, None))
+    _STATE.update(pricing=pricing, sweeps=scorers(pricing) if scorers is not None else [Sweep(ks, names, pricing=pricing)], own=scorers is not None, pool_for=pool_for, fills=fills, chunk=(None, None, None))
 
 def _task(month_path):
-    """``("ok", sims, frames, memo)`` for one month payload, or ``("error", exception class name)``."""
+    """``("ok", sims, [(frames, trials) per sweep], memo)`` for one month payload, or ``("error", exception class name)``."""
     try:
-        pricing, sweep, fills = _STATE["pricing"], _STATE["sweep"], _STATE["fills"]
+        pricing, sweeps, fills, own = _STATE["pricing"], _STATE["sweeps"], _STATE["fills"], _STATE["own"]
         chunk_path, events = _read(month_path)
         if _STATE["chunk"][0] != chunk_path: _STATE["chunk"] = (chunk_path, *_read(chunk_path))  # re-read only when the path changes
         _, chunk, entry, _ = _STATE["chunk"]
@@ -69,8 +70,12 @@ def _task(month_path):
         pool = _STATE["pool_for"](pd.to_datetime(events["event_date"]).dt.to_period("M").iloc[0].start_time)
         sims = pricing.simulate(chunk, events, pool, draws=pnl_sim.DRAWS)
         kept = events[np.array([sims.get(str(e)) is not None for e in events["event_id"]], dtype=bool)]  # as Sweep.add_month filters
-        frames = {name: sweep._frames(chunk, kept, sims, name) for name in sweep.names}
-        return ("ok", sims, frames, dict(fills._memo) if fills is not None else None)
+        each = []
+        for sweep in sweeps:
+            if own: sweep.trials = []
+            frames = {name: sweep._frames(chunk, kept, sims, name) for name in sweep.names}
+            each.append((frames, sweep.trials if own else []))
+        return ("ok", sims, each, dict(fills._memo) if fills is not None else None)
     except Exception as exc:  # the refusal classes do not all pickle: the parent recomputes the month and raises its own
         return ("error", type(exc).__name__)
 
@@ -85,17 +90,19 @@ def _write(months, scratch, fills, name):
     _log(f"{name} payloads end months={len(meta)} MiB={total / 2**20:.1f} elapsed={time.monotonic() - started:.1f}s rss={_rss_mib():.0f}MiB")
     return meta
 
-def scored(months, sweep, pool_for, parallel, name):
+def scored(months, sweep, pool_for, parallel, name, scorers=None):
     """(chunk, events, output, ready) per month, in order. ``parallel`` None or one worker passes every month through with ``ready`` {}.
-    Otherwise a pool of ``parallel`` workers scores the months; a month that failed in a worker is passed through."""
+    Otherwise a pool of ``parallel`` workers scores the months; ``ready`` is {"sims", "frames"}, or with ``scorers`` (picklable ``scorers(pricing) -> [sweep]``)
+    {"sims", "each"} with one (frames, trials) per sweep. A month that failed in a worker is passed through."""
     if parallel is None or (type(parallel["workers"]) is int and parallel["workers"] == 1):
         for chunk, events, output in months: yield chunk, events, output, {}
         return
+    admit_pricing(sweep.pricing)
     fills = sweep.pricing.fills if size_width_f_rows.is_f(sweep.pricing) else None
     with _scratch(): tmp = tempfile.TemporaryDirectory(prefix="exp189-workers-")
     with tmp as scratch:
         meta = _write(months, scratch, fills, name)
-        results = ordered_map(_task, [m[1] for m in meta], name=name, initializer=_init, initargs=(pool_for, sweep.ks, sweep.names, _recipe(sweep.pricing)), **parallel)
+        results = ordered_map(_task, [m[1] for m in meta], name=name, initializer=_init, initargs=(pool_for, sweep.ks, sweep.names, _recipe(sweep.pricing), scorers), **parallel)
         loaded_path, chunk = None, None
         try:
             for index, ((output, month_path, chunk_path), result) in enumerate(zip(meta, results, strict=True)):
@@ -109,7 +116,7 @@ def scored(months, sweep, pool_for, parallel, name):
                 if fills is not None:
                     if fills._chunk is not chunk: fills._chunk, fills._memo = chunk, {}
                     fills._memo.update(result[3])
-                yield chunk, events, output, {"sims": result[1], "frames": result[2]}
+                yield chunk, events, output, ({"sims": result[1], "each": result[2]} if scorers is not None else {"sims": result[1], "frames": result[2][0][0]})
         finally:
             results.close()  # no worker outlives the generator
 
@@ -119,11 +126,15 @@ def admit(parallel):
     ordered_map(abs, (), name="workers admission", **parallel)
     return parallel["workers"] > 1
 
+def admit_pricing(pricing):
+    """Refuses a pricing the workers cannot rebuild (F, ``sv`` or the current PRICING); called before any scratch."""
+    if not (size_width_f_rows.is_f(pricing) or pricing is sv or pricing is size_width_pricing.PRICING):
+        raise fail("INVALID_EXPERIMENT_SPEC", "workers cannot rebuild this pricing", details={"reason": "workers_pricing"})
+
 def swept(months, run, items, pricing, parallel, name):
     """``run(months, item, pricing)`` per item, in item order; with workers > 1 each item is one pool task over scratch copies of ``months``, which must be re-iterable (a worker failure is recomputed here)."""
     if not admit(parallel): yield from (run(months, item, pricing) for item in items); return
-    if not (size_width_f_rows.is_f(pricing) or pricing is sv or pricing is size_width_pricing.PRICING):
-        raise fail("INVALID_EXPERIMENT_SPEC", "workers cannot rebuild this pricing", details={"reason": "workers_pricing"})
+    admit_pricing(pricing)
     items = list(items)
     with _scratch(): tmp = tempfile.TemporaryDirectory(prefix="exp189-workers-")
     with tmp as scratch:

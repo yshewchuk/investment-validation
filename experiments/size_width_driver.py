@@ -191,9 +191,10 @@ def _inner(src, out, loaded):
             raise
         model, c = None, {"status": "smoke_no_fake", "calibration": None}
     else:
-        c = fake.run_fake(months, table, printed, model, sessions, out, inputs_hash, pricing=loaded.get("pricing", PRICING), on_counts=None if sweep.store is None else functools.partial(sweep.store.add_counts, "C"), parallel=loaded.get("parallel"), windows=windows)
+        c = fake.run_fake(months, table, printed, model, sessions, out, inputs_hash, pricing=loaded.get("pricing", PRICING), on_counts=None if sweep.store is None else functools.partial(sweep.store.add_counts, "C"), parallel=loaded.get("parallel"), windows=windows, anchor=True, on_anchor_counts=None if sweep.store is None else functools.partial(sweep.store.add_counts, "anchor"))
     _log(f"c_status={c['status']}")
-    anchor = {name: {str(k): v for k, v in row.items()} for name, row in fake.run_anchor(months, table, printed, sessions, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "anchor"), windows=windows).items()}
+    anchor_rows = c["anchor"] if "anchor" in c else fake.run_anchor(months, table, printed, sessions, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "anchor"), windows=windows)  # the pool scored it in run_fake when it ran
+    anchor = {name: {str(k): v for k, v in row.items()} for name, row in anchor_rows.items()}
     res = tuning.run_inner(sweep, out, inputs_hash, windows)
     results, spans, names = res["results"], period_spans(windows), inner_names(windows)
     by = {"production": {n: 1.0 for n in NAMES}, "A": tuning.factors("A", res["tuned"]["A"]), "B": tuning.factors("B", res["tuned"]["B"]),
@@ -204,8 +205,8 @@ def _inner(src, out, loaded):
     stats = {label: {w: _stats(sweep, by[label], spans[w]) for w in names} for label in by}
     bands = band.build_bands(flex.curves(res["tuned"]["B"], c["body"] if c["status"] == "ok" else None, anchor, tuning.MIN_TRADES))
     band.write_bands(out, bands, inputs_hash, tuning_label(windows))
-    flexed = flex.inner(by, ((chunk, events, output, _pool(table, labels, _period(events).start_time, windows)) for chunk, events, output in months),
-                        total, sweep, out, inputs_hash, sessions, loaded.get("pricing", PRICING), windows)
+    flexed = flex.inner(by, months, total, sweep, out, inputs_hash, sessions, loaded.get("pricing", PRICING), windows,
+                        pool_for=functools.partial(_pool, table, labels, windows=windows), parallel=loaded.get("parallel"))
     if sweep.store: sweep.store.close(inputs_hash, base._scope(ids))  # before the summary: a summary implies bound report inputs
     body = {"stage": "inner", "inputs_hash": inputs_hash, "scope": base._scope(ids), "smoke": ids is not None, "c_status": c["status"],
             "model": model, "calibration": c.get("calibration"), "anchor": anchor, "results": results, "stats": stats,
@@ -282,7 +283,7 @@ def _outer(src, out, loaded):
 
 def run(src, stage, out_dir, *, event_ids=None, prereg=size_width_prereg.require_preregistration, f_inputs=None, workers=1, worker_memory_bytes=None, memory_cap_bytes=None):
     """Run one stage and write its receipts under ``out_dir``; returns a JSON-safe summary. ``event_ids`` is an optional smoke set; ``f_inputs`` (``size_width_f_select.FInputs``: pins, quote reader, snapshot id) is required iff the spec selects F.
-    ``workers`` > 1 (inner stage only) scores the months in a process pool and runs the fake draws in it; the memory settings are admitted before anything is written."""
+    ``workers`` > 1 (inner stage only) scores the inner pricing and width_flex months in a process pool and runs the fake draws and the anchor in it; the memory settings are admitted before anything is written."""
     started = time.monotonic()
     _log(f"stage={stage} start rss={base._rss_mb():.0f}MB")
     receipt = prereg()
