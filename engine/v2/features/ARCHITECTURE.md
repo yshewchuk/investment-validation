@@ -94,7 +94,8 @@ anchor; `dist_fill_inputs` holds panel admission and `price_history_loader`.
 |---|---|
 | No `price_history` table | The loader factory refuses `CONTRACT_MISMATCH` |
 | Missing panel column, null ticker or date | Refuse `CONTRACT_MISMATCH` before any price read |
-| Ticker absent / under 300 rows / any non-finite or non-positive close | Stays NaN: `no_price_history` / `short_history` / `invalid_price` |
+| Ticker absent / under 300 rows (the legacy length gate) | Stays NaN: `no_price_history` / `short_history` |
+| Non-finite or non-positive close on or before the row's anchor bar | That row stays NaN: `invalid_price`; later bars never matter |
 | Fewer than 253 bars before the event | Both stay NaN: `insufficient_bars` |
 | Repository error | Propagates; nothing is returned |
 
@@ -353,6 +354,9 @@ Two source-free helpers; the column rules, null policy and lineage are specified
 - `calendar_features.calendar_features(session, event_date, prior_event_date=None)` (G4): `session` must be `AMC` or `BMO`, dates canonical ISO, and the prior date not after the event, else `CONTRACT_MISMATCH`; `cal_days_since_prior` is `None` without a prior date.
 
 Both import only `engine.v2.data.errors`; their consumer is `engine/v2/research` (`magnitude_panel_qualified`).
+
+`dist_fill_inputs` imports `engine.v2.contracts` (`PriceQuery`) and `engine.v2.data`
+(`errors`, `price_history_query`); `dist_fill` imports it and `runup_math`.
 
 ## Dependencies and callers
 

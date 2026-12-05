@@ -1,8 +1,6 @@
-"""Fill dist_high/dist_ema from price_history for tickers the legacy block missed.
+"""Fill dist_high/dist_ema from price_history for uncovered tickers (every legacy price cell NaN).
 
-An "uncovered" ticker has every row NaN in all LEGACY_PRICE_COLUMNS (no legacy source was
-usable). Only those are filled, via runup_math._price_features over price_history. Covered
-tickers and ret5/10/20 are never touched; abs_dist_ema is derived in engine/features.py.
+Filled via runup_math._price_features; covered tickers and ret5/10/20 are never touched.
 """
 from __future__ import annotations
 
@@ -27,26 +25,26 @@ def _peak_rss() -> str:
 
 
 def _refusal(px: pd.DataFrame | None) -> str | None:
-    """The status that blocks computing this ticker, or None when px is usable."""
+    """The status that blocks the whole ticker, or None when px is long enough to use."""
     if px is None:
         return "no_price_history"
-    if len(px) < MIN_SERIES_ROWS:
-        return "short_history"
-    closes = px["close_adj"].to_numpy(dtype=float)
-    return None if np.all(np.isfinite(closes) & (closes > 0)) else "invalid_price"
+    return "short_history" if len(px) < MIN_SERIES_ROWS else None
 
 
 def _fill_ticker(group: pd.DataFrame, px: pd.DataFrame | None):
-    """(status, price_asof, dist_high, dist_ema) for one uncovered ticker's rows."""
+    """(status, price_asof, dist_high, dist_ema) per row; a bad close taints rows anchored on/after it."""
     n = len(group)
     nan = np.full(n, np.nan)
     reason = _refusal(px)
     if reason is not None:
         return np.full(n, reason, dtype=object), np.full(n, _NAT), nan, nan.copy()
     feats = runup_math._price_features(group, px, group["date"].to_numpy(dtype="datetime64[ns]"))
-    ok = np.isfinite(feats["dist_high"]) & np.isfinite(feats["dist_ema"])
-    return (np.where(ok, "filled", "insufficient_bars").astype(object),
-            np.where(ok, feats["runup_asof"], _NAT),
+    closes = px["close_adj"].to_numpy(dtype=float)
+    bad = px["date"].to_numpy(dtype="datetime64[ns]")[~(np.isfinite(closes) & (closes > 0))]
+    tainted = feats["runup_asof"] >= min(bad, default=_NAT)
+    ok = np.isfinite(feats["dist_high"]) & np.isfinite(feats["dist_ema"]) & ~tainted
+    status = np.where(tainted, "invalid_price", np.where(ok, "filled", "insufficient_bars"))
+    return (status.astype(object), np.where(ok, feats["runup_asof"], _NAT),
             np.where(ok, feats["dist_high"], nan), np.where(ok, feats["dist_ema"], nan))
 
 
