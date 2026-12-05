@@ -123,7 +123,8 @@ shared with `loads_document`; duplicate names raise `DocumentError` without I/O.
 `experiments/distribution_trials.py` consumes `errors.DataError` to normalize retryable failures after a single-use claim; preclaim, read-only replay and nonretryable data failures preserve their native policy.
 
 `engine.v2.features` reads one pinned ticker/date window through `Repository`
-for the session-only daily-state input adapter.
+for the session-only daily-state input adapter; its `dist_fill_inputs` reads each
+uncovered ticker's full pinned `price_history` series under a required byte cap.
 
 `engine.v2.models.training` reads pinned D14 dataset inputs and typed refusals.
 

@@ -82,6 +82,29 @@ This module depends only on pandas, NumPy, and the sibling anchor helper.
 It performs no I/O, training, inference, or legacy import. `panel_row_inputs`
 calls it; the arithmetic alone does not change a nightly or board.
 
+### Missing dist fill (research stores)
+
+`dist_fill.fill_missing_dist(panel, prices_for)` returns a panel copy and one raw
+status row per row of each uncovered ticker: all of `dist_high`, `dist_ema`,
+`ret5`, `ret10`, `ret20` NaN on every row. Only uncovered `dist_high` and
+`dist_ema` cells can change, using the runup arithmetic and strict pre-event
+anchor; `dist_fill_inputs` holds panel admission and `price_history_loader`.
+
+| Condition | Outcome |
+|---|---|
+| `max_object_bytes` (required) not a positive integer | The loader factory refuses `QUERY_NOT_BOUNDED` |
+| No `price_history` table | The loader factory refuses `CONTRACT_MISMATCH` |
+| Missing panel column, null ticker, null or unparseable date | Refuse `CONTRACT_MISMATCH` before any price read |
+| Ticker absent / under 300 rows (the legacy length gate) | Stays NaN: `no_price_history` / `short_history` |
+| Non-finite or non-positive close on or before the row's anchor bar | That row stays NaN: `invalid_price`; later bars never matter |
+| Fewer than 253 bars before the event | Both stay NaN: `insufficient_bars` |
+| Fragment over the byte cap | `RESULT_LIMIT_EXCEEDED` propagates |
+| Repository error | Propagates; nothing is returned |
+
+Nothing is written, and the nightly does not call it. The latest series is one
+adjustment basis: capture refuses omitted live dates and versions every changed
+date, so unversioned dates equal the latest retrieval (within `CLOSE_ADJ_RTOL`).
+
 ## Inputs
 
 ### Pinned daily-state input boundary (implemented)
@@ -335,6 +358,9 @@ Two source-free helpers; the column rules, null policy and lineage are specified
 - `calendar_features.calendar_features(session, event_date, prior_event_date=None)` (G4): `session` must be `AMC` or `BMO`, dates canonical ISO, and the prior date not after the event, else `CONTRACT_MISMATCH`; `cal_days_since_prior` is `None` without a prior date.
 
 Both import only `engine.v2.data.errors`; their consumer is `engine/v2/research` (`magnitude_panel_qualified`).
+
+`dist_fill_inputs` imports `engine.v2.contracts` (`PriceQuery`) and `engine.v2.data`
+(`errors`, `price_history_query`); `dist_fill` imports it and `runup_math`.
 
 ## Dependencies and callers
 
