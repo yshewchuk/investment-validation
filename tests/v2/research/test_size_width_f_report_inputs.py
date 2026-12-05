@@ -392,7 +392,7 @@ def test_a_symlink_at_the_carried_path_refuses_even_to_a_correct_parquet(tmp_pat
     elsewhere = tmp_path / "elsewhere.parquet"
     os.replace(final, elsewhere)
     os.symlink(elsewhere, final)
-    assert ri._carried_matches(final, published) is False
+    assert ri.carried_matches(final, published) is False
     receipt_path = out / "receipts" / "report_inputs_inner.json"
     with pytest.raises(Refusal) as caught:
         ri.write(out, "inner", "H", "W", {"exits": ri.exit_flag_counts(_rows())}, parts={"carried": published})
@@ -407,7 +407,7 @@ def test_a_fifo_at_the_carried_path_refuses_without_hanging(tmp_path):
     stage.mkdir(parents=True)
     os.mkfifo(stage / "carried.parquet")  # no writer: a blocking open would hang the test
     part = {"sha256": "0" * 64, "rows": 1, "bytes": 1}
-    assert ri._carried_matches(stage / "carried.parquet", part) is False
+    assert ri.carried_matches(stage / "carried.parquet", part) is False
     receipt_path = out / "receipts" / "report_inputs_inner.json"
     with pytest.raises(Refusal) as caught:
         ri.write(out, "inner", "H", "W", {"exits": ri.exit_flag_counts(_rows())}, parts={"carried": part})
@@ -440,6 +440,6 @@ def test_a_carried_part_larger_than_the_size_cap_is_refused(tmp_path, monkeypatc
     out = tmp_path / "out"
     published = ri.publish(out, "inner", "carried", _rows())
     carried = out / "report_inputs" / "inner" / "carried.parquet"
-    assert ri._carried_matches(carried, published) is True  # control: the cap is not hit at the real size
+    assert ri.carried_matches(carried, published) is True  # control: the cap is not hit at the real size
     monkeypatch.setattr(ri.decisions, "MAX_DECISIONS_BYTES", published["bytes"] - 1)  # only the carried check sees this cap
-    assert ri._carried_matches(carried, published) is False
+    assert ri.carried_matches(carried, published) is False

@@ -1,6 +1,7 @@
 """EXP-189 inner stage resume (#3473, slice 1): the inner pricing pass commits each month under ``<out>/resume/inner_pricing/``, so a rerun in the same out-dir skips the committed months.
 Per month: a pickled state (the sweep's new scored, taken and declined frames, deviation rows, declined counts, priced, unavailable and arm E choices) and a receipt, written last, binding its sha256, inputs, scope, code and month.
-Failures: a changed binding or month refuses resume_binding_changed; a gap, truncated, altered or symlinked state refuses resume_state_invalid before any unpickling; an unwritable state refuses resume_state_unwritable. Current pricing only: F runs are slice 2 (#3572)."""
+F runs (a store from size_width_f_store) are checkpointed too: the state adds the month's report-input part metadata, exit-flag counts, part number and exit coverage. A restored month whose published part is missing or altered refuses resume_state_invalid before any month is computed. The fake draws, the anchor and width_flex still recompute.
+Failures: a changed binding or month refuses resume_binding_changed; a gap, truncated, altered or symlinked state refuses resume_state_invalid before any unpickling; an unwritable state refuses resume_state_unwritable."""
 import hashlib
 import itertools
 import os
@@ -66,22 +67,26 @@ class Checkpoint:
 
     def _snapshot(self):  # the log lengths after the last save or restore: a month's new frames are those past the marks
         s = self._sweep
-        return {**{name: {k: len(log) for k, log in getattr(s, name).items()} for name in LOGS}, "deviation": s.deviation.spooled()}
+        return {**{name: {k: len(log) for k, log in getattr(s, name).items()} for name in LOGS}, "deviation": s.deviation.spooled(),
+                "store": None if s.store is None else s.store.mark()}
 
     def _state(self):
         s, marks = self._sweep, self._marks
         logs = {name: {k: [log[i] for i in range(marks[name].get(k, 0), len(log))] for k, log in getattr(s, name).items()} for name in LOGS}
         return {**logs, "deviation": s.deviation.rows_from(marks["deviation"]), "declined": s.declined, "priced": s.priced,
-                "unavailable": s.unavailable, "choices": s.fresh_choices}
+                "unavailable": s.unavailable, "choices": s.fresh_choices, "f": None if s.store is None else s.store.since(marks["store"])}
 
     def _apply(self, state):
         s = self._sweep
+        if s.store is not None and (bad := s.store.altered(state["f"])):  # before any mutation: a missing or altered part refuses here
+            raise _refuse("resume_state_invalid", f"resume report-input part {', '.join(bad)} is missing or altered")
         for name in LOGS:
             for key, frames in state[name].items():
                 log = getattr(s, name).setdefault(key, size_width_history.FrameLog(s.spool))
                 for frame in frames: log.append(frame)
         s.deviation.extend(state["deviation"])
         s.declined, s.priced, s.unavailable = state["declined"], state["priced"], state["unavailable"]
+        if s.store is not None: s.store.replay(state["f"])
         self._marks = self._snapshot()
 
     def save(self, events, output):

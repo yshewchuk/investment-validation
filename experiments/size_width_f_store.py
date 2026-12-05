@@ -8,6 +8,7 @@ Model A (an F store with a model) adds constants_id and variant to legs_ and tak
 Its other exit concession inputs are the existing proceeds_F, debit_F, exit_value_at_v, excluded_rung3, excluded_unpriceable and the legs' eff_bid, eff_ask, c_buy, c_sell, status."""
 import sys
 import time
+from pathlib import Path
 
 import pandas as pd
 
@@ -130,3 +131,16 @@ class Store:
             tables["anchor_c_nontrades"] = pd.concat([ri.merge_counts(self.arm_counts[a]).assign(draws=len(self.arm_counts[a])) for a in sorted(self.arm_counts)],
                                                      ignore_index=True)[_NONTRADE_OUT]
         ri.write(self.out, self.stage, inputs_hash, scope, tables, parts=self.parts)
+
+    def mark(self): return len(self.parts), len(self.flags), self.quotes.mark()
+
+    def since(self, mark):
+        """The parts, flags, part number and quote state added since ``mark``: one month's report-input state for the checkpoint."""
+        return {"parts": dict(list(self.parts.items())[mark[0]:]), "flags": self.flags[mark[1]:], "n": self.n, "quotes": self.quotes.since(mark[2])}
+
+    def replay(self, state):
+        self.parts.update(state["parts"]); self.flags.extend(state["flags"]); self.n = state["n"]; self.quotes.replay(state["quotes"])
+
+    def altered(self, state):
+        """The names of a state's parts whose published file is missing or does not match its metadata (the check ``ri.write`` applies at close)."""
+        return [name for name, part in state["parts"].items() if not ri.carried_matches(Path(self.out) / "report_inputs" / self.stage / f"{name}.parquet", part)]

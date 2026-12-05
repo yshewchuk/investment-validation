@@ -15,19 +15,15 @@ from experiments import size_pnl_readers as readers
 from experiments import size_pnl_receipts as receipts
 from experiments import size_width_deviation as deviation
 from experiments import size_width_driver as driver
-from experiments import size_width_f_select as sel
 from experiments import size_width_fake as fake
 from experiments import size_width_pricing
 from experiments import size_width_resume as resume
 from experiments import size_width_workers as workers_mod
 from experiments.size_pnl_shortvol import Refusal
 from tests.v2.research import test_size_pnl_driver as pnl
-from tests.v2.research import test_size_width_f_quotes as qt
-from tests.v2.research import test_size_width_f_run as fr
 from tests.v2.research import test_size_width_workers as wk
 from tests.v2.research.test_size_width_driver import NAME, _m0_key, _scores
-from tests.v2.research.test_size_width_f_run import bounded, registered_windows, stubbed  # noqa: F401 (autouse and stub fixtures)
-from tests.v2.research.test_size_width_spool import IDS as SPOOL_IDS, _world, m0  # noqa: F401 (m0 is a fixture)
+from tests.v2.research.test_size_width_f_run import bounded, registered_windows  # noqa: F401 (autouse fixtures)
 
 CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
 SCHEDULE = {"E1": "2023-06-10", "E2": "2023-09-12", "E3": "2023-11-08", "E4": "2024-02-07", "E5": "2024-08-07"}  # E1 is burn-in (before 2023-07-01)
@@ -305,16 +301,7 @@ def test_a_symlinked_state_refuses_resume_state_invalid_before_unpickling(tmp_pa
     _refused(src, out, "resume_state_invalid", seen)
 
 
-# ---- F runs and unwritable state ----------------------------------------------------------------------
-
-def test_an_f_inner_run_writes_nothing_under_resume(tmp_path, monkeypatch, m0, stubbed, capsys):
-    frames, pins, src = _world(tmp_path, monkeypatch)
-    out = tmp_path / "out"
-    inputs = sel.FInputs(pins, qt._reader(qt._base(frames), []), "snap-1")
-    driver.run(src, "inner", out, event_ids=SPOOL_IDS, prereg=lambda: fr._receipt(fr._fill(pins)), f_inputs=inputs)
-    assert not (out / "resume").exists()
-    assert "resume: not available for an F run (#3572)" in capsys.readouterr().err
-
+# ---- unwritable state ----------------------------------------------------------------------
 
 def test_a_resume_path_that_is_a_regular_file_refuses_resume_state_unwritable(tmp_path, monkeypatch, m0s, history):
     _use(monkeypatch)
