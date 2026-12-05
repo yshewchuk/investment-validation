@@ -459,20 +459,17 @@ The text of each amendment is its entry in `spec.yaml`; this section indexes the
 
 [`EXP-192`](../experiments/EXP-192_size_quantile_move_wide/spec.yaml) is a new id that widens **Stage A only** to the backfilled years ([widening design](experiment_widening_design.md), sections 5, 6 and 8, row P1; section 9 defaults Q5 and Q7). EXP-190, its spec and its results are unchanged. Stage B (section 6) is not widened.
 
-For EXP-192 only, where sections 1-5 and 7-10 differ from its spec, the spec rules. v14 reads as the sealed, unrun v15 (pre-selection binding, so B3 is `not_testable`, `selection_absent`). The 2023H2-2025 periods read as `Y0`H2, then each year to 2025, from the spec's `windows` block. With `n` quarters, "8 of 10" reads `ceil(0.8 n)` and "5 of 10" reads `ceil(0.5 n)`. Amendment A1 is not carried (13.4).
+For EXP-192 only, where sections 1-5 and 7-10 differ from its spec, the spec rules. v14 reads as the sealed, unrun v15 (pre-selection binding, so B3 is `not_testable`, `selection_absent`). The 2023H2-2025 periods read as `Y0`H2, then each year to 2025, from the spec's `windows` block. With `n` quarters, "8 of 10" reads `ceil(0.8 n)` and "5 of 10" reads `ceil(0.5 n)`. The scored-share floor is 0.64, not 0.80 (13.4). Amendments A1 and A1d are not carried.
 
-**End-to-end path.** This part adds the spec, the input at the head of guard → runner → report. The windowed code is already merged (W5, W6, W7, W9), so no production code changes. Failure semantics are the spec's `failure_semantics` (R1-R6). Until `windows` and `preregistered_at` are filled, the runner refuses `windows_invalid` and a matching PLANNED row would refuse `preregistered_at_missing`. Without a row the guard refuses `planned_row_missing`, which stops the runner first.
+**End-to-end path.** This part adds the spec, the input at the head of guard → runner → report, and makes the runner read the scored-share floor from `stage_a.min_scored_share` (a number above 0 and at most 1, else `windows_invalid`; EXP-190 keeps 0.80 and its outputs). The windowed code is already merged (W5, W6, W7, W9). Failure semantics are the spec's `failure_semantics` (R1-R6). Until `windows` and `preregistered_at` are filled, the runner refuses `windows_invalid` and a matching PLANNED row would refuse `preregistered_at_missing`. Without a row the guard refuses `planned_row_missing`, which stops the runner first.
 
 **Stored artifacts** keep their schemas. W0a writes `coverage.json` (`widen_coverage.v1`) and W0b `tier4_oos.json` (`tier4_oos.v1`); the spec's `check_receipts` records both hashes, which no code reads. The runner writes `run_inputs.json` (`size_quantile_run_inputs.v2`, which stores the Y0 report as `y0`), `fits/`, `smoke_record.json` (`size_quantile_smoke.v1`) and `stage_a_report.json`. The pre-registration `y0_report.json` below is printed output, not a run artifact.
 
 ### 13.1 Checks
 
-None of these has a result here. **Two cannot produce all their numbers with merged code:**
+None of these has a result here. W0a's forecast and crush-label counts (#3443) and W0b's last stage (#3441) are merged.
 
-- **W0a** counts chain shares only. The joint tier-4 forecast and crush-label counts are unbuilt (#3217).
-- **W0b** has no `v2_equality` stage, so a clean run is `incomplete` (exit 3) and never `pass` (#3219).
-
-Both must be built and merged first. This PR stays a draft until then.
+**Dependency: the new tier-4 version (#3538, user 2026-12-05).** `production_hash` binds the `tier4_forecasts` version that #3538 rebuilds with the dist features from `price_history`, not the current sealed table. Merged code reads that table from the sealed search's own snapshot and refuses any other hash. So the sealed v15 panel and `CFG` must sit on a snapshot that holds the new version, or code must change; #3538 settles which. Steps 2-4 run on that snapshot, and this PR stays a draft until then.
 
 Run the steps in this order, in the foreground, one heavy job at a time, never beside the nightly. `CFG` is the chain's v15 sources config (`config15.json`) and `OUT` a new directory. Steps 2-4 run from a clean worktree holding this spec.
 
@@ -493,6 +490,8 @@ python3 tools/bounded_run.py --heavy --cores 8 --max-rss-gb 6.5 -- \
   --snapshot-id "$(key snapshot_id)" --out "$OUT/tier4_oos.json"
 sha256sum "$OUT/tier4_oos.json"
 ```
+
+   W0b exits 0 on `pass`, 1 on `fail` and 2 when refused. If the table's contract lacks the model-id or fold-start columns, add `--legacy-tier4 FILE --legacy-tier4-sha256 HEX`, both pinned to the legacy table the new version was built beside.
 
 4. **Y0 report** (a library call; it fits nothing). A refusal such as `y0_none` leaves an empty file and stops the order.
 
@@ -523,7 +522,7 @@ print(json.dumps({**report, "plan_id": sealed["plan"]["plan_id"], "panel_id": se
 
 | Spec field | Placeholder | Value from |
 | --- | --- | --- |
-| `pinned_inputs.snapshot_id`, `.crush_snapshot_id`, `.production_hash` | TBD-from-chain | the same keys of `$CFG` (`key NAME`, step 3) |
+| `pinned_inputs.snapshot_id`, `.crush_snapshot_id`, `.production_hash` | TBD-from-chain | the same keys of `$CFG` (`key NAME`, step 3); `production_hash` must be #3538's new table |
 | `pinned_inputs.plan_id`, `.panel_id` | TBD-from-chain | step 4: `plan_id`, `panel_id` (its `snapshot_id` must equal `$CFG`'s) |
 | `pinned_inputs.sealed_binding` | TBD-from-chain | step 4: `sealed_binding` |
 | `windows.data_start`, `.emit_from` | TBD-from-chain | step 4 `y0`: `Y0-01-01`, `Y0-07-01` |
@@ -538,9 +537,9 @@ Quarter thresholds follow from `n`: `ceil(0.8 n)` and `ceil(0.5 n)`. Filling the
 
 ### 13.3 Coverage and look-ahead results
 
-Print the coverage rows with `jq '.years' "$OUT/coverage.json"` (step 2), the Y0 rows with `jq '.years' "$OUT/y0_report.json"` (step 4), and W0b with `jq '{status, row_checks, refit: (.refit | map_values({failed_years, late_labels_by_year}))}' "$OUT/tier4_oos.json"` (step 3). The forecast and crush columns need #3217, which also names their fields.
+Print the coverage rows with `jq '.years' "$OUT/coverage.json"` (step 2), the Y0 rows with `jq '.years' "$OUT/y0_report.json"` (step 4), and W0b with `jq '{status, row_checks, refit: (.refit | map_values({failed_years, late_labels_by_year}))}' "$OUT/tier4_oos.json"` (step 3).
 
-| Year | W0a events, chain share | W0a chain + both forecasts | W0a + crush label | Y0 rule passes | W0b both forecasts |
+| Year | W0a `events`, `chain_share` | W0a `forecast_share` | W0a `crush_label_share` | Y0 rule passes | W0b both forecasts |
 | --- | --- | --- | --- | --- | --- |
 | 2016 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-chain | TBD-from-W0b |
 | 2017 | TBD-from-W0a | TBD-from-W0a | TBD-from-W0a | TBD-from-chain | TBD-from-W0b |
@@ -555,13 +554,25 @@ Print the coverage rows with `jq '.years' "$OUT/coverage.json"` (step 2), the Y0
 
 W0b also covers 2015 stored rows (Q10 default).
 
-### 13.4 Open question for the user (blocks leaving draft)
+### 13.4 User decisions and the open question
 
-**Which scored-share denominator does the 0.80 floor use?** The widening design keeps rules it does not name, and does not name Amendment A1. Under the original denominator (all admitted events), EXP-190's shares were 0.69, 0.73 and 0.78, every gap B0's (A1's evidence), so Stage A was not testable. The widened store's shares are unmeasured, and B0 needs both stored forecasts (#3154).
+**2026-12-01**, before any widened numbers were seen: `chain_share_min` stays 0.45; the scored share keeps the **original denominator** (all admitted events); `selection_binding` stays `pre_selection`, and EXP-192 does not wait for the v15 search; the nightly is held while the full Stage A run needs the box.
 
-| Option | For | Against |
+**2026-12-05, post-hoc:** `min_scored_share` is **0.64**, lowered from 0.80 after the coverage evidence below was seen. EXP-190 keeps 0.80. The numbers are a supervisor measurement of the yearly B0-scorable share, which no code here reproduces.
+
+| Year | Current sealed tier-4 | Upper-bound ceiling after #3538 |
 | --- | --- | --- |
-| **(a)** Original, as this draft states | The registered rule; merged code; no new post-hoc choice | If the B0 gaps remain, one scored period under 0.80 makes the arm `not_testable`, and widening adds periods; the long run could give no verdict |
-| **(b)** A1's: events B0 scored | The floor measures the arm's own abstention; a verdict is likelier | Chosen after A1's result; needs a code slice in the Stage A runner, merged before registration (A1's re-read is pinned to one stored run) |
+| 2016 | 0.590 | **0.636** (below 0.64) |
+| 2017 | 0.630 | 0.694 |
+| 2018 | 0.633 | 0.701 |
+| 2019 | 0.644 | 0.712 |
+| 2020 | 0.585 | **0.643** (marginal) |
+| 2021 | 0.600 | 0.660 |
+| 2022 | 0.636 | 0.699 |
+| 2023 | 0.693 | 0.757 |
+| 2024 | 0.708 | 0.778 |
+| 2025 | 0.730 | 0.803 |
 
-Owner's judgement: answer before W0a's joint counts are seen, so the counts cannot steer the choice.
+These are not the Stage A share, which is per period and arm (the first period is a second half-year) and also needs the arm's score. One scored period below 0.64 makes the arm `not_testable`. So if `Y0` is 2016, the verdict depends on 2016H2, in a year whose ceiling is under the floor; 2020 has 0.003 of room at its ceiling.
+
+**Open (blocks leaving draft):** whether training labels printed after an early-month event's entry close stay an accepted look-ahead. The user decides once W0b produces counts.

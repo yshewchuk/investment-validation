@@ -230,7 +230,12 @@ REFUSALS = {
     "two_years_merged": _merged,
     "stage_a_periods_disagree": lambda: _spec(periods=["2018H2", "2019", "2020"]),
     "stage_a_quarters_disagree": lambda: _spec(quarters=13),
-    "min_scored_share_disagrees": lambda: _spec(share=0.75),
+    "min_scored_share_zero": lambda: _spec(share=0),
+    "min_scored_share_above_one": lambda: _spec(share=1.5),
+    "min_scored_share_true": lambda: _spec(share=True),
+    "min_scored_share_string": lambda: _spec(share="0.64"),
+    "min_scored_share_none": lambda: _spec(share=None),
+    "min_scored_share_nan": lambda: _spec(share=float("nan")),
 }
 
 
@@ -239,6 +244,11 @@ def test_stage_a_windows_refuses_with_windows_invalid(case):
     with pytest.raises(OpsError) as exc:
         stage_a.stage_a_windows(REFUSALS[case]())
     assert base._refusal(exc) == ("INVALID_EXPERIMENT_SPEC", "windows_invalid")
+
+
+def test_stage_a_windows_accepts_a_floor_of_0_64_from_the_spec():
+    got = stage_a.stage_a_windows(_spec(share=0.64))
+    assert got.outer_year == 2021 and got.block() == SHIFT_BLOCK
 
 
 # ---------- run: the windows check before any artifact ----------
@@ -295,3 +305,24 @@ def test_a_non_registered_window_drives_the_periods_keys_shares_and_crps_years_e
     # 150 events a month in 2022-2025: 900 in 2022H2 (July to December), 1800 in each calendar year
     assert {r["period"]: r["admitted"] for r in doc["arms"]["Q"]["share"]} == {
         "2022H2": 900, "2023": 1800, "2024": 1800, "2025": 1800, "pooled": 6300}
+
+
+def test_the_spec_floor_of_0_64_reaches_the_report_through_the_driver(monkeypatch, tmp_path):
+    world = base._world()
+    # The first 252 of the 900 events in 2022H2 get no production row, so B0 has no forecast for them: 648 paired,
+    # 648 / 900 = 0.72, which clears the 0.64 floor. At 0.80 this period would be below the floor. The arm scores all 900.
+    in_2022h2 = sorted(e["id"] for e in world["events"] if "2022-07-01" <= e["date"] < "2023-01-01")
+    lost = frozenset(in_2022h2[:252])
+    base._install(monkeypatch, world)
+    guard = base._guard(tmp_path / "floor0.64", windows=base.WINDOWS_2022, quarters=14, min_scored_share=0.64)
+    doc = base._run(world, tmp_path / "floor0.64" / "out", guard, production_missing=lost)
+    row = next(r for r in doc["arms"]["Q"]["share"] if r["period"] == "2022H2")
+    assert (row["admitted"], row["paired"]) == (900, 648)
+    assert row["share"] == pytest.approx(0.72)
+    assert row["below_floor"] is False
+    assert "2022H2:scored_share_below_floor" not in doc["arms"]["Q"]["not_testable_reasons"]
+    # The same floor must reach the reported baseline tables, not only the arm.
+    b1 = next(r for r in doc["reported"]["B1"]["share"] if r["period"] == "2022H2")
+    assert (b1["admitted"], b1["paired"]) == (900, 648)
+    assert b1["below_floor"] is False
+    assert "2022H2:scored_share_below_floor" not in doc["reported"]["B1"]["not_testable_reasons"]

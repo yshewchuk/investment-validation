@@ -107,7 +107,8 @@ def calibration_rule(quarters_no_worse, quarters=10) -> bool:
     return all(c >= required_quarters(quarters)[1] for c in quarters_no_worse.values())
 
 
-def evaluate_arm(name, arm, b0, events, *, raw=None, resamples=RESAMPLES, seed=SEED, windows=REGISTERED):
+def evaluate_arm(name, arm, b0, events, *, raw=None, resamples=RESAMPLES, seed=SEED, windows=REGISTERED,
+                 min_scored_share=MIN_SCORED_SHARE):
     """Tables, scored share and pass rules 1 and 3 for one arm against B0 over the windows; no verdict for the arm."""
     try:
         with stage(f"quantile arm tables {name}"):
@@ -140,7 +141,7 @@ def evaluate_arm(name, arm, b0, events, *, raw=None, resamples=RESAMPLES, seed=S
                 pm = np.ones(len(ev), bool) if p == "pooled" else (ev["period"] == p).to_numpy()
                 adm, pai = int(pm.sum()), int((paired & pm).sum())
                 s = pai / adm if adm else NAN
-                share.append([p, adm, pai, s, bool(s < MIN_SCORED_SHARE)])
+                share.append([p, adm, pai, s, bool(s < min_scored_share)])
             reasons = [f"{p}:{r}" for p, _, pai, _, low in share[:-1]
                        for r, hit in (("period_no_paired_events", pai == 0), ("scored_share_below_floor", low)) if hit]
             if len(set(a["quarter"])) < 2 or len(set(a["ticker"])) < 2:

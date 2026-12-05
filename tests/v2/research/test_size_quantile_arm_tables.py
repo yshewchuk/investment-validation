@@ -13,6 +13,8 @@ import yaml
 
 from engine.v2.ops.errors import OpsError
 from experiments import size_quantile_arm_tables as tables
+from experiments import size_quantile_arm_verdict as verdict_mod
+from experiments import size_quantile_reported as reported_mod
 from experiments.size_pnl_contrast import SEED
 from experiments.size_quantile_baselines import pool_quantiles
 from experiments.size_quantile_calibration import calibrate
@@ -183,6 +185,45 @@ def test_share_counts_all_admitted_events_and_floor_is_inclusive():
     assert res["not_testable_reasons"] == ["2024:scored_share_below_floor"]
     assert res["accuracy"]["passed"] is None and res["calibration"]["passed"] is None
     assert len(res["tables"]) == 14
+
+
+def test_the_floor_argument_moves_one_period_between_0_64_and_0_80():
+    events = make_events(per_quarter=5)  # 20 admitted events in 2024
+    arm, b0 = perfect_vs_shift(events)
+    # Three 2024 events lose the arm and three others lose B0, one per quarter in 2024Q1 to 2024Q3: 14 of 20 paired.
+    arm_lost = mark(arm, ["2024Q1-0", "2024Q2-0", "2024Q3-0"], "refused_draw")
+    b0_lost = mark(b0, ["2024Q1-1", "2024Q2-1", "2024Q3-1"], "pool_too_small")
+
+    res = tables.evaluate_arm("S", arm_lost, b0_lost, events, resamples=R)
+    share = res["share"].set_index("period").loc["2024"]
+    assert (share["admitted"], share["paired"], share["share"]) == (20, 14, 0.7)
+    assert bool(share["below_floor"]) is True
+    assert res["status"] == "not_testable" and res["not_testable_reasons"] == ["2024:scored_share_below_floor"]
+
+    res = tables.evaluate_arm("S", arm_lost, b0_lost, events, resamples=R, min_scored_share=0.64)
+    share = res["share"].set_index("period").loc["2024"]
+    assert (share["admitted"], share["paired"], share["share"]) == (20, 14, 0.7)
+    assert bool(share["below_floor"]) is False
+    assert res["status"] == "testable" and res["not_testable_reasons"] == []
+
+    # The test is strict: a floor equal to the period's own share does not flag it.
+    res = tables.evaluate_arm("S", arm_lost, b0_lost, events, resamples=R, min_scored_share=0.7)
+    assert bool(res["share"].set_index("period").loc["2024", "below_floor"]) is False
+    assert res["not_testable_reasons"] == []
+
+    # The same difference passes through judge_arm and reported_tables.
+    history = pd.DataFrame({"q50": np.full(600, 1.0), "y": np.linspace(0.5, 1.5, 600),
+                            "label_available": pd.to_datetime(["2017-12-01"] * 600)})
+    b0_bucketed = b0_lost.assign(bucket=2.0)
+    for kwargs, below in (({}, True), ({"min_scored_share": 0.64}, False)):
+        judged = verdict_mod.judge_arm("Q", arm_lost, b0_bucketed, events, history, resamples=R, **kwargs)
+        assert ("2024:scored_share_below_floor" in judged["not_testable_reasons"]) is below
+        assert bool(judged["share"].set_index("period").loc["2024", "below_floor"]) is below
+        frames = {name: arm_lost for name in ("S", "B1", "B2", "B3")}
+        tables_by_name = reported_mod.reported_tables(frames, b0_lost, events, None, **kwargs)
+        for name in ("S", "B1", "B2", "B3"):
+            assert bool(tables_by_name[name]["share"].set_index("period").loc["2024", "below_floor"]) is below
+            assert ("2024:scored_share_below_floor" in tables_by_name[name]["not_testable_reasons"]) is below
 
 
 # ---------- c. drops ----------

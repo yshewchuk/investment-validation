@@ -14,7 +14,7 @@ from engine.v2.ops.errors import fail
 from engine.v2.research.progress import decision, stage
 from experiments.size_pnl_contrast import RESAMPLES, SEED, bootstrap_interval
 from experiments.experiment_windows import REGISTERED
-from experiments.size_quantile_arm_tables import LEVELS, evaluate_arm, period_quarters
+from experiments.size_quantile_arm_tables import LEVELS, MIN_SCORED_SHARE, evaluate_arm, period_quarters
 from experiments.size_quantile_calibration import QCOLS
 from experiments.size_quantile_metrics import cell_scores, coverage, level_width
 
@@ -64,7 +64,8 @@ def conditional_rule(periods, w_interval, diff_interval) -> bool:
                 and w_interval[0] > 0 and diff_interval[0] > 0)
 
 
-def judge_arm(name, arm, b0, events, history, *, raw=None, resamples=RESAMPLES, seed=SEED, windows=REGISTERED):
+def judge_arm(name, arm, b0, events, history, *, raw=None, resamples=RESAMPLES, seed=SEED, windows=REGISTERED,
+              min_scored_share=MIN_SCORED_SHARE):
     """Conditional tests and pass rule 2 for one arm, then its verdict (Q and Q_raw only; others None)."""
     try:
         with stage(f"quantile arm verdict {name}"):
@@ -72,7 +73,8 @@ def judge_arm(name, arm, b0, events, history, *, raw=None, resamples=RESAMPLES, 
                 raise ValueError("history must be a DataFrame with q50, y and label_available columns")
             if not isinstance(b0, pd.DataFrame) or "bucket" not in b0.columns:
                 raise ValueError("b0 must be a DataFrame with a bucket column")
-            res = evaluate_arm(name, arm, b0, events, raw=raw, resamples=resamples, seed=seed, windows=windows)
+            res = evaluate_arm(name, arm, b0, events, raw=raw, resamples=resamples, seed=seed, windows=windows,
+                               min_scored_share=min_scored_share)
             pid = res["paired_ids"]
             ev, ap, bp = events.loc[pid], arm.loc[pid], b0.loc[pid]
             bucket = bp["bucket"].to_numpy(float)

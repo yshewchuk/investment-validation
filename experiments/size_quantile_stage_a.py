@@ -52,8 +52,8 @@ def _plain(value):
                                  else item.tolist()), parse_constant=lambda _: None)
 
 def stage_a_windows(spec):
-    """The spec's Windows, refused (windows_invalid) unless its periods, stated quarters and floor agree with
-    Stage A."""
+    """The spec's Windows, refused (windows_invalid) unless its periods and stated quarters agree with Stage A and
+    its stage_a.min_scored_share is a number above 0 and at most 1. The floor is the spec's, not the code's."""
     def bad(rule):
         return fail("INVALID_EXPERIMENT_SPEC", f"windows invalid: {rule}", details={"reason": "windows_invalid"})
     w = parse_windows(spec)
@@ -65,9 +65,13 @@ def stage_a_windows(spec):
     names, block = [n for n, _, _ in w.periods], spec.get("stage_a")
     block = block if isinstance(block, dict) else {}
     n = sum(len(qs) for qs in period_quarters(w).values())
-    if block.get("periods") != names or type(block.get("quarters")) is not int or block["quarters"] != n \
-            or block.get("min_scored_share") != MIN_SCORED_SHARE:
-        raise bad("stage_a periods, quarters and min_scored_share must agree with the windows and the code")
+    if block.get("periods") != names or type(block.get("quarters")) is not int or block["quarters"] != n:
+        raise bad("stage_a periods and quarters must agree with the windows")
+    floor = block.get("min_scored_share")
+    if not (type(floor) in (int, float) and 0 < floor <= 1):
+        raise bad("stage_a.min_scored_share must be a number above 0 and at most 1")
+    if floor != MIN_SCORED_SHARE:
+        decision("quantile windows", f"min_scored_share={floor} from the spec")
     accuracy, calibration = required_quarters(n)
     decision("quantile windows", f"periods={names} quarters={n} accuracy_quarters>={accuracy} "
              f"calibration_quarters>={calibration}")
@@ -104,7 +108,7 @@ def check_decision_dates(sealed, years, windows=REGISTERED):
     lead1_decision_dates(sealed["context"]["target_events"], sorted(ids))
 
 
-def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows, pool):
+def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows, pool, min_scored_share):
     """Step 5, after an all-ok walk and the arm S fits: admitted labels, calibration, CRPS, the verdicts and the
     reported tables. Returns a dict of the report's pieces."""
     predictions = predictions_from_receipts(walk)
@@ -159,9 +163,10 @@ def _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, wi
             native_dates = pd.to_datetime(ev["available"].to_numpy()[ok])
             history = pd.DataFrame({"q50": arm_frame["q50"].to_numpy(float)[ok], "y": ev["y"].to_numpy(float)[ok],
                                     "label_available": np.maximum(ended.to_numpy(), native_dates.to_numpy())})
-            results[arm] = judge_arm(arm, arm_frame, scored["B0"], events, history, raw=raw, windows=windows)
+            results[arm] = judge_arm(arm, arm_frame, scored["B0"], events, history, raw=raw, windows=windows,
+                                     min_scored_share=min_scored_share)
         verdict = stage_a_verdict(results["Q"], results["Q_raw"])
-        reported = reported_tables(scored, scored["B0"], events, s_raw, windows)
+        reported = reported_tables(scored, scored["B0"], events, s_raw, windows, min_scored_share=min_scored_share)
         flags = headline_flags(results, scored, events)
         crps = pd.DataFrame({name: scored[name]["crps"] for name in frames}).reindex(in_period)
         crps_rows = [{"event_id": e, **row} for e, row in crps.to_dict("index").items()]
@@ -231,7 +236,8 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
             decision("quantile stage A", "branch=scoring" if scoring else "branch=fit_failed: no arm scored")
             if scoring:
                 s_results = fit_arm_s(sealed, spec, walk, Path(out_dir) / "fits")  # before any outcome read
-                out = _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows, pool)
+                out = _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows, pool,
+                             spec["stage_a"]["min_scored_share"])
             else:
                 s_results, out = {}, NOT_SCORED
             verdict, results, floors, exclusions = out["verdict"], out["results"], out["floors"], out["exclusions"]

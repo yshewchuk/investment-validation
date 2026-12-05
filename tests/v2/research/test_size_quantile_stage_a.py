@@ -222,12 +222,14 @@ def _planned_row(digest):
             "sharpe_trade": "", "promoted": "False"}
 
 
-def _guard(case, *, settled=True, min_donors=30, declare=None, windows=WINDOWS, quarters=10, walk_y0=None):
+def _guard(case, *, settled=True, min_donors=30, declare=None, windows=WINDOWS, quarters=10, walk_y0=None,
+           min_scored_share=None):
     """A tmp copy of the real spec (settled unless told otherwise, tail minimum set to min_donors), its PLANNED ledger
     row and one EXP-190 directory. stage_b.status is set explicitly either way. declare, when given, is the spec's
     top-level selection_binding (hash-covered). windows is the spec's windows block (None: no block); stage_a's
     periods and quarters are set to agree with it, before the PLANNED row is hashed. The real spec pins
-    walk_forward.y0 (A1d); the copy drops that pin unless walk_y0 is given, so the Y0 is the emit_from year."""
+    walk_forward.y0 (A1d); the copy drops that pin unless walk_y0 is given, so the Y0 is the emit_from year.
+    min_scored_share, when given, replaces stage_a.min_scored_share in the copy (the real spec keeps 0.80)."""
     spec = yaml.safe_load(REAL_SPEC.read_text(encoding="utf-8"))
     spec["distribution_tails"]["min_donors"] = min_donors
     spec["stage_b"] = {**spec["stage_b"], "status": "settled" if settled else "pending_decisions"}
@@ -240,6 +242,8 @@ def _guard(case, *, settled=True, min_donors=30, declare=None, windows=WINDOWS, 
     else:
         spec["windows"] = windows
         spec["stage_a"] = {**spec["stage_a"], "periods": [p["name"] for p in windows["periods"]], "quarters": quarters}
+    if min_scored_share is not None:
+        spec["stage_a"] = {**spec["stage_a"], "min_scored_share": min_scored_share}
     if declare is not None:
         spec["selection_binding"] = declare
     if settled:
@@ -253,15 +257,18 @@ def _guard(case, *, settled=True, min_donors=30, declare=None, windows=WINDOWS, 
             "experiments_dir": case / "exps"}
 
 
-def _fake_fetch(world, out, calls, *, frame=None, avail=None, extra=None, nan_crush=frozenset()):
+def _fake_fetch(world, out, calls, *, frame=None, avail=None, extra=None, nan_crush=frozenset(),
+                production_missing=frozenset()):
     """The shared store as fetch(columns, ids), with literal column names and event_id plus the requested columns.
     Each call is recorded with whether every fit_<year>.json exists yet. frame replaces the production forecasts,
     avail overrides label availability by id, extra adds one unrequested row to the answer, nan_crush lists the ids
-    whose crush_pct_iv30 is NaN (read_labels drops those labels)."""
+    whose crush_pct_iv30 is NaN (read_labels drops those labels), production_missing lists the ids the production
+    store has no row for (read_production keeps only the rows it gets, so B0 has no forecast for them)."""
     def fetch(columns, ids):
         calls.append({"columns": tuple(columns), "ids": list(ids),
                       "fits": all((out / "fits" / f"fit_{year}.json").exists() for year in YEARS)})
         if "pred_abs_move" in columns:
+            ids = [e for e in ids if e not in production_missing]
             src = world["frame"] if frame is None else frame
             got = {"pred_abs_move": src.loc[ids, "pred_move"].to_numpy(float),
                    "pred_iv_crush_30": src.loc[ids, "pred_crush"].to_numpy(float), "horizon_sessions": [1] * len(ids)}
