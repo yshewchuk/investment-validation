@@ -887,7 +887,7 @@ validation reconstructs the protected receipt from admitted physical preflight.
 Static imports bind these helpers into recorder/outer sources.
 Completed replay verifies the full chain without payloads/fitting; native responses
 require valid terminal/durable evidence bound to exact attempts and limits.
-Replay is read-only and launch-free; every call checks current journal integrity (not cached), except `run_search`'s refits share one `freeze()` (`workers>1`: admitted once, bound by hash); other values refuse `EXPERIMENT_IDENTITY_CONFLICT`; serial per-unit checks run.
+Replay is read-only and launch-free; every call rechecks journal integrity, except `run_search`'s refits share one `freeze()` (`workers>1`: admitted once, bound by hash; collect pooled); other values refuse `EXPERIMENT_IDENTITY_CONFLICT`; per-unit checks run.
 Freeze and submitted recording require valid evidence.
 
 Fresh inner/outer admission streams complete validation, retaining only fold participants'

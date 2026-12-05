@@ -11,7 +11,7 @@ import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -40,7 +40,7 @@ from engine.v2.research.progress import Progress, decision, stage
 from experiments.magnitude_search_errors import artifact_failure
 from experiments.magnitude_search_execution import validate_execution_limits
 from experiments.magnitude_search_outer import (admit_pooled_refits, collect_outer_results, execute_outer_fold,
-                                                refit_pooled_unit, shared_freeze)
+                                                refit_pooled_unit, replay_pooled_unit, shared_freeze)
 from experiments.magnitude_search_plan import plan_memo, read_search_plan, trial_key
 from experiments.magnitude_search_records import MIGRATIONS, OWNER, append_record, read_record
 from experiments.magnitude_search_refits import per_candidate, possible_slots, refit_units
@@ -129,7 +129,7 @@ def _stored_plan(store, plan_ref):
     return plan
 
 
-def _init_trial_worker(conn_path, store_root, run_id, request, plan_ref, memory_bytes, adopt=False):
+def _init_trial_worker(conn_path, store_root, run_id, request, plan_ref, memory_bytes, adopt=False, read_only=False):
     global _PARALLEL, _WORKER_WATCHDOG_STOP, _WORKER_TERMINATING
     _WORKER_WATCHDOG_STOP = None
     _WORKER_TERMINATING = False
@@ -137,7 +137,11 @@ def _init_trial_worker(conn_path, store_root, run_id, request, plan_ref, memory_
     try:
         signal.signal(signal.SIGTERM, _terminate_worker)
         _WORKER_WATCHDOG_STOP = start_rss_watchdog(memory_bytes)
-        conn = connect(conn_path, must_exist=True)
+        if read_only:
+            conn = sqlite3.connect(Path(conn_path).resolve().as_uri() + "?mode=ro", uri=True, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+        else:
+            conn = connect(conn_path, must_exist=True)
         conn.execute("PRAGMA busy_timeout=30000")
         store = ArtifactStore(store_root)
         binding = verified_registration_bytes(conn, store, run_id, max_evidence_bytes=MAX_NATIVE_EVIDENCE_BYTES)
@@ -256,6 +260,20 @@ def _parallel_refit_task(task):
     return receipt if receipt is not None else ("ok", (year, unit, isinstance(out[0], dict) and out[0].get("status") == "failed"))
 
 
+def _parallel_replay_task(task):
+    (year, unit), cpu_id, selection_id, limits, want_inputs = task
+    out = []
+
+    def work():
+        conn, store, trials = _PARALLEL[:3]
+        out.append(replay_pooled_unit(conn, store, trials.repository, _hydrated(trials.registration), trials.request,
+                                      trials.plan_ref, year, unit, selection_id, limits=limits, want_inputs=want_inputs))
+        if panel_memo_holder():
+            release_parent_caches("worker replay")
+    receipt = _guarded(cpu_id, work)
+    return receipt if receipt is not None else ("ok", out[0])
+
+
 def _verified_payload(receipt):
     if not (isinstance(receipt, tuple) and len(receipt) == 2 and receipt[0] == "ok"):
         _raise_receipt(receipt)
@@ -308,6 +326,18 @@ def _parallel_preflight(conn, request, limits, workers):
         raise fail("INVALID_EXPERIMENT_SPEC", "parallel search requires a file-backed catalog")
     decision("search workers", f"process pool workers={workers}; cpu_bound={len(cpus)}; worker_memory_bytes={limits['memory_bytes']}")
     return cpus, database[2]
+
+
+def admit_collect_workers(conn, request, plan_ref, workers):
+    """Parent admission for the collect pool, before any frozen-selection check or replay: CPU, parent memory, file catalog and plan-ref bound."""
+    try:
+        limits = request["limits"]["child"]
+        validate_execution_limits(limits)
+    except (KeyError, TypeError, OpsError):
+        raise fail("INVALID_EXPERIMENT_SPEC", "search collect worker limits are invalid") from None
+    cpus, conn_path = _parallel_preflight(conn, request, limits, workers)
+    _plan_bound(plan_ref)
+    return cpus, conn_path, limits
 
 
 MAX_REPORT_BYTES = 64 * 1024 * 1024
@@ -394,6 +424,29 @@ def _refit_pool(conn, store, repository, registration, request, plan_ref, trials
     for year, unit, failed in results:
         if failed:
             decision("search refit failed", f"{unit} year={year}")
+
+
+def replay_pool(store, registration, request, plan_ref, pending, wanted, selection_id, admitted, input_callback, workers):
+    """Collect-side pool: workers replay read-only; the parent calls input_callback in pending order and keeps blends and metrics serial."""
+    cpus, conn_path, limits = admitted
+    request = {key: value for key, value in request.items() if key != "workers"}
+    decision("search collect", f"replay units={len(pending)} workers={workers}; parent keeps callback, blends and metrics serial")
+    release_parent_caches("before collect pool")
+    tasks = [((fold["year"], unit), cpus[index % len(cpus)], selection_id, unit_limits, want)
+             for index, ((fold, unit_limits, unit), want) in enumerate(zip(pending, wanted))]
+    results = ordered_map(_parallel_replay_task, tasks, workers=workers, worker_memory_bytes=limits["memory_bytes"],
+                          memory_cap_bytes=request["limits"]["parent"]["memory_bytes"], name="search collect replays",
+                          initializer=_init_trial_worker, initargs=(conn_path, str(store.root), registration.run_id,
+                          request, plan_ref, limits["memory_bytes"], False, True), check=_verified_payload,
+                          crash_message="search worker process exited unexpectedly")
+    outcomes = []
+    with closing(results):
+        for outcome, captured in results:
+            if captured is not None:
+                input_callback(*captured)
+                captured = None
+            outcomes.append(outcome)
+    return outcomes
 
 
 def _run_search(conn, store, repository, registration, request, plan_ref, *, limits, collect_results=True, before_dispatch=None, isolate=False):
@@ -554,7 +607,7 @@ def _run_search(conn, store, repository, registration, request, plan_ref, *, lim
     if not collect_results:
         return None
     release_parent_caches("before collect", trials)
-    return collect_outer_results(conn, store, repository, registration, request, plan_ref)
+    return collect_outer_results(conn, store, repository, registration, {**request, "workers": workers} if workers > 1 else request, plan_ref)
 
 
 def run_search(conn, store, repository, registration, request, plan_ref, *, limits, collect_results=True, before_dispatch=None, isolate=False):

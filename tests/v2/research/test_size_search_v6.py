@@ -176,8 +176,9 @@ def test_v6_workers_one_and_two_match_candidates_results_and_metrics(case, tmp_p
 
     serial_result, serial_report = execute("serial", 1)
     parallel_result, parallel_report = execute("parallel", 2)
-    # prepublish pool (1 worker), trial pool (2), selection-verify pool (2), then refit pool (2).
-    assert executor_calls == [1, 2, 2, 2]
+    # prepublish pool (1), trial pool, selection-verify pool, refit pool, run_search's collect replay pool,
+    # then the report's collect replay pool (2 each).
+    assert executor_calls == [1, 2, 2, 2, 2, 2]
 
     # The timing/execution identities differ between serial and worker runs: folds[*].selection_id,
     # folds[*].result_id, and the top-level result_id. They depend on terminal IDs whose records
