@@ -15,7 +15,7 @@ import pyarrow.parquet as pq
 import pytest
 
 from engine.data.features import panel as legacy
-from engine.v2.data import objects, reference_catalog
+from engine.v2.data import catalog, objects, reference_catalog
 from engine.v2.data.query import ARROW_TYPES
 from engine.v2.data.reference_catalog import ReferenceInput
 from engine.v2.data.repository import Repository
@@ -42,6 +42,8 @@ COVERED = {"dist_high": 1.5, "dist_ema": 2.5, "ret5": 0.01, "ret10": 0.02, "ret2
 # (ticker, price index of the event date, legacy overrides). ZZUNC has history, ZZNOH none, ZZCOV covered.
 PANEL_EVENTS = [("ZZCOV", 301, COVERED), ("ZZCOV", 370, COVERED), ("ZZNOH", 301, {}), ("ZZNOH", 330, {}),
                 ("ZZUNC", 100, {}), ("ZZUNC", 301, {}), ("ZZUNC", 370, {})]
+ORIGINAL_PIN = ReferenceInput(kind="calendar", legacy_path="calendar.csv", object_id="art_cal",
+                              content_hash="sha256:" + "cd" * 32, byte_size=5)
 
 
 def _row(contract, ticker: str, day, **overrides) -> dict:
@@ -93,10 +95,8 @@ def _setup(tmp_path: Path, *, tables=("securities", "feature_panel", "tier4_fore
     contracts = {name: contract_for(name) for name in tables}
     records = {name: [_record(store, name, contracts[name], panel_events)] for name in tables}
     commit_tables(conn, clock, records, contracts, scope="shadow", receipt_id="base-r1")
-    ref = ReferenceInput(kind="calendar", legacy_path="calendar.csv", object_id="art_cal",
-                         content_hash="sha256:" + "cd" * 32, byte_size=5)
     with transaction(conn):
-        reference_catalog.insert_reference_inputs(conn, "base-r1", [ref])
+        reference_catalog.insert_reference_inputs(conn, "base-r1", [ORIGINAL_PIN])
     if captured:
         source = tmp_path / "legacy"
         px_dir = source / "earnings_predictions" / "data" / "raw" / "yfinance"
@@ -540,8 +540,7 @@ def test_publish_writes_a_child_snapshot_with_the_filled_panel(tmp_path, capsys)
 
 
 def test_a_replayed_publish_writes_an_identical_receipt(tmp_path):
-    _setup(tmp_path)
-    root = tmp_path / "store"
+    conn, _store, root = _setup(tmp_path)
     assert _run(root, tmp_path / "first", "--publish-scope", "dist-fill") == 0
     heads, count = _heads(root)
     assert _run(root, tmp_path / "second", "--publish-scope", "dist-fill") == 0
@@ -549,6 +548,43 @@ def test_a_replayed_publish_writes_an_identical_receipt(tmp_path):
     assert (tmp_path / "second" / "receipt.json").read_bytes() == first
     assert _heads(root) == (heads, count)
     assert _heads_by_scope(root)["dist-fill"][1] == 1
+    child_id = _heads_by_scope(root)["dist-fill"][0]
+    assert reference_catalog.reference_inputs_for_snapshot(conn, scope="dist-fill", snapshot_id=child_id) == (
+        ORIGINAL_PIN,)
+
+
+def test_a_publish_refuses_when_the_source_gets_a_newer_receipt_with_other_pins(tmp_path, capsys):
+    conn, store, root = _setup(tmp_path)
+    assert _run(root, tmp_path / "first", "--publish-scope", "dist-fill") == 0
+    child_head = _heads_by_scope(root)["dist-fill"]
+    source_id, source_generation = _heads_by_scope(root)["shadow"]
+    newer_pin = ReferenceInput(kind="calendar", legacy_path="calendar.csv", object_id="art_cal_v2",
+                               content_hash="sha256:" + "ef" * 32, byte_size=6)
+    source = Repository(conn, store).resolve_full(source_id)
+    object_refs = tuple({r.object_ref.object_id: r.object_ref for r in source.records}.values())
+    catalog.commit_snapshot(
+        conn, scope="shadow", request_hash="sha256:" + "ab" * 32, contracts=source.contracts,
+        objects=object_refs, records=source.records, manifests=tuple(source.table_manifests.values()),
+        snapshot=source.snapshot, expected_head_snapshot_id=source_id,
+        expected_head_generation=source_generation, receipt_id="shadow-r2", attempt_id="shadow-att-2",
+        fence=1, fence_check=lambda _c: None, clock=FakeClock(), store=store,
+        record_references=lambda c, rid: reference_catalog.insert_reference_inputs(
+            c, rid, [newer_pin]),
+        audit_partitions=False)
+    assert _heads_by_scope(root)["shadow"][0] == source_id
+    assert reference_catalog.reference_inputs_for_snapshot(conn, scope="shadow", snapshot_id=source_id) == (
+        newer_pin,)
+
+    out = tmp_path / "second"
+    assert _run(root, out, "--publish-scope", "dist-fill") == 2
+    err = capsys.readouterr().err
+    assert _refusal(err)["refused"] == "SNAPSHOT_CONFLICT"
+    assert _refusal(err)["message"] == "expected head does not match the current catalog state"
+    assert not out.exists()
+    assert _partials(tmp_path) == []
+    assert _heads_by_scope(root)["dist-fill"] == child_head
+    assert reference_catalog.reference_inputs_for_snapshot(conn, scope="dist-fill",
+                                                           snapshot_id=child_head[0]) == (ORIGINAL_PIN,)
 
 
 def test_a_failed_commit_leaves_no_out_and_a_rerun_succeeds(tmp_path, monkeypatch, capsys):

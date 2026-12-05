@@ -3,6 +3,7 @@
     python3 tools/v2_dist_fill_store.py --store-root DIR --out NEW [--scope S] [--publish-scope NAME]
 """
 import argparse
+import dataclasses
 import hashlib
 import json
 import os
@@ -127,19 +128,24 @@ def _publish(store, root: Path, parent, record, panel: Path, publish_scope: str,
         tables, calendar_version=parent.snapshot.calendar_version,
         source_priority_version=parent.snapshot.source_priority_version,
         finality_receipt_refs=parent.snapshot.finality_receipt_refs, parent_snapshot_id=base)
-    request_hash = content_hash({"kind": "dist_fill_panel", "publish_scope": publish_scope,
-                                 "base_snapshot_id": base, "result_manifest_hash": snapshot.manifest_hash})
-    receipt_id = "receipt_df_" + request_hash.removeprefix("sha256:")[:32]
-    attempt = content_hash({"kind": "dist_fill_panel_attempt", "receipt_id": receipt_id})
-    attempt_id = "attempt_df_" + attempt.removeprefix("sha256:")[:32]
     with closing(ops_catalog.connect(root / "catalog.sqlite", must_exist=True)) as conn:
+        pins = reference_catalog.reference_inputs_for_receipt(conn, receipt_id=base_receipt_id)
+        request_hash = content_hash({
+            "kind": "dist_fill_panel", "publish_scope": publish_scope, "base_snapshot_id": base,
+            "result_manifest_hash": snapshot.manifest_hash,
+            "reference_inputs": [dataclasses.asdict(p) for p in pins]})
+        receipt_id = "receipt_df_" + request_hash.removeprefix("sha256:")[:32]
+        attempt = content_hash({"kind": "dist_fill_panel_attempt", "receipt_id": receipt_id})
+        attempt_id = "attempt_df_" + attempt.removeprefix("sha256:")[:32]
         receipt = catalog.commit_snapshot(
-            conn, scope=publish_scope, request_hash=request_hash, contracts=contracts, objects=object_refs,
-            records=records, manifests=tuple(tables.values()), snapshot=snapshot, expected_head_snapshot_id=None,
-            expected_head_generation=0, receipt_id=receipt_id, attempt_id=attempt_id, fence=1,
-            fence_check=lambda c: _sealed_check(c, root, every_slot=True), clock=SystemClock(), store=store,
+            conn, scope=publish_scope, request_hash=request_hash, contracts=contracts,
+            objects=object_refs, records=records, manifests=tuple(tables.values()),
+            snapshot=snapshot, expected_head_snapshot_id=None, expected_head_generation=0,
+            receipt_id=receipt_id, attempt_id=attempt_id, fence=1,
+            fence_check=lambda c: _sealed_check(c, root, every_slot=True),
+            clock=SystemClock(), store=store,
             record_references=lambda c, rid: reference_catalog.insert_reference_inputs(
-                c, rid, reference_catalog.reference_inputs_for_receipt(c, receipt_id=base_receipt_id)),
+                c, rid, pins),
             audit_partitions=False)
         committed = Repository(conn, store).resolve_full(receipt.snapshot_ref.snapshot_id)
     return {"publish_scope": publish_scope, "child_snapshot_id": receipt.snapshot_ref.snapshot_id,
