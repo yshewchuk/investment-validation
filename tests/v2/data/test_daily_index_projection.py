@@ -8,7 +8,9 @@ the stderr-only progress lines.
 from __future__ import annotations
 
 import gzip
+import itertools
 import json
+import types
 
 import pandas as pd
 import pytest
@@ -230,6 +232,26 @@ def test_every_summary_field_and_mktcap_survive_projection(fetch_root, tmp_root)
     for column in (*output_columns, "mcap_usd"):
         assert frame[column].notna().all(), column
 
+    expected = {
+        "spot": 100.0,
+        "iv10": 25.0,
+        "iv30": 30.0,
+        "exern_iv10": 20.0,
+        "exern_iv30": 22.0,
+        "implied_move": 5.0,
+        "rvol30": 20.0,
+        "skew": 2.0,
+        "contango": 1.0,
+        "fwd90_30": 10.0,
+        "fexern90_30": 12.0,
+        "iee": 0.5,
+    }
+    assert set(expected) == set(output_columns)
+    for column, value in expected.items():
+        assert frame[column].iloc[0] == pytest.approx(value), column
+    # mktCap 1500 on 2024-03-01 is in the "millions" era (x1e6): 1500 * 1e6.
+    assert frame["mcap_usd"].iloc[0] == 1.5e9
+
 
 def test_index_build_logs_progress_to_stderr_only(fetch_root, capsys):
     _write_response(
@@ -266,3 +288,79 @@ def test_index_build_logs_progress_to_stderr_only(fetch_root, capsys):
     assert "tickers=1" in done[0]
     assert "rows=2" in done[0]
     assert "rss=" in done[0]
+
+
+def _use_fake_clock(monkeypatch, step: float) -> None:
+    """Replace ``n_daily``'s clock: each ``monotonic()`` call advances ``step``s.
+
+    Only ``n_daily.time`` is replaced, never the global ``time.monotonic``.
+    """
+    ticks = itertools.count()
+    monkeypatch.setattr(
+        n_daily,
+        "time",
+        types.SimpleNamespace(monotonic=lambda: float(next(ticks)) * step),
+    )
+    monkeypatch.setattr(n_daily, "rss_bytes", lambda: 2_500_000_000)
+
+
+def _write_progress_fixture(fetch_root) -> None:
+    """Two market-wide summaries responses (one row each) and one cores response."""
+    _write_response(
+        fetch_root,
+        _key("aa"),
+        endpoint="hist/summaries",
+        rows=[{"ticker": "AAA", "tradeDate": "2024-03-01", "stockPrice": 10.0}],
+        fetched_at="2026-09-02T12:00:00+00:00",
+    )
+    _write_response(
+        fetch_root,
+        _key("cc"),
+        endpoint="hist/summaries",
+        rows=[{"ticker": "AAA", "tradeDate": "2024-03-02", "stockPrice": 11.0}],
+        fetched_at="2026-09-03T12:00:00+00:00",
+    )
+    _write_response(
+        fetch_root,
+        _key("bb"),
+        endpoint="hist/cores",
+        rows=[{"ticker": "AAA", "tradeDate": "2024-03-01", "mktCap": 1500}],
+        fetched_at="2026-09-04T12:00:00+00:00",
+    )
+
+
+def test_periodic_progress_lines_at_31s_per_clock_call(fetch_root, monkeypatch, capsys):
+    _write_progress_fixture(fetch_root)
+    # monotonic() calls in fetch_daily_index, in order, at 31s per call:
+    #   0 started=0 | 31 last_log (summaries) | 62 response 1 -> 62-31>=30, logs
+    #   93 response 2 -> 93-62>=30, logs | 124 last_log (cores)
+    #   155 response 3 -> 155-124>=30, logs | 186 done elapsed
+    _use_fake_clock(monkeypatch, step=31)
+
+    n_daily.fetch_daily_index()
+    lines = capsys.readouterr().err.splitlines()
+
+    assert lines == [
+        "[daily index] start hist/summaries rss=2.50G",
+        "[daily index] hist/summaries responses=1 rows=0 elapsed=62s responses/s=0.02 rss=2.50G",
+        "[daily index] hist/summaries responses=2 rows=1 elapsed=93s responses/s=0.02 rss=2.50G",
+        "[daily index] start hist/cores rss=2.50G",
+        "[daily index] hist/cores responses=3 rows=2 elapsed=155s responses/s=0.02 rss=2.50G",
+        "[daily index] done tickers=1 rows=3 elapsed=186s rss=2.50G",
+    ]
+
+
+def test_no_periodic_progress_when_clock_advances_1s_per_call(fetch_root, monkeypatch, capsys):
+    _write_progress_fixture(fetch_root)
+    # Every gap between calls is 1s, below the 30s interval, so only the
+    # start lines and the done line are written.
+    _use_fake_clock(monkeypatch, step=1)
+
+    n_daily.fetch_daily_index()
+    lines = capsys.readouterr().err.splitlines()
+
+    assert lines == [
+        "[daily index] start hist/summaries rss=2.50G",
+        "[daily index] start hist/cores rss=2.50G",
+        "[daily index] done tickers=1 rows=3 elapsed=6s rss=2.50G",
+    ]
