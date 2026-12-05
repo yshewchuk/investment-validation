@@ -24,7 +24,12 @@ from engine.v2.foundation import ArtifactStore
 from engine.v2.ops.bootstrap import open_catalog
 from engine.v2.ops.catalog import transaction
 from engine.v2.ops.price_history_store import capture
-from tests.data_scan_support import commit_tables, contract_for, contract_ref_for, publish_and_inspect
+from tests.data_scan_support import (
+    commit_tables,
+    contract_for,
+    contract_ref_for,
+    publish_and_inspect,
+)
 from tests.ops_support import FakeClock
 from tests.v2.features.test_dist_fill import _events, _prices, _write_px
 from tools import v2_dist_fill_store as tool
@@ -140,6 +145,21 @@ def _checkpoint(conn) -> None:
 
 def _catalog_bytes(root: Path) -> bytes:
     return (root / "catalog.sqlite").read_bytes()
+
+
+def _heads_by_scope(root: Path) -> dict:
+    return {scope: (snapshot_id, generation) for scope, snapshot_id, generation in _heads(root)[0]}
+
+
+def _panel_record(resolved):
+    ref = resolved.table_manifests["feature_panel"].dataset_version_ref.table_contract_ref
+    (record,) = [r for r in resolved.records if r.table_contract_ref == ref]
+    return record
+
+
+PUBLISH_KEYS = {"schema_version", "source_scope", "source_snapshot_id", "source_feature_panel_content_hash",
+                "price_history_manifest_hash", "feature_panel_sha256", "filled_cells", "years", "publish_scope",
+                "child_snapshot_id", "child_feature_panel_manifest_hash", "import_receipt_id", "omitted_tables"}
 
 
 def _journal_mode(root: Path) -> str:
@@ -444,3 +464,194 @@ def test_a_failure_while_reporting_propagates_and_leaves_nothing(tmp_path, monke
     assert not out.exists()
     assert _partials(tmp_path) == []
     assert _state(root) == before
+
+
+def test_publish_writes_a_child_snapshot_with_the_filled_panel(tmp_path, capsys):
+    conn, store, root = _setup(tmp_path)
+    repository = Repository(conn, store)
+    parent = repository.resolve_full_pinned("shadow")
+    src_record = _panel_record(parent)
+    src_table = pq.read_table(objects.verify_object_path(store, src_record.object_ref))
+    heads_before = _heads_by_scope(root)
+    count_before = _heads(root)[1]
+    out = tmp_path / "out"
+
+    assert _run(root, out, "--publish-scope", "dist-fill") == 0
+
+    text = capsys.readouterr().out
+    assert text == (out / "receipt.json").read_text()
+    receipt = json.loads(text)
+    assert set(receipt) == PUBLISH_KEYS
+    assert receipt["schema_version"] == "dist_fill_publish.v1"
+    assert receipt["publish_scope"] == "dist-fill"
+    assert receipt["omitted_tables"] == ["tier4_forecasts"]
+    assert receipt["filled_cells"] == {"dist_high": 2, "dist_ema": 2}
+    assert receipt["source_snapshot_id"] == parent.snapshot.snapshot_id
+    assert receipt["feature_panel_sha256"] == hashlib.sha256((out / "feature_panel.parquet").read_bytes()).hexdigest()
+
+    heads_after = _heads_by_scope(root)
+    assert heads_after["shadow"] == heads_before["shadow"]
+    assert heads_after["dist-fill"] == (receipt["child_snapshot_id"], 1)
+    assert _heads(root)[1] == count_before + 1
+
+    child = Repository(conn, store).resolve_full_pinned("dist-fill")
+    assert child.snapshot.snapshot_id == receipt["child_snapshot_id"]
+    assert receipt["child_feature_panel_manifest_hash"] == child.snapshot.table_versions["feature_panel"].manifest_hash
+    assert set(child.table_manifests) == set(parent.table_manifests) - {"tier4_forecasts"}
+    for name in set(child.table_manifests) - {"feature_panel"}:
+        assert child.table_manifests[name].dataset_version_ref.dataset_version_id == \
+            parent.table_manifests[name].dataset_version_ref.dataset_version_id, name
+    assert child.table_manifests["feature_panel"].dataset_version_ref.dataset_version_id != \
+        parent.table_manifests["feature_panel"].dataset_version_ref.dataset_version_id
+
+    new_record = _panel_record(child)
+    assert new_record.object_ref.content_hash == "sha256:" + receipt["feature_panel_sha256"]
+    new_table = pq.read_table(objects.verify_object_path(store, new_record.object_ref))
+    assert new_table.schema == src_table.schema
+    for name in set(src_table.column_names) - set(FILL_COLUMNS):
+        assert new_table.column(name).to_pandas().equals(src_table.column(name).to_pandas()), name
+    uncovered = np.array([t == "ZZUNC" for t in src_table.column("ticker").to_pylist()])
+    oracle = _oracle(tmp_path)
+    for column in FILL_COLUMNS:
+        expected = src_table.column(column).to_pandas().to_numpy(dtype=float, copy=True)
+        expected[uncovered] = oracle[column].to_numpy()
+        np.testing.assert_array_equal(new_table.column(column).to_pandas().to_numpy(dtype=float), expected)
+
+    child_receipt = receipt["import_receipt_id"]
+    assert child_receipt.startswith("receipt_df_")
+    parent_receipt = reference_catalog.committed_receipt_for_snapshot(
+        conn, scope="shadow", snapshot_id=parent.snapshot.snapshot_id)
+    inputs = reference_catalog.reference_inputs_for_receipt(conn, receipt_id=child_receipt)
+    assert [i.kind for i in inputs] == ["calendar"]
+    assert inputs == reference_catalog.reference_inputs_for_receipt(conn, receipt_id=parent_receipt)
+    lineage = conn.execute("SELECT COUNT(*) FROM data_receipt_lineage WHERE receipt_id = ?",
+                           (child_receipt,)).fetchone()[0]
+    assert lineage == 0
+    assert _partials(tmp_path) == []
+
+
+def test_a_replayed_publish_writes_an_identical_receipt(tmp_path):
+    _setup(tmp_path)
+    root = tmp_path / "store"
+    assert _run(root, tmp_path / "first", "--publish-scope", "dist-fill") == 0
+    heads, count = _heads(root)
+    assert _run(root, tmp_path / "second", "--publish-scope", "dist-fill") == 0
+    first = (tmp_path / "first" / "receipt.json").read_bytes()
+    assert (tmp_path / "second" / "receipt.json").read_bytes() == first
+    assert _heads(root) == (heads, count)
+    assert _heads_by_scope(root)["dist-fill"][1] == 1
+
+
+def test_a_failed_commit_leaves_no_out_and_a_rerun_succeeds(tmp_path, monkeypatch, capsys):
+    _conn, _store, root = _setup(tmp_path)
+    before = _heads(root)
+    out = tmp_path / "out"
+    real_commit = tool.catalog.commit_snapshot
+
+    def boom(*_args, **_kwargs):
+        raise RuntimeError("commit exploded")
+
+    monkeypatch.setattr(tool.catalog, "commit_snapshot", boom)
+    with pytest.raises(RuntimeError, match="commit exploded"):
+        _run(root, out, "--publish-scope", "dist-fill")
+    assert capsys.readouterr().out == ""
+    assert not out.exists()
+    assert _partials(tmp_path) == []
+    assert _heads(root) == before
+
+    monkeypatch.setattr(tool.catalog, "commit_snapshot", real_commit)
+    assert _run(root, out, "--publish-scope", "dist-fill") == 0
+    assert (out / "receipt.json").is_file()
+    assert _heads_by_scope(root)["dist-fill"][1] == 1
+
+
+def test_a_failed_receipt_write_after_the_commit_keeps_the_child_and_a_rerun_succeeds(tmp_path, monkeypatch):
+    _conn, _store, root = _setup(tmp_path)
+    out = tmp_path / "out"
+    real_rename = tool.os.rename
+    failed = []
+
+    def flaky(src, dst, *args, **kwargs):
+        if not failed and Path(dst) == out:
+            failed.append(dst)
+            raise OSError("rename failed")
+        return real_rename(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(tool.os, "rename", flaky)
+    with pytest.raises(OSError, match="rename failed"):
+        _run(root, out, "--publish-scope", "dist-fill")
+    assert not out.exists()
+    assert _partials(tmp_path) == []
+    committed = _heads_by_scope(root)["dist-fill"]
+    assert committed[1] == 1
+
+    assert _run(root, out, "--publish-scope", "dist-fill") == 0
+    assert _heads_by_scope(root)["dist-fill"] == committed
+
+
+def test_a_publish_scope_holding_another_head_is_refused(tmp_path, capsys):
+    conn, store, root = _setup(tmp_path)
+    contract = contract_for("securities")
+    commit_tables(conn, FakeClock(), {"securities": [_record(store, "securities", contract)]},
+                  {"securities": contract}, scope="dist-fill", receipt_id="squat-r1", attempt_id="squat-att",
+                  store=store)
+    squatted = _heads_by_scope(root)
+    out = tmp_path / "out"
+    assert _run(root, out, "--publish-scope", "dist-fill") == 2
+    err = capsys.readouterr().err
+    assert "SNAPSHOT_CONFLICT" in err
+    assert not out.exists()
+    assert _heads_by_scope(root) == squatted
+    assert _partials(tmp_path) == []
+
+
+@pytest.mark.parametrize("slot", ["selection", "seal"])
+def test_a_publish_refuses_when_any_slot_holds_an_existing_artifact(tmp_path, capsys, slot):
+    conn, _store, root = _setup(tmp_path)
+    _write_seal_file(root, "seal/sealed.json")
+    _insert_seal(conn, slot, json.dumps({"storage_key": "seal/sealed.json"}))
+    _checkpoint(conn)
+    before = _state(root)
+    catalog_before = _catalog_bytes(root)
+    out = tmp_path / "out"
+    assert _run(root, out, "--publish-scope", "dist-fill") == 2
+    captured = capsys.readouterr()
+    assert "SNAPSHOT_CONFLICT" in captured.err and "store_sealed" in captured.err
+    assert captured.out == ""
+    assert not out.exists()
+    assert _state(root) == before
+    assert _catalog_bytes(root) == catalog_before
+
+
+@pytest.mark.parametrize("name", ["shadow", ""])
+def test_a_publish_scope_equal_to_the_source_or_empty_is_refused(tmp_path, capsys, name):
+    _conn, _store, root = _setup(tmp_path)
+    before = _state(root)
+    out = tmp_path / "out"
+    assert _run(root, out, "--publish-scope", name) == 2
+    err = capsys.readouterr().err
+    assert "CONTRACT_MISMATCH" in err and "publish_scope_invalid" in err
+    assert not out.exists()
+    assert _state(root) == before
+
+
+def test_a_seal_appearing_before_the_commit_refuses_the_publish(tmp_path, monkeypatch, capsys):
+    conn, _store, root = _setup(tmp_path)
+    real_publish = tool._publish
+
+    def seal_then_publish(*args, **kwargs):
+        _write_seal_file(root, "seal/late.json")
+        _insert_seal(conn, "seal", json.dumps({"storage_key": "seal/late.json"}))
+        return real_publish(*args, **kwargs)
+
+    monkeypatch.setattr(tool, "_publish", seal_then_publish)
+    heads_before = _heads(root)
+    out = tmp_path / "out"
+    assert _run(root, out, "--publish-scope", "dist-fill") == 2
+    captured = capsys.readouterr()
+    assert "SNAPSHOT_CONFLICT" in captured.err and "store_sealed" in captured.err
+    assert captured.out == ""
+    assert not out.exists()
+    assert _partials(tmp_path) == []
+    assert "dist-fill" not in _heads_by_scope(root)
+    assert _heads(root) == heads_before
