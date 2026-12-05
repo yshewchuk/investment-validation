@@ -10,15 +10,18 @@ under test.
 import hashlib
 import itertools
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pandas as pd
 import pytest
 
+from engine import paths
 from engine.data import store
 from engine.data.features import tier4
 from engine.features import clear_panel_caches, load_panel
+from engine.models import registry
 from engine.v2.data import errors
 from engine.v2.foundation import ArtifactStore
 from experiments import dist_tier4_parity as tool
@@ -107,11 +110,14 @@ def _sha(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def _refused(capsys, argv):
+def _refused(capsys, argv, code="CONTRACT_MISMATCH"):
     assert tool.main(argv) == 2
     captured = capsys.readouterr()
     assert captured.out == ""
-    return json.loads(captured.err.splitlines()[-1])
+    payload = json.loads(captured.err.splitlines()[-1])
+    assert payload["refused"] == code
+    assert payload["message"]
+    return payload
 
 
 def _missing_tier3():
@@ -138,8 +144,12 @@ def test_a_clean_copy_passes_and_publishes_three_artifacts(
 
     built_frame = pd.read_parquet(out / "tier4_forecasts.parquet")
     pd.testing.assert_frame_equal(tier4.normalize(built_frame), interval_world.oracle)
+    assert receipt["registry_sha256"] == _sha(Path(registry.REGISTRY_PATH))
+    assert receipt["calendar_sha256"] == _sha(Path(paths.GSPC_DAILY))
     for producer in tier4.PRODUCES:
         assert receipt["built_forecasts"][producer] > 0, producer
+        (model,) = interval_world.oracle[f"{producer}_model_id"].dropna().unique()
+        assert receipt["models"][producer] == model
         for suffix in INTERVALS:
             column = f"{producer}_{suffix}"
             assert interval_world.oracle[column].notna().any(), column
@@ -186,6 +196,19 @@ def test_changed_tier3_snapshot_values_still_pass_and_are_counted(
     assert pd.read_parquet(out / "diffs.parquet").empty
 
 
+def test_an_empty_build_is_a_fail(interval_world, tmp_path, monkeypatch, built, capsys):
+    scope = _commit(interval_world, interval_world.oracle)
+    _, binding = built
+    empty = interval_world.oracle.iloc[0:0].copy()
+    monkeypatch.setattr(tool.inputs, "build", lambda *_a, **_k: (empty.copy(), dict(binding)))
+    monkeypatch.setattr(tool.inputs, "read_stored", lambda *_a, **_k: empty.copy())
+    out = tmp_path / "out"
+    assert tool.main(_argv(interval_world.root, out, scope)) == 1
+    receipt = _receipt(out)
+    assert receipt["verdict"] == "fail"
+    assert pd.read_parquet(out / "diffs.parquet").empty
+
+
 @pytest.mark.parametrize(("delta", "code"), [(5e-7, 0), (2e-6, 1)])
 def test_a_float_cell_passes_within_tolerance_and_fails_beyond(
     interval_world, tmp_path, monkeypatch, built, delta, code
@@ -204,8 +227,13 @@ def test_a_float_cell_passes_within_tolerance_and_fails_beyond(
     diffs = pd.read_parquet(out / "diffs.parquet")
     assert len(diffs) == code
     if code:
-        assert diffs.iloc[0]["column"] == column
-        assert diffs.iloc[0]["ticker"] == frame.loc[row, "ticker"]
+        oracle_row = interval_world.oracle.loc[row]
+        diff = diffs.iloc[0]
+        assert diff["column"] == column
+        assert diff["ticker"] == oracle_row["ticker"]
+        assert diff["event_date"] == oracle_row["event_date"]
+        assert float(diff["built"]) == pytest.approx(oracle_row[column], rel=1e-12)
+        assert float(diff["stored"]) == pytest.approx(oracle_row[column] + delta, rel=1e-12)
 
 
 def _exact_mutations():
@@ -232,8 +260,25 @@ def test_an_exact_column_cell_mismatch_fails_with_exactly_that_cell(
     assert tool.main(_argv(interval_world.root, out, scope)) == 1
     diffs = pd.read_parquet(out / "diffs.parquet")
     assert len(diffs) == 1
-    assert diffs.iloc[0]["column"] == column
-    assert diffs.iloc[0]["ticker"] == frame.loc[row, "ticker"]
+    oracle_row = interval_world.oracle.loc[row]
+    diff = diffs.iloc[0]
+    assert diff["column"] == column
+    assert diff["ticker"] == oracle_row["ticker"]
+    assert diff["event_date"] == oracle_row["event_date"]
+    expected_built = oracle_row[column]
+    expected_stored = change(expected_built)
+    if case == "point_to_null":
+        assert float(diff["built"]) == pytest.approx(expected_built, rel=1e-12)
+        assert pd.isna(diff["stored"])
+    elif case == "resid_n":
+        assert int(float(diff["built"])) == int(expected_built)
+        assert int(float(diff["stored"])) == int(expected_stored)
+    elif case == "model_id":
+        assert diff["built"] == expected_built
+        assert diff["stored"] == expected_stored
+    else:
+        assert pd.Timestamp(diff["built"]) == pd.Timestamp(expected_built)
+        assert pd.Timestamp(diff["stored"]) == pd.Timestamp(expected_stored)
     assert _receipt(out)["diff_rows"] == {column: 1}
 
 
@@ -245,9 +290,11 @@ def test_a_stored_row_removed_is_a_one_sided_key(interval_world, tmp_path, monke
     assert tool.main(_argv(interval_world.root, out, scope)) == 1
     diffs = pd.read_parquet(out / "diffs.parquet")
     assert len(diffs) == 1
+    removed = interval_world.oracle.iloc[0]
     assert diffs.iloc[0]["column"] == "__key__"
     assert (diffs.iloc[0]["built"], diffs.iloc[0]["stored"]) == ("present", "missing")
-    assert diffs.iloc[0]["ticker"] == interval_world.oracle.iloc[0]["ticker"]
+    assert diffs.iloc[0]["ticker"] == removed["ticker"]
+    assert diffs.iloc[0]["event_date"] == removed["event_date"]
     assert _receipt(out)["diff_rows"] == {"__key__": 1}
 
 
@@ -263,6 +310,9 @@ def test_an_extra_stored_row_is_a_one_sided_key(interval_world, tmp_path, monkey
     assert len(diffs) == 1
     assert diffs.iloc[0]["column"] == "__key__"
     assert (diffs.iloc[0]["built"], diffs.iloc[0]["stored"]) == ("missing", "present")
+    added = interval_world.oracle.iloc[0]
+    assert diffs.iloc[0]["ticker"] == added["ticker"]
+    assert diffs.iloc[0]["event_date"] == added["event_date"] + pd.Timedelta(days=1)
     assert _receipt(out)["diff_rows"] == {"__key__": 1}
 
 
@@ -285,7 +335,6 @@ def test_an_existing_out_is_refused_and_left_untouched(tmp_path, capsys):
     empty = tmp_path / "store"
     empty.mkdir()
     payload = _refused(capsys, _argv(empty, out, "shadow"))
-    assert payload["refused"] == "CONTRACT_MISMATCH"
     assert payload["details"] == {"reason": "out_exists"}
     assert (out / "keep.txt").read_text() == "mine"
     assert sorted(p.name for p in tmp_path.iterdir()) == ["out", "store"]
@@ -311,8 +360,8 @@ def test_a_store_without_a_catalog_is_refused_and_not_created(tmp_path, capsys):
 
 def test_an_unknown_scope_is_refused(interval_world, tmp_path, monkeypatch, capsys):
     _no_build(monkeypatch)
-    payload = _refused(capsys, _argv(interval_world.root, tmp_path / "out", "no-such-scope"))
-    assert payload["refused"] == "SNAPSHOT_NOT_READY"
+    argv = _argv(interval_world.root, tmp_path / "out", "no-such-scope")
+    _refused(capsys, argv, code="SNAPSHOT_NOT_READY")
     assert not (tmp_path / "out").exists()
 
 
@@ -375,7 +424,8 @@ def test_a_tier4_error_from_the_build_is_refused(interval_world, tmp_path, monke
         raise tier4.Tier4Error("forced")
 
     monkeypatch.setattr(tool.inputs, "build", fail)
-    payload = _refused(capsys, _argv(interval_world.root, tmp_path / "out", scope))
+    argv = _argv(interval_world.root, tmp_path / "out", scope)
+    payload = _refused(capsys, argv, code="tier4_build")
     assert payload == {"refused": "tier4_build", "message": "forced", "details": {}}
 
 
@@ -388,8 +438,8 @@ def test_a_build_refusal_passes_through(interval_world, tmp_path, monkeypatch, c
         )
 
     monkeypatch.setattr(tool.inputs, "build", refuse)
-    payload = _refused(capsys, _argv(interval_world.root, tmp_path / "out", scope))
-    assert payload["refused"] == "CONTRACT_MISMATCH"
+    argv = _argv(interval_world.root, tmp_path / "out", scope)
+    payload = _refused(capsys, argv, code="CONTRACT_MISMATCH")
     assert payload["details"] == {"reason": "registry_unreadable"}
 
 
