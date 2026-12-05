@@ -154,6 +154,16 @@ def test_a_clean_copy_passes_and_publishes_three_artifacts(
     assert receipt["stored_tier3_snapshot_rows"] == expected_tier3
     assert receipt["diff_rows"] == {}
     assert receipt["verdict"] == "pass"
+    assert receipt["built_forecasts"] == {
+        p: int(interval_world.oracle[p].notna().sum()) for p in tier4.PRODUCES
+    }
+    n = len(interval_world.oracle)
+    assert receipt["rows"] == {"built": n, "stored": n}
+    assert receipt["schema_version"] == "dist_tier4_parity.v1"
+    assert receipt["scope"] == scope
+    assert receipt["tolerance"] == 1e-6
+    assert receipt["snapshot_id"] == _repository(interval_world).resolve_pinned(scope).snapshot_id
+    assert receipt["panel_object_sha256"] == interval_world.panel_sha
     assert not list(tmp_path.glob("*.partial-*"))
 
 
@@ -302,7 +312,7 @@ def test_a_store_without_a_catalog_is_refused_and_not_created(tmp_path, capsys):
 def test_an_unknown_scope_is_refused(interval_world, tmp_path, monkeypatch, capsys):
     _no_build(monkeypatch)
     payload = _refused(capsys, _argv(interval_world.root, tmp_path / "out", "no-such-scope"))
-    assert payload["refused"]
+    assert payload["refused"] == "SNAPSHOT_NOT_READY"
     assert not (tmp_path / "out").exists()
 
 

@@ -1087,8 +1087,8 @@ Any other error propagates and publishes nothing; it also exits 1, so only a rec
 - `tier4_forecasts.parquet`: the built table.
 - `diffs.parquet`: `ticker, event_date, column, built, stored`; one row per mismatching cell, and `column` `__key__`
   (`present`/`missing`) for a key on one side only.
-- `receipt.json` (`dist_tier4_parity.v1`, also the only stdout): `binding` plus the stored table's manifest hash,
-  `scope`, `tolerance`, `rows`, `built_forecasts`, `diff_rows` (per column), `stored_tier3_snapshot_rows`,
+- `receipt.json` (also the only stdout): `schema_version` (`dist_tier4_parity.v1`), the keys of `binding` (with the
+  stored table added to `table_manifest_hashes`), `scope`, `tolerance`, `rows`, `built_forecasts`, `diff_rows` (per column), `stored_tier3_snapshot_rows`,
   `built_sha256`, `diffs_sha256`, `verdict`.
 
 No `workers` option: producers could run in separate processes (`produces=`), but folds within one share residual pools,

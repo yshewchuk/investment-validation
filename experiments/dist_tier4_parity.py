@@ -29,7 +29,6 @@ from experiments import dist_tier4_inputs as inputs
 from experiments.tier4_oos_refit import TOLERANCE
 
 SCHEMA, KEYS = "dist_tier4_parity.v1", ["ticker", "event_date"]
-COMPARED = [c for c in tier4.COLUMNS if c not in (*KEYS, "tier3_snapshot")]
 
 
 def compare(built, stored):
@@ -39,7 +38,7 @@ def compare(built, stored):
     new = one["_merge"] == "left_only"
     sides = {k: np.where(new == (k == "built"), "present", "missing") for k in ("built", "stored")}
     parts = [one[KEYS].assign(column="__key__", **sides)]
-    for column in COMPARED:
+    for column in [c for c in tier4.COLUMNS if c not in (*KEYS, "tier3_snapshot")]:
         ours, theirs = both[f"{column}_new"], both[f"{column}_old"]
         same = (ours.isna() & theirs.isna()) | (ours == theirs).fillna(False).astype(bool)
         if column in tier4.FORECAST_COLUMNS:
@@ -57,7 +56,8 @@ def _publish(out, built, diffs, receipt):
         for key, name, frame in (("built", "tier4_forecasts", built), ("diffs", "diffs", diffs)):
             path = staging / f"{name}.parquet"
             frame.to_parquet(path, index=False)
-            receipt[f"{key}_sha256"] = hashlib.sha256(path.read_bytes()).hexdigest()
+            with path.open("rb") as handle:
+                receipt[f"{key}_sha256"] = hashlib.file_digest(handle, "sha256").hexdigest()
         text = json.dumps(receipt, sort_keys=True) + "\n"
         (staging / "receipt.json").write_text(text)
         os.rename(staging, out)
