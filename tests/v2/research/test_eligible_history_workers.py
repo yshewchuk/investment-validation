@@ -161,6 +161,28 @@ def _serial_sizes(root):
         data.conn.close()
 
 
+def _expected_sizes(tmp_path, cap):
+    """Serial object sizes under the same capped request, with nothing refused."""
+    real_admit = internal._admit_object
+    sizes = []
+
+    def recording_admit(size, total, limits):
+        sizes.append(size)
+        return real_admit(size, total, {**limits, "max_total_bytes": 10**9})
+
+    data, request, _ = _fixture(tmp_path / "expected")
+    try:
+        request = {**request, "limits": {**request["limits"], "max_total_bytes": cap}}
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(internal, "admit_source", lambda *args, **kwargs: None)
+            mp.setattr(internal, "_admit_object", recording_admit)
+            internal._materialize(data.repository, data.snapshot, producer=history._admitted_producer(request),
+                                  **request)
+    finally:
+        data.conn.close()
+    return sizes
+
+
 def _refuse_with_real_workers(monkeypatch, data, request):
     """Real spawn pool; source admission is bypassed in the parent here and in each child."""
     monkeypatch.setattr(internal, "admit_source", lambda *args, **kwargs: None)
@@ -193,11 +215,15 @@ def test_workers_never_publish_beyond_cumulative_cap(tmp_path, monkeypatch, cap)
         data.conn.close()
 
 
-@pytest.mark.parametrize("cap, k", [(lambda sizes: sum(sizes[:2]) - 1, 1), (lambda sizes: sum(sizes) - 1, 3)],
-                         ids=["refuse_at_second", "refuse_at_last"])
-def test_adverse_reservation_order_cannot_move_parent_refusal(tmp_path, monkeypatch, cap, k):
+@pytest.mark.parametrize("k", [1, 3], ids=["refuse_at_second", "refuse_at_last"])
+def test_adverse_reservation_order_cannot_move_parent_refusal(tmp_path, monkeypatch, k):
     sizes = _serial_sizes(tmp_path / "control")
     assert len(sizes) == 4
+    cap = sum(sizes[:k]) + sizes[k] // 2
+    # Expected sizes come from the same capped request: the object hash embeds limits.max_total_bytes,
+    # so default-limit control sizes can differ by a few bytes from the capped run.
+    expected = _expected_sizes(tmp_path, cap)
+    assert sum(expected[:k]) <= cap < sum(expected[:k + 1])
     data, request, _ = _fixture(tmp_path / "capped")
     ran, calls, armed = {}, [], [False]
     real_admit = internal._admit_object
@@ -227,7 +253,7 @@ def test_adverse_reservation_order_cannot_move_parent_refusal(tmp_path, monkeypa
     monkeypatch.setattr(pool, "_SETUP", None)
     cpu, io = pa.cpu_count(), pa.io_thread_count()
     pool._worker.cache_clear()
-    request = {**request, "limits": {**request["limits"], "max_total_bytes": cap(sizes)}}
+    request = {**request, "limits": {**request["limits"], "max_total_bytes": cap}}
     build = partial(pool.records, repository=data.repository, request=request,
                     admit_producer=_without_source_admission, workers=2)
     try:
@@ -238,7 +264,7 @@ def test_adverse_reservation_order_cannot_move_parent_refusal(tmp_path, monkeypa
                                   producer=history._admitted_producer(request),
                                   build_records=build, **request)
         assert str(caught.value) == "RESULT_LIMIT_EXCEEDED: history output exceeds physical byte limits"
-        assert calls == [(sizes[i], sum(sizes[:i + 1])) for i in range(k + 1)]
+        assert calls == [(expected[i], sum(expected[:i + 1])) for i in range(k + 1)]
         flat = [record for unit in sorted(ran) for record in ran[unit][0]]
         assert any(flat[i] is None for i in range(k))
         assert catalog_rows(data.conn) == before_rows
