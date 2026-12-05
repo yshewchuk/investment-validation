@@ -82,6 +82,24 @@ This module depends only on pandas, NumPy, and the sibling anchor helper.
 It performs no I/O, training, inference, or legacy import. `panel_row_inputs`
 calls it; the arithmetic alone does not change a nightly or board.
 
+### Missing dist fill (research stores)
+
+`dist_fill.fill_missing_dist(panel, prices_for)` returns a panel copy and one raw
+status row per row of each uncovered ticker: all of `dist_high`, `dist_ema`,
+`ret5`, `ret10`, `ret20` NaN on every row. Only uncovered `dist_high` and
+`dist_ema` cells can change, using the runup arithmetic and strict pre-event
+anchor; `dist_fill_inputs` holds panel admission and `price_history_loader`.
+
+| Condition | Outcome |
+|---|---|
+| No `price_history` table | The loader factory refuses `CONTRACT_MISMATCH` |
+| Missing panel column, null ticker or date | Refuse `CONTRACT_MISMATCH` before any price read |
+| Ticker absent / under 300 rows / any non-finite or non-positive close | Stays NaN: `no_price_history` / `short_history` / `invalid_price` |
+| Fewer than 253 bars before the event | Both stay NaN: `insufficient_bars` |
+| Repository error | Propagates; nothing is returned |
+
+Nothing is written, and the nightly does not call it.
+
 ## Inputs
 
 ### Pinned daily-state input boundary (implemented)
