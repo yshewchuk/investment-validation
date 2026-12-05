@@ -136,14 +136,13 @@ def test_the_fill_chain_publishes_a_child_on_the_shadow_head(chain):
         chain.conn, scope="shadow", snapshot_id=c2) == (ORIGINAL_PIN,)
     parquet = (staging / f"{OMITTED}.parquet").read_bytes()
     assert result["tier4_parquet_sha256"] == hashlib.sha256(parquet).hexdigest()
-    assert result["import_receipt_id"] == fill["import_receipt_id"]
 
 
 def test_a_replay_gives_the_identical_result_and_leaves_the_head(chain):
     first = _commit(chain, _lineage(chain), "first")
     heads = _heads_by_scope(chain.root)
     again = _lineage(chain)
-    assert again.replay
+    assert again.expected_generation == chain.heads["shadow"][1]
     assert _commit(chain, again, "second") == first
     assert _heads_by_scope(chain.root) == heads
 
@@ -208,6 +207,17 @@ def test_a_fault_inside_the_commit_leaves_the_head_and_a_retry_succeeds(chain, m
     result = _commit(chain, _lineage(chain), "clean")
     generation = chain.heads["shadow"][1] + 1
     assert _heads_by_scope(chain.root)["shadow"] == (result["child_snapshot_id"], generation)
+
+
+def test_an_oversized_rebuild_is_refused_before_anything_is_published(chain, monkeypatch):
+    found = _lineage(chain)
+    objects_before = _object_files(chain.root)
+    monkeypatch.setattr(tool.fill_store, "MAX_OBJECT_BYTES", 16)
+    with pytest.raises(errors.DataError) as exc:
+        _commit(chain, found, "oversized")
+    assert _refusal(exc) == ("RESULT_LIMIT_EXCEEDED", "output_too_large")
+    assert _heads_by_scope(chain.root) == chain.heads
+    assert _object_files(chain.root) == objects_before
 
 
 def test_an_empty_producer_is_refused_before_anything_is_published(chain):

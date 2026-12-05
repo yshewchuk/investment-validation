@@ -36,8 +36,6 @@ class Lineage:
     contract: Any
     expected_generation: int
     pins: Any
-    import_receipt_id: str
-    replay: bool
 
 
 def lineage(conn, repository, store_root, scope, fill) -> Lineage:
@@ -62,6 +60,8 @@ def lineage(conn, repository, store_root, scope, fill) -> Lineage:
     replay = head["snapshot_id"] != p
     if replay and repository.resolve(head["snapshot_id"]).parent_snapshot_id != c1:
         raise _refuse("head_moved", f"{scope} is not at {p}", "SNAPSHOT_CONFLICT")
+    if replay:
+        decision("tier4", f"replay: {scope} already holds the child of {c1}")
     expected = head["generation"] - int(replay)
     parent = repository.resolve_full(p)
     if OMITTED not in parent.table_manifests:
@@ -73,8 +73,7 @@ def lineage(conn, repository, store_root, scope, fill) -> Lineage:
     pins = reference_catalog.reference_inputs_for_receipt(
         conn, receipt_id=fill["import_receipt_id"])
     contract = next(c for c in parent.contracts if c.contract_id == ref.contract_id)
-    return Lineage(child, parent, found[0], contract, expected, pins,
-                   fill["import_receipt_id"], replay)
+    return Lineage(child, parent, found[0], contract, expected, pins)
 
 
 def _fragment(store, staging, frame, record, contract, c1):
@@ -84,6 +83,9 @@ def _fragment(store, staging, frame, record, contract, c1):
     path = staging / f"{OMITTED}.parquet"
     table = pa.Table.from_pandas(frame[names], schema=pa.schema(types), preserve_index=False)
     pq.write_table(table, path)
+    if path.stat().st_size > fill_store.MAX_OBJECT_BYTES:
+        raise _refuse(
+            "output_too_large", "rebuilt tier-4 exceeds the byte cap", "RESULT_LIMIT_EXCEEDED")
     data = path.read_bytes()
     pub = store.publish_bytes(data, schema_ref=objects.PARQUET_FRAGMENT_SCHEMA_REF)
     ref = ObjectRef(kind="parquet_fragment", object_id=pub.artifact_id,
@@ -104,8 +106,6 @@ def commit(store_root, scope, found, frame, staging) -> dict:
     catalog_path, store = store_root / "catalog.sqlite", ArtifactStore(store_root)
     child, parent, record, contract = found.child, found.parent, found.record, found.contract
     c1, p, pins = child.snapshot.snapshot_id, parent.snapshot.snapshot_id, found.pins
-    if found.replay:
-        decision("tier4", f"replay: {scope} already holds the child of {c1}")
     with stage("publish"):
         sha, new = _fragment(store, staging, frame, record, contract, c1)
         base = parent.table_manifests[OMITTED].dataset_version_ref.dataset_version_id
@@ -142,4 +142,4 @@ def commit(store_root, scope, found, frame, staging) -> dict:
     decision("tier4", f"published {scope} as {committed.snapshot_id}; production_hash {production}")
     return {"child_snapshot_id": committed.snapshot_id, "production_hash": production,
             "parent_tier4_manifest_hash": parent.snapshot.table_versions[OMITTED].manifest_hash,
-            "tier4_parquet_sha256": sha, "import_receipt_id": found.import_receipt_id}
+            "tier4_parquet_sha256": sha}

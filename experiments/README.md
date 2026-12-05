@@ -1107,14 +1107,14 @@ artifact); `fill_child_mismatch` (C1 is not the publish scope's head, its `featu
 differ, or it still has `tier4_forecasts`); `fill_parent_mismatch`; `scope_missing`; `head_moved`; `table_missing`
 (P has no tier-4); `tier4_fragments`; then C1's receipt must pin reference inputs (`SNAPSHOT_NOT_READY`).
 
-`commit(store_root, scope, found, frame, staging)` refuses `empty_build` (a producer with no forecast) before writing.
-It commits C2, a child of C1 with every C1 table plus the new `tier4_forecasts`, carries C1's reference-input pins, and
+`commit(store_root, scope, found, frame, staging)` refuses `empty_build` (a producer with no forecast) before writing,
+and `output_too_large` (staged parquet over 512 MiB, `RESULT_LIMIT_EXCEEDED`) before publishing anything. It commits C2, a child of C1 with every C1 table plus the new `tier4_forecasts`, carries C1's reference-input pins, and
 moves the scope from P to C2 in one compare-and-swap transaction, re-checking the seal inside it. A failure up to and
 including that transaction leaves the head at P and only unreferenced objects; one after it leaves the head at C2.
 Calling `lineage` and `commit` again with the same frame returns the same result. `staging` receives
 `tier4_forecasts.parquet`; the caller owns and removes it.
 
 It returns `child_snapshot_id`, `production_hash` (C2's `tier4_forecasts` manifest hash, the value EXP-192 pins),
-`parent_tier4_manifest_hash`, `tier4_parquet_sha256` and `import_receipt_id` (C1's). EXP-192's sealed binding is not
+`parent_tier4_manifest_hash` and `tier4_parquet_sha256`. EXP-192's sealed binding is not
 filled here: it names the snapshot the capture chain publishes from C2. Walk-forward causality is the unchanged legacy
 build's; the W0b check (`experiments.tier4_oos_check`) must run again on the published table. No `spec.yaml` changes.
