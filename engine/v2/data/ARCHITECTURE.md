@@ -720,7 +720,7 @@ built-in head-fence check — built-in first (`SNAPSHOT_CONFLICT` on
 mismatch), then the caller's own (e.g. an attempt-lease check) — kept
 active even on the replay shortcut below. A direct
 `catalog.commit_snapshot` caller (`computed_moves_store.py`,
-`price_history_store.py`, `snapshots.commit_snapshot_for_attempt`) gets no
+`price_history_store.py`, `v2_dist_fill_store.py`, `snapshots.commit_snapshot_for_attempt`) gets no
 such composition. No cache. No internal retry: a lost CAS or fence refusal
 raises immediately. One `BEGIN IMMEDIATE` transaction covers the fence, the
 replay lookup, every insert, the receipt, reference-table writes, and the
