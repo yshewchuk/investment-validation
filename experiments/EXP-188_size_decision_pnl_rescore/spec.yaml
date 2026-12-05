@@ -13,19 +13,19 @@ constraints:
   - "no call-side short leg anywhere, baselines included"
   - "holdouts never read: admission through the shared population admission and outcome-isolation checks first, member and conflicting-sibling events dropped before any quote or label read"
   - "every non-recorded run uses --no-ledger"
-  - "one heavy job at a time, never beside the v14 run"
+  - "one heavy job at a time, never beside the v15 run or the nightly"
 inputs:
-  size_run: "sealed SIZE v14 run (guides/size_search_v14_design.md)"
+  size_run: "sealed and completed SIZE v15 run (guides/experiment_widening_design.md); identities bound through --expected and --sources-config (no selection_binding key: the selected binding)"
   production: "size_v1_4 walk-forward tier-4 pred_abs_move"
   lead: 1
   crush_forecast: "production tier-4 pred_iv_crush_30, held fixed for every model"
   labels: "abs_move, crush_pct_iv30, read by admitted event keys only"
-  pair_2025_forecasts: "v14 pre-registered selection.extra_refits (v14 S2b, PR #2565); a pair member missing from the sealed plan makes its pair not_testable; this experiment never refits"
+  pair_2025_forecasts: "v15 pre-registered selection.extra_refits (six ids re-resolved by the capture chain); a pair member missing from the sealed plan makes its pair not_testable; this experiment never refits"
 roster:
   - {id: M0, model: "production size_v1_4", type: "reference"}
-  - {id: M1, model: "v14 overall winner (blend score)", type: "reference"}
-  - {id: M2, model: "v14 RMSE winner", type: "mean-type"}
-  - {id: M3, model: "v14 MAE winner", type: "median-type"}
+  - {id: M1, model: "v15 overall winner (blend score)", type: "reference"}
+  - {id: M2, model: "v15 RMSE winner", type: "mean-type"}
+  - {id: M3, model: "v15 MAE winner", type: "median-type"}
   - {id: M4, model: "blend size_b1_v1", type: "mixed"}
   - {id: M5, model: "blend size_b2_v1", type: "mixed"}
   - {id: H-sq, model: "HGB HMOSXLP lr 0.03 l2 10 max_iter 3000 leaves 15 min_samples_leaf 300 squared_error", type: "mean-type"}
@@ -42,18 +42,35 @@ primary_contrasts: "the three matched pairs"
 secondary_contrasts: "M2 vs M3, and the M0/M1/M4/M5 rows; unadjusted for multiplicity; never re-select anything"
 primary_spec:
   stage_order: [inner, outer]
-  inner_years: [2023, 2024]
+  inner_years: [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024]
   outer_year: 2025
   alpha: 0.5
   alpha_grid_reported: [0.0, 0.25, 0.5, 0.75, 1.0]
   metric: "flat-dollar P&L per candidate event in the paired population E (non-trades count 0), whole lots by CAPITAL_PER_TRADE"
   seed_key: "event_id, identical for every model and structure"
   draws: 4000
+windows:
+  data_start: "2016-01-01"
+  emit_from: "2016-07-01"
+  inner_end: "2025-01-01"
+  outer_year: 2025
+  periods:
+    - {name: "2016H2", start: "2016-07-01", end: "2017-01-01"}
+    - {name: "2017", start: "2017-01-01", end: "2018-01-01"}
+    - {name: "2018", start: "2018-01-01", end: "2019-01-01"}
+    - {name: "2019", start: "2019-01-01", end: "2020-01-01"}
+    - {name: "2020", start: "2020-01-01", end: "2021-01-01"}
+    - {name: "2021", start: "2021-01-01", end: "2022-01-01"}
+    - {name: "2022", start: "2022-01-01", end: "2023-01-01"}
+    - {name: "2023", start: "2023-01-01", end: "2024-01-01"}
+    - {name: "2024", start: "2024-01-01", end: "2025-01-01"}
+    - {name: "2025", start: "2025-01-01", end: "2026-01-01"}
 pool:
-  primary: "common support: every model, production included, uses only events dated 2023-01-01 or later"
+  primary: "common support: every model, production included, uses only events dated 2016-01-01 (windows.data_start) or later; G_PROD's gate residual pool is not covered until g_prod_pool_floor is settled"
   sensitivity: "production with its native full-history pool, labelled"
   causality: "data dates only, never computed_at; pool rows are events strictly before the event date whose labels had printed; cutoff window [month_start - 6 months, month_start); 2025 decisions frozen per month before that month's labels are read"
-  decision_4: "design default: common 2023+ support is primary"
+  decision_4: "design default: common support from windows.data_start is primary"
+  g_prod_pool_floor: "TBD-user: guides/size_decision_pnl_design.md section 'Amendment 8', open question 1; must be settled before registration"
 short_vol:
   structures: [TWIN-P, TWIN-P5, CND-PS, BFLY-P, BFLY-P5, RAMP7, CTR5]
   arms:
@@ -88,20 +105,63 @@ amendments:
   - "Amendment 5 (2026-11-23): straddle book uses production's STR-THRU universe (GATE_MCAP_FLOOR, no spread term) and its own paired population E_str, guides/size_decision_pnl_design.md section 17"
   - "Amendment 6 (2026-11-24): production-exact; short vol as-is only, re-tuned arm, c, size_pnl_tuning and T5 removed (post-hoc revision by the user), guides/size_decision_pnl_design.md section 18; straddle book is G_PROD only, R_L and R_L2 removed, H2/T6/T7/T10 on G_PROD over E_str, legs and entry quotes through price_structure (slice A6-3)"
   - "Amendment 7 (2026-11-24): post-hoc user revision recording both spec changes since the Amendment 6 ledger row: A6-3 (G_PROD is the only straddle rule, R_L and R_L2 moved to preregistered_original, H2 on G_PROD over E_str) and A6-6 (cash-secured accounts start at $200,000, marks_mid is the headline basis with harsh fills reported only, breakeven alpha), guides/size_decision_pnl_design.md section 18, 'Headline marks, breakeven alpha and account size'"
+  - "Amendment 8 (2026-11-30): widened study on the sealed SIZE v15 run over 2016-2025 (post-hoc: the 2023-2025 results had been seen), guides/size_decision_pnl_design.md section 'Amendment 8'"
+widening:
+  design: guides/experiment_widening_design.md
+  label: "post-hoc: the 2023-2025 results had been seen before this widening was chosen"
+  user_decisions: "design section 9: Q3 replaced by the user decision of 2026-11-29 (m0_condition); Q1 and Q4-Q10 defaults; the run/report memory cap is recorded in Amendment 8"
+  m0_condition: "pre-2023 M0 counts only if the tier-4 check (W0b) shows each forecast's weights were fitted only on data dated before the event; a failing year does not pass; feature and configuration look-ahead is accepted and printed; late-printing labels are counted and the user decides fail or accept from the counts"
+  registration_precondition: "no PLANNED row until every TBD value in this spec and in the Amendment 8 tables is filled, W0b passes and any year under 0.45 W0a chain share has gone to the user"
+  straddle: "G_PROD, 2025 only (earlier years would need unapproved per-year gate refits)"
+  synthetic_t11: "unwidened 2023-2024 control (synthetic_arm unchanged)"
+  v15_limits:
+    approval: "user, 2026-11-29 (capture params.json approvals)"
+    job_wall_seconds: 691200
+    parent_wall_seconds: 691200
+    child_wall_seconds: 7200
+    child_cpu_seconds: 3600
+    child_memory_bytes: 9663676416
+    parent_memory_bytes: 12884901888
+    workers: 1
+    max_candidates: 129
+    max_fits: 1290
+    metadata_limits:
+      max_batch_rows: 65536
+      max_catalog_bytes: 268435456
+      max_catalog_fragments: 505584
+      max_catalog_tables: 22
+      max_fragments: 98
+      max_object_bytes: 2524466
+      max_partitions: 98
+      max_proof_bytes: 268435456
+      max_retained_metadata_bytes: 134217728
+      max_retained_rows: 554912
+      max_scan_rows: 554912
+      max_tickers: 6204
+      max_total_object_bytes: 33710356
+    crush_target_caps:
+      max_decoded_bytes: 2147483648
+      max_object_bytes: 10556552
+      max_rows: 20000000
+      max_total_bytes: 2147483648
+    guards:
+      max_dropped_fraction: 0.05
+      year_floor_ratio: 0.5
+      proxy_2025_complete: "the chain's choose step refuses when any year 2016-2025 retains no event, or 2025 retains fewer than 0.5 times 2024's retained events (a proxy: the design defines no exact check)"
 rung3_sensitivity: "a sensitivity row drops rung 3"
 hypotheses:
   H1: "H1 (short vol): for each matched pair, d = P&L(median-type) - P&L(mean-type) > 0 on the seven put-side short-vol structures."
   H2: "H2 (long vol, production gate G_PROD over E_str): d < 0 on the straddle."
   H3: "H3 (secondary interaction, in return per candidate event): d_short - d_long > 0."
 judgement:
-  units: "calendar quarters 2023Q3 to 2025Q4, and years"
+  units: "calendar quarters 2016Q3 to 2025Q4, and years"
   bootstrap:
     quarter: "paired bootstrap resampling quarters"
     ticker: "paired bootstrap resampling tickers, events kept together"
     resamples: 10000
     interval: 0.90
     seed: 188
-  clear: "predicted sign in at least 2 of 3 pairs, none clearly opposite; in each used pair predicted sign in at least 75% of quarters and every full year (2024, 2025); both intervals exclude 0"
+  clear: "predicted sign in at least 2 of 3 pairs, none clearly opposite; in each used pair predicted sign in at least 75% of quarters and every full year (2017-2025); both intervals exclude 0"
   directional: "same pair and year signs, quarter share at least 60%, but an interval includes 0 or the sign fails in one arm"
   no_difference: "neither, and not reversed"
   reversed: "Clear in the opposite direction"
@@ -115,10 +175,10 @@ conditional_followup:
   rule: "no forecast swap reaches the board on per-structure evidence alone"
   in_scope_here: false
 decisions:
-  d1: "(a) 2025 forecasts for the six matched-pair members come from v14 selection.extra_refits (v14 S2b, PR #2565)"
+  d1: "(a) 2025 forecasts for the six matched-pair members come from v15 selection.extra_refits"
   d2: "consistency thresholds = the design defaults"
   d3: "DYN-SV chooser and STR-THRU gate are out of scope; conditional follow-up pre-registered (conditional_followup)"
-  d4: "pool length = the design default, common 2023+ support primary"
+  d4: "pool length = the design default, common support from windows.data_start primary"
   d5: "d5: superseded by Amendment 6 (no re-tune; see preregistered_original)"
 synthetic_arm:
   design: guides/size_pnl_synthetic_calibration_design.md
@@ -169,3 +229,23 @@ preregistered_original:
     H2: "H2 (long vol, under R_L): d < 0 on the straddle."
     H3: "H3 (secondary interaction, in return per candidate event): d_short - d_long > 0."
   t5: "T5 Short-vol, retuned (removed by Amendment 6)"
+  pre_widening:
+    constraint_heavy_job: "one heavy job at a time, never beside the v14 run"
+    inputs:
+      size_run: "sealed SIZE v14 run (guides/size_search_v14_design.md)"
+      pair_2025_forecasts: "v14 pre-registered selection.extra_refits (v14 S2b, PR #2565); a pair member missing from the sealed plan makes its pair not_testable; this experiment never refits"
+    roster:
+      M1: "v14 overall winner (blend score)"
+      M2: "v14 RMSE winner"
+      M3: "v14 MAE winner"
+    primary_spec:
+      inner_years: [2023, 2024]
+    pool:
+      primary: "common support: every model, production included, uses only events dated 2023-01-01 or later"
+      decision_4: "design default: common 2023+ support is primary"
+    judgement:
+      units: "calendar quarters 2023Q3 to 2025Q4, and years"
+      clear: "predicted sign in at least 2 of 3 pairs, none clearly opposite; in each used pair predicted sign in at least 75% of quarters and every full year (2024, 2025); both intervals exclude 0"
+    decisions:
+      d1: "(a) 2025 forecasts for the six matched-pair members come from v14 selection.extra_refits (v14 S2b, PR #2565)"
+      d4: "pool length = the design default, common 2023+ support primary"

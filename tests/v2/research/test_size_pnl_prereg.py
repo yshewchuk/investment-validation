@@ -12,7 +12,7 @@ import yaml
 
 from engine.v2.ops.errors import OpsError
 from engine.v2.ops.fingerprints import source_closure
-from experiments import lib, size_pnl_prereg
+from experiments import experiment_windows, lib, size_pnl_prereg
 
 ROOT = Path(__file__).resolve().parents[3]
 PREREG_PATH = ROOT / "experiments" / "size_pnl_prereg.py"
@@ -583,3 +583,74 @@ def test_prereg_module_imports_no_module_from_the_closure():
         parts = name.split(".")
         allowed.update(".".join(parts[:index]) for index in range(1, len(parts) + 1))
     assert not (imported & (closure_modules - allowed))
+
+
+def test_real_spec_widened_windows_and_limits():
+    spec = lib.load_spec(size_pnl_prereg.SPEC_PATH)
+    w = experiment_windows.parse_windows(spec)
+    assert w.data_start == "2016-01-01"
+    assert w.emit_from == "2016-07-01"
+    assert w.outer_year == 2025
+    assert w.full_years == (2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025)
+    assert [p[0] for p in w.periods] == ["2016H2", "2017", "2018", "2019", "2020",
+                                         "2021", "2022", "2023", "2024", "2025"]
+    assert spec["primary_spec"]["inner_years"] == [2016, 2017, 2018, 2019, 2020, 2021, 2022, 2023, 2024]
+    assert spec["synthetic_arm"]["inner_years"] == [2023, 2024]
+    assert "selection_binding" not in spec
+    assert len(spec["amendments"]) == 8
+    assert spec["amendments"][-1].startswith("Amendment 8 (2026-11-30)")
+    limits = spec["widening"]["v15_limits"]
+    assert "2026-11-29" in limits.pop("approval")
+    proxy = limits["guards"].pop("proxy_2025_complete")
+    assert isinstance(proxy, str) and proxy
+    assert limits == {
+        "job_wall_seconds": 691200,
+        "parent_wall_seconds": 691200,
+        "child_wall_seconds": 7200,
+        "child_cpu_seconds": 3600,
+        "child_memory_bytes": 9663676416,
+        "parent_memory_bytes": 12884901888,
+        "workers": 1,
+        "max_candidates": 129,
+        "max_fits": 1290,
+        "metadata_limits": {
+            "max_batch_rows": 65536,
+            "max_catalog_bytes": 268435456,
+            "max_catalog_fragments": 505584,
+            "max_catalog_tables": 22,
+            "max_fragments": 98,
+            "max_object_bytes": 2524466,
+            "max_partitions": 98,
+            "max_proof_bytes": 268435456,
+            "max_retained_metadata_bytes": 134217728,
+            "max_retained_rows": 554912,
+            "max_scan_rows": 554912,
+            "max_tickers": 6204,
+            "max_total_object_bytes": 33710356,
+        },
+        "crush_target_caps": {
+            "max_decoded_bytes": 2147483648,
+            "max_object_bytes": 10556552,
+            "max_rows": 20000000,
+            "max_total_bytes": 2147483648,
+        },
+        "guards": {"max_dropped_fraction": 0.05, "year_floor_ratio": 0.5},
+    }
+
+
+def test_widening_undone_reproduces_the_registered_spec():
+    spec = lib.load_spec(size_pnl_prereg.SPEC_PATH)
+    original = spec["preregistered_original"].pop("pre_widening")
+    spec.pop("windows")
+    spec.pop("widening")
+    spec["pool"].pop("g_prod_pool_floor")
+    assert spec["amendments"].pop().startswith("Amendment 8 ")
+    heavy = spec["constraints"].index("one heavy job at a time, never beside the v15 run or the nightly")
+    spec["constraints"][heavy] = original["constraint_heavy_job"]
+    for section in ("inputs", "primary_spec", "pool", "judgement", "decisions"):
+        spec[section].update(original[section])
+    for row in spec["roster"]:
+        if row["id"] in original["roster"]:
+            row["model"] = original["roster"][row["id"]]
+    # spec_hash of the last EXP-188 PLANNED ledger row (2026-11-24, Amendment 7), recorded by the supervisor
+    assert lib.spec_hash(spec) == "e7fb39e7fcac361ba9ce260bd3570e8bb9dcb2807d937e1fab6701afb022bf61"
