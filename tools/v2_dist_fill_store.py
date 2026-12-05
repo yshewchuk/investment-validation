@@ -32,7 +32,8 @@ from engine.v2.research.progress import decision, stage
 SCHEMA = "dist_fill_report.v1"
 PANEL, PRICES = "feature_panel", "price_history"
 SEAL_TABLE = "SELECT 1 FROM sqlite_master WHERE name = 'magnitude_search_records'"
-SEAL_REFS = "SELECT ref_json FROM magnitude_search_records WHERE slot IN ('seal', 'driver-seal')"
+SEAL_REFS = ("SELECT CASE WHEN length(CAST(ref_json AS BLOB)) <= 4096 THEN ref_json END "
+             "FROM magnitude_search_records WHERE slot IN ('seal', 'driver-seal')")
 MAX_OBJECT_BYTES = 512 << 20
 
 

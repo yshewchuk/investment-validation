@@ -272,6 +272,16 @@ def test_an_unreadable_seal_reference_refuses(tmp_path, capsys):
     assert not out.exists()
 
 
+def test_an_oversized_seal_reference_refuses_even_when_its_artifact_is_absent(tmp_path, capsys):
+    conn, _store, root = _setup(tmp_path)
+    _insert_seal(conn, "seal", json.dumps({"storage_key": "seal/huge.json", "pad": "x" * 5000}))
+    out = tmp_path / "out"
+    assert _run(root, out) == 2
+    captured = capsys.readouterr()
+    assert "SNAPSHOT_CONFLICT" in captured.err and "store_sealed" in captured.err
+    assert not out.exists()
+
+
 def test_a_seal_whose_artifact_is_absent_is_ignored_and_counted(tmp_path, capsys):
     conn, _store, root = _setup(tmp_path)
     _insert_seal(conn, "seal", json.dumps({"storage_key": "seal/gone.json"}))
