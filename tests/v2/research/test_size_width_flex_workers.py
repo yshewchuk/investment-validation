@@ -144,20 +144,31 @@ def test_a_month_that_fails_in_a_flex_worker_is_recomputed_in_the_parent_and_giv
     assert "recomputing in the parent" in err
 
 
-@pytest.mark.parametrize("parallel, pool_for, pricing, reason", [
-    (dict(workers=3, worker_memory_bytes=10, memory_cap_bytes=20), _no_pool, sv, None),
-    (PARALLEL, None, sv, "workers_pool"),
-    (PARALLEL, _no_pool, object(), "workers_pricing"),
+@pytest.mark.parametrize("parallel, pool_for, pricing, message, reason", [
+    (dict(workers=3, worker_memory_bytes=10, memory_cap_bytes=20), _no_pool, sv, "worker memory bound exceeds the caller cap", None),
+    (PARALLEL, None, sv, "workers need pool_for", "workers_pool"),
+    (PARALLEL, _no_pool, object(), "workers cannot rebuild this pricing", "workers_pricing"),
 ], ids=["over_cap", "no_pool_for", "unrebuildable_pricing"])
-def test_flex_inner_refuses_before_any_fallback_sweep_or_write(parallel, pool_for, pricing, reason, tmp_path, monkeypatch):
+def test_flex_inner_refuses_before_any_fallback_sweep_or_write(parallel, pool_for, pricing, message, reason, tmp_path, monkeypatch):
     monkeypatch.setattr(flex, "FallbackSweep", lambda *a, **k: pytest.fail("no fallback sweep before the refusal"))
     out = tmp_path / "out"
     with pytest.raises(OpsError) as caught:
         flex.inner({"production": _factors()}, _months(), 4, None, out, "H", SESSIONS, pricing, pool_for=pool_for, parallel=parallel)
     assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
-    if reason is None: assert caught.value.problem.message == "worker memory bound exceeds the caller cap"
-    else: assert caught.value.problem.details["reason"] == reason
+    assert caught.value.problem.message == message
+    if reason is not None: assert caught.value.problem.details["reason"] == reason
     assert not out.exists()
+
+
+def test_scored_refuses_unrebuildable_pricing_before_any_scratch(monkeypatch):
+    monkeypatch.setattr(workers_mod.tempfile, "TemporaryDirectory", lambda *a, **k: pytest.fail("no scratch before the refusal"))
+    monkeypatch.setattr(workers_mod, "_write", lambda *a, **k: pytest.fail("no write before the refusal"))
+    sweep = Sweep(pricing=object())
+    with pytest.raises(OpsError) as caught:
+        list(workers_mod.scored(_months(), sweep, _no_pool, PARALLEL, "test"))
+    assert caught.value.code == "INVALID_EXPERIMENT_SPEC"
+    assert caught.value.problem.message == "workers cannot rebuild this pricing"
+    assert caught.value.problem.details["reason"] == "workers_pricing"
 
 
 # ---- the anchor as one more fake-draw task -----------------------------------
