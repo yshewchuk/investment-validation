@@ -1043,7 +1043,7 @@ Year values sum folds, so rows are row-and-fold pairs.
 ## Tier-4 build from a v2 snapshot
 
 `experiments.dist_tier4_inputs.build(repository, snapshot, log=...)` returns `(frame, binding)`: the tier-4 table built
-from `snapshot`, in memory. It publishes nothing; its one caller is the parity command below. The legacy
+from `snapshot`, in memory. It publishes nothing; the parity and publish commands below call it. The legacy
 `tier4.build_forecasts` runs its fits and monthly walk-forward folds unchanged. The implied-move, run-up and IV-crush
 producers get a stand-in `prepare` that reads the snapshot instead of the legacy store; the size producer's `prepare`
 reads only the panel and is unchanged. `earnings_events` is fed in the legacy writer's order (event year, then
@@ -1098,8 +1098,8 @@ unmeasured. A legacy full build was measured at about 21 minutes.
 
 ### Publishing the rebuilt tier-4 table
 
-`experiments.dist_tier4_child` is the library half of the publish step; nothing calls it yet (the command that builds
-and calls it is the next slice). It writes only into a private, unsealed store copy where `v2_dist_fill_store.py`
+`experiments.dist_tier4_child` is the library half of the publish step, called by the command below.
+It writes only into a private, unsealed store copy where `v2_dist_fill_store.py`
 has published the filled panel: P is that run's source snapshot (head of the target scope, `shadow`), C1 its child.
 
 `lineage(conn, repository, store_root, scope, fill)` takes the parsed `dist_fill_publish.v1` receipt (shape checked by
@@ -1119,3 +1119,25 @@ It returns `child_snapshot_id`, `production_hash` (C2's `tier4_forecasts` manife
 `parent_tier4_manifest_hash` and `tier4_parquet_sha256`. EXP-192's sealed binding is not
 filled here: it names the snapshot the capture chain publishes from C2. Walk-forward causality is the unchanged legacy
 build's; the W0b check (`experiments.tier4_oos_check`) must run again on the published table. No `spec.yaml` changes.
+
+#### The publish command
+
+`python3 -m experiments.dist_tier4_publish --store-root DIR --fill-report DIR2 --out NEW [--scope shadow]` (under
+`bounded_run`; `DIR2` is the fill run's `--out`) checks the lineage, runs `build` on C1, commits C2 and publishes `--out`.
+
+**Refusals** (exit 2, a JSON line on stderr), in order: `out_exists`, `out_parent_missing`, `catalog_missing`,
+`fill_receipt_unreadable`, `fill_receipt_invalid` (not a `dist_fill_publish.v1` receipt with its six string keys, its
+`source_scope` is not `--scope`, or its publish scope is); catalog compatibility; `lineage`; the build's refusals, with
+`tier4.Tier4Error` as `tier4_build`; `commit`'s; then `head_moved` if the scope is not at the returned child.
+
+A failure before the commit transaction leaves the head unchanged. A failure after it leaves the scope moved to C2,
+unless another writer has moved it again (`head_moved`). Neither creates `--out`. A rerun with a new `--out` rebuilds and
+returns the same child only if the scope is still at C2 and the build repeats exactly; otherwise it refuses. Other errors
+propagate and exit 1, so only a receipt shows success.
+
+**Artifacts** (sibling staging directory, one rename): `tier4_forecasts.parquet` (the published table) and `receipt.json`
+(also the only stdout): `schema_version` (`dist_tier4_publish.v1`), the keys of `binding` (`snapshot_id` is C1), the
+fields `commit` returns, `scope`, `publish_scope`, `source_snapshot_id` (P) and `fill_receipt_sha256`.
+Per-year forecast counts are not produced yet ([#3562](https://github.com/yshewchuk/investment-validation/issues/3562)).
+
+No `workers` option, for the same reasons as the parity command: this is the same build, followed by one serial commit.
