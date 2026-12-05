@@ -323,7 +323,7 @@ def test_panel_closure_is_unchanged():
     assert len(closure) == 153
     # #3500: bounded chains dedupe edits engine/data/store.py, which adds engine/memprobe.py.
     assert content_hash(closure) == (
-        "sha256:10e7b0508cadfdc12187c02b37919cd8354700022e6fbb69e57766d824e17b8a")
+        "sha256:8ce9683c3dba936a4ed09060c25ec7dd7cf349cc1f1b4489267acfe47e614d3d")
     edited = {
         "engine/v2/models/magnitude_elasticnet_recipe.py",
         "engine/v2/models/magnitude_elasticnet_spline_recipe.py",

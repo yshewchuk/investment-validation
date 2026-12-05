@@ -199,6 +199,48 @@ class TestBoundedMemory:
         assert largest[40] <= 100
         assert largest[160] <= 100
 
+    def test_loaded_frames_stay_bounded_as_the_table_grows(self, store, monkeypatch):
+        monkeypatch.setattr(store, "DEDUPE_CHUNK_ROWS", 50)
+        cap, batch_rows = 200, 90
+        real_read = store._read_part
+        real_dedupe = pd.DataFrame.drop_duplicates
+
+        def run(n_batches):
+            loaded: list[int] = []
+            dedupe_in: list[int] = []
+
+            def spy_read(path, columns):
+                frame = real_read(path, columns)
+                if columns is None:
+                    loaded.append(len(frame))
+                return frame
+
+            def spy_dedupe(self, *args, **kwargs):
+                dedupe_in.append(len(self))
+                return real_dedupe(self, *args, **kwargs)
+
+            with store.PartitionedWriter(TABLE, max_buffered_rows=cap) as w:
+                for b in range(n_batches):
+                    frame = chains(n_tickers=9, years=(2024,), uneven=False, per_ticker=10)
+                    assert len(frame) == batch_rows
+                    frame["ticker"] = frame["ticker"] + f"-{b:04d}"  # new tickers each batch
+                    w.add(frame)
+                monkeypatch.setattr(store, "_read_part", spy_read)
+                monkeypatch.setattr(pd.DataFrame, "drop_duplicates", spy_dedupe)
+                try:
+                    w.finalize(dedupe=True, bucket_count=4)
+                finally:
+                    monkeypatch.setattr(pd.DataFrame, "drop_duplicates", real_dedupe)
+                    monkeypatch.setattr(store, "_read_part", real_read)
+            return loaded, dedupe_in
+
+        for n_batches in (5, 20):  # N and 4N batches: the table grows, the bound must not
+            loaded, dedupe_in = run(n_batches)
+            assert max(loaded) > 50  # whole parts exceed the chunk cap: the case is exercised
+            assert max(loaded) <= cap + batch_rows
+            assert dedupe_in
+            assert max(dedupe_in) <= 50
+
 
 class TestStagedRebuild:
     def test_interrupted_before_finalize_keeps_the_previous_table(self, store):

@@ -133,7 +133,9 @@ def write_partition(
 def _dedupe_and_write(
     parts: list[Path], key_cols: list[str], bucket_count: int, name: str, year: int, root: Path
 ) -> int:
-    """Deduplicate ``parts`` by primary key into one part file; returns rows removed."""
+    """Deduplicate ``parts`` by primary key into one part file; returns rows removed.
+    Split pass: one whole part at a time, each <= the writer's cap (MAX_BUFFERED_ROWS) + a batch.
+    Dedupe pass: <= DEDUPE_CHUNK_ROWS raw rows per chunk (a lone larger key is one chunk)."""
     range_col = key_cols[0]
     out_path = _partition_file(root / f"year={year}", 0)
 
@@ -355,9 +357,7 @@ class PartitionedWriter:
         so which row survives is a function of the source set rather than of
         scheduling. Returns the number of rows removed.
 
-        Dedup runs through :func:`_dedupe_and_write`: on the pyarrow path it works
-        in chunks of at most ``DEDUPE_CHUNK_ROWS`` raw rows (a lone larger key is
-        its own chunk); without pyarrow it concats the whole year.
+        Pyarrow dedup (:func:`_dedupe_and_write`) loads <= ``DEDUPE_CHUNK_ROWS`` raw rows.
 
         This also compacts the numbered part files a streamed write leaves
         behind, which makes later reads cheaper and the content hash stable
