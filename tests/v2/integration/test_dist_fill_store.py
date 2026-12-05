@@ -403,6 +403,32 @@ def test_a_panel_small_on_disk_but_large_when_expanded_is_refused_before_decode(
     assert _state(root) == before
 
 
+def test_a_generated_panel_larger_than_the_byte_cap_is_refused_before_hashing(tmp_path, monkeypatch, capsys):
+    _conn, _store, root = _setup(tmp_path)
+    before = _state(root)
+    out = tmp_path / "out"
+    cap = 1 << 20
+    monkeypatch.setattr(tool, "MAX_OBJECT_BYTES", cap)
+    real_write_table = tool.pq.write_table
+
+    def write_then_pad(table, where, *args, **kwargs):
+        real_write_table(table, where, *args, **kwargs)
+        if Path(where).name == "feature_panel.parquet":
+            # Only the generated panel exceeds the cap; the source panel (checked in _load) is small.
+            with open(where, "ab") as handle:
+                handle.write(b"\0" * (cap + 1 - Path(where).stat().st_size))
+
+    monkeypatch.setattr(tool.pq, "write_table", write_then_pad)
+    assert _run(root, out) == 2
+    captured = capsys.readouterr()
+    assert "RESULT_LIMIT_EXCEEDED" in captured.err and "output_too_large" in captured.err
+    assert "panel_too_large" not in captured.err
+    assert captured.out == ""
+    assert not out.exists()
+    assert _partials(tmp_path) == []
+    assert _state(root) == before
+
+
 def test_a_failure_while_reporting_propagates_and_leaves_nothing(tmp_path, monkeypatch, capsys):
     _conn, _store, root = _setup(tmp_path)
     before = _state(root)

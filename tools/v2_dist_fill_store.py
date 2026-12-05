@@ -99,6 +99,8 @@ def _report(out: Path, scope: str, parent, loaded) -> str:
     try:
         panel = staging / "feature_panel.parquet"
         pq.write_table(table, panel, row_group_size=group)
+        if panel.stat().st_size > MAX_OBJECT_BYTES:
+            raise _refuse("RESULT_LIMIT_EXCEEDED", "filled feature_panel exceeds the byte cap", "output_too_large")
         rows.to_parquet(staging / "rows.parquet", index=False)
         panel_years = pd.to_datetime(table.column("date").to_pandas()).dt.year.to_numpy()
         seen, statuses = pd.to_datetime(rows["date"]).dt.year.to_numpy(), rows["status"].to_numpy()
