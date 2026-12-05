@@ -79,7 +79,7 @@ def run(store_root, out, scope):
     with contextlib.closing(sqlite3.connect(uri, uri=True, isolation_level=None)) as conn:
         conn.row_factory = sqlite3.Row
         require_compatible_catalog(conn)
-        repository = Repository(conn, ArtifactStore(store_root))
+        repository = Repository(conn, ArtifactStore(store_root), pin_snapshots=True)
         snapshot = repository.resolve_pinned(scope)
         stored = inputs.read_stored(repository, snapshot)
         # The legacy training modules print to stdout, which carries only the receipt.

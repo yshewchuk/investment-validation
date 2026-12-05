@@ -136,7 +136,8 @@ def commit(store_root, scope, found, frame, staging) -> dict:
                 fence_check=lambda c: fill_store.sealed_check(c, store_root, every_slot=True),
                 record_references=refs, clock=SystemClock(), store=store,
                 audit_partitions=False)
-            committed = Repository(rw, store).resolve_full(done.snapshot_ref.snapshot_id).snapshot
+            committed = Repository(
+                rw, store, pin_snapshots=True).resolve_full(done.snapshot_ref.snapshot_id).snapshot
             production = committed.table_versions[OMITTED].manifest_hash
     decision("tier4", f"published {scope} as {committed.snapshot_id}; production_hash {production}")
     return {"child_snapshot_id": committed.snapshot_id, "production_hash": production,
