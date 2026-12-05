@@ -17,11 +17,15 @@ can record it.
 """
 from __future__ import annotations
 
+import contextlib
 import gzip
 import hashlib
 import os
 import shutil
+import sys
 import tempfile
+import time
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Iterable, Sequence
@@ -56,13 +60,16 @@ except ImportError:  # pragma: no cover
 
 SUFFIX = ".parquet" if HAVE_PARQUET else ".csv.gz"
 
-# PartitionedWriter.finalize()'s default bucket count: rows are
-# range-partitioned into roughly this many groups of distinct primary-key
-# values (not row counts -- one ticker's rows all land in one bucket), so
-# on the pyarrow-backed path the largest frame finalize() ever builds, in
-# either phase, is one bucket's rows -- never the whole year at once,
-# deduplicated or not. (Only on that path -- see _dedupe_and_write.)
+# finalize()'s default bucket count: primary-key ranges, never split across groups.
 FINALIZE_BUCKET_COUNT = 16
+DEDUPE_CHUNK_ROWS = 250_000  # raw rows deduplicated at once
+ROW_GROUP_ROWS = 1024 * 1024  # pyarrow's default row-group cap, pinned so output bytes stay put
+
+
+def _log(msg: str) -> None:
+    from engine.memprobe import rss_bytes  # lazy: keeps any import cycle out of store
+
+    print(f"{msg}, rss={rss_bytes() / 2**30:.2f}GB", file=sys.stderr, flush=True)
 
 
 def table_format() -> str:
@@ -112,9 +119,11 @@ def _write_frame(df: pd.DataFrame, path: Path) -> None:
     os.replace(tmp, path)
 
 
-def write_partition(df: pd.DataFrame, name: str, year: int, part: int = 0) -> Path:
+def write_partition(
+    df: pd.DataFrame, name: str, year: int, part: int = 0, *, root: Path | None = None
+) -> Path:
     """Write one part file of one year partition, replacing any existing one."""
-    part_dir = paths.assert_writable(paths.curated_partition(name, year))
+    part_dir = paths.assert_writable((root or paths.curated_table(name)) / f"year={year}")
     part_dir.mkdir(parents=True, exist_ok=True)
     path = _partition_file(part_dir, part)
     _write_frame(df.reset_index(drop=True), path)
@@ -122,56 +131,27 @@ def write_partition(df: pd.DataFrame, name: str, year: int, part: int = 0) -> Pa
 
 
 def _dedupe_and_write(
-    parts: list[Path], key_cols: list[str], bucket_count: int, name: str, year: int
+    parts: list[Path], key_cols: list[str], bucket_count: int, name: str, year: int, root: Path
 ) -> int:
-    """Deduplicate ``parts`` by primary key and write the single compacted
-    partition file directly -- without ever holding the whole raw
-    (duplicate-inflated) year, OR the whole deduplicated year, as one frame.
-
-    Rows are range-partitioned by ``key_cols[0]`` (the primary key's most
-    significant column, e.g. ``ticker``) into ``bucket_count`` temp files:
-    two rows sharing a primary key always share ``key_cols[0]`` too, so two
-    copies of the same key always land in the same bucket -- deduping
-    bucket-by-bucket is exactly equivalent to deduping the whole year at
-    once. ``keep="first"`` and parts are processed in their existing sorted
-    order, so which row survives is unchanged -- the earliest-fed batch
-    wins, exactly as before.
-
-    Buckets are then processed in ascending ``key_cols[0]`` order and
-    streamed into the output one at a time through a single
-    ``pyarrow.parquet.ParquetWriter``: each bucket is fully sorted by the
-    complete primary key before it is written, and no bucket's key range
-    overlaps another's, so the concatenation of row groups the writer
-    produces is already in full, correct primary-key order -- no final
-    cross-bucket concat or sort is needed. On this path, the largest frame
-    this function ever builds, in either phase, is one bucket's rows: a
-    fraction of the year, never the whole year, deduplicated or not.
-
-    Falls back to a single in-memory concat + dedupe + sort + write when
-    pyarrow is unavailable (``HAVE_PARQUET`` is False) -- the streaming
-    writer needs pyarrow directly, not just the pandas/parquet round-trip
-    the rest of this module tolerates running without.
-
-    Returns the number of rows removed.
-    """
+    """Deduplicate ``parts`` by primary key into one part file; returns rows removed."""
     range_col = key_cols[0]
-    out_path = _partition_file(paths.curated_partition(name, year), 0)
+    out_path = _partition_file(root / f"year={year}", 0)
 
     if not HAVE_PARQUET:
         frame = pd.concat([_read_part(p, None) for p in parts], ignore_index=True)
         before = len(frame)
         frame = frame.drop_duplicates(subset=key_cols, keep="first")
         frame.sort_values(key_cols, kind="stable", inplace=True)
-        write_partition(frame, name, year, 0)
+        write_partition(frame, name, year, 0, root=root)
         return before - len(frame)
 
     import pyarrow as pa
     import pyarrow.parquet as pq
 
-    values: set = set()
+    counts: Counter = Counter()
     for part in parts:
-        values.update(pd.unique(_read_part(part, [range_col])[range_col]))
-    ordered = sorted(values)
+        counts.update(_read_part(part, [range_col])[range_col].value_counts(dropna=False).to_dict())
+    ordered = sorted(counts)
     n_groups = max(1, min(bucket_count, len(ordered)))
     groups = [
         g.tolist()
@@ -179,66 +159,69 @@ def _dedupe_and_write(
         if len(g)
     ]
 
-    # Upper bound of every group except the last; groups are contiguous
-    # ranges of the sorted distinct values, so one searchsorted call per
-    # part assigns every row to its bucket -- instead of filtering the
-    # whole chunk once per bucket.
-    boundaries = [group[-1] for group in groups[:-1]]
+    # Chunks never cross a group, so one searchsorted over the bounds routes rows.
+    chunks: list[list] = []
+    group_ends: set[int] = set()
+    for group in groups:
+        cur, rows = [], 0
+        for value in group:
+            if cur and rows + counts[value] > DEDUPE_CHUNK_ROWS:
+                chunks.append(cur)
+                cur, rows = [], 0
+            cur.append(value)
+            rows += counts[value]
+        chunks.append(cur)
+        group_ends.add(len(chunks) - 1)
+    boundaries = [chunk[-1] for chunk in chunks[:-1]]
 
-    before_total = 0
-    after_total = 0
+    before_total = after_total = 0
     tmp_out = out_path.with_name(out_path.name + ".tmp")
     writer = None
-    schema = None
-    with tempfile.TemporaryDirectory(prefix="finalize-bucket-", dir=paths.DATA) as work_str:
-        work = Path(work_str)
-        for part_index, part in enumerate(parts):
-            chunk = _read_part(part, None)
-            bucket_idx = np.searchsorted(boundaries, chunk[range_col].to_numpy(), side="left")
-            for b in range(len(groups)):
-                sub = chunk[bucket_idx == b]
-                if len(sub):
-                    _write_frame(
-                        sub.reset_index(drop=True),
-                        work / f"bucket-{b:04d}-{part_index:04d}{SUFFIX}",
-                    )
-            del chunk
+    try:
+        with tempfile.TemporaryDirectory(prefix="finalize-bucket-", dir=paths.DATA) as work_str:
+            work = Path(work_str)
+            chunk_files: list[list[Path]] = [[] for _ in chunks]
+            for part_index, part in enumerate(parts):
+                chunk = _read_part(part, None)
+                ids = np.searchsorted(boundaries, chunk[range_col].to_numpy(), side="left")
+                for c, sub in chunk.groupby(ids, sort=True):
+                    path = work / f"chunk-{c:06d}-{part_index:06d}{SUFFIX}"
+                    _write_frame(sub, path)
+                    chunk_files[c].append(path)
 
-        try:
-            for b in range(len(groups)):
-                sub_files = sorted(
-                    work.glob(f"bucket-{b:04d}-*{SUFFIX}"),
-                    key=lambda p: int(p.name.split("-")[-1].split(".")[0]),
-                )
-                if not sub_files:
-                    continue
-                bucket_frame = pd.concat(
-                    [_read_part(f, None) for f in sub_files], ignore_index=True
-                )
-                before_total += len(bucket_frame)
-                bucket_frame = bucket_frame.drop_duplicates(subset=key_cols, keep="first")
-                bucket_frame.sort_values(key_cols, kind="stable", inplace=True)
-                after_total += len(bucket_frame)
-                table = pa.Table.from_pandas(
-                    bucket_frame.reset_index(drop=True),
-                    schema=schema,
-                    preserve_index=False,
-                )
-                del bucket_frame
+            schema, pending, rows_pending, next_log = None, [], 0, float("-inf")
+            for ci, files in enumerate(chunk_files):
+                if time.monotonic() >= next_log:
+                    _log(f"[dedupe] {name} year={year}: chunk {ci + 1}/{len(chunks)}")
+                    next_log = time.monotonic() + 30
+                frame = pd.concat([_read_part(f, None) for f in files], ignore_index=True)
+                before_total += len(frame)
+                frame = frame.drop_duplicates(subset=key_cols, keep="first")
+                frame = frame.sort_values(key_cols, kind="stable")
+                after_total += len(frame)
+                table = pa.Table.from_pandas(frame, schema=schema, preserve_index=False)
+                del frame
+                schema = table.schema
                 if writer is None:
-                    schema = table.schema
                     writer = pq.ParquetWriter(tmp_out, schema)
-                writer.write_table(table)
-                del table
-        finally:
-            if writer is not None:
-                writer.close()
-
-    # `parts` is never empty (the caller already checks) and every part
-    # file holds at least one row (the writer never flushes an empty
-    # frame), so `groups` always has at least one non-empty bucket and
-    # `writer` is always set by this point -- no FileNotFoundError here.
-    os.replace(tmp_out, out_path)
+                pending.append(table)
+                rows_pending += table.num_rows
+                # Row groups are ROW_GROUP_ROWS long, plus a short one at each group end.
+                while rows_pending >= ROW_GROUP_ROWS or (ci in group_ends and rows_pending):
+                    merged = pa.concat_tables(pending)
+                    writer.write_table(
+                        merged.slice(0, ROW_GROUP_ROWS).combine_chunks(),
+                        row_group_size=ROW_GROUP_ROWS,
+                    )
+                    pending = [merged.slice(ROW_GROUP_ROWS)]
+                    rows_pending = pending[0].num_rows
+        writer.close()
+        os.replace(tmp_out, out_path)
+    except BaseException:
+        with contextlib.suppress(Exception):
+            writer.close()
+        tmp_out.unlink(missing_ok=True)
+        raise
     return before_total - after_total
 
 
@@ -271,7 +254,10 @@ class PartitionedWriter:
         validate: bool = True,
         replace: bool = True,
         max_buffered_rows: int | None = None,
+        staged: bool = False,
     ):
+        if staged and not replace:
+            raise ValueError("staged=True requires replace=True")
         self.name = name
         self.schema = SCHEMAS[name]
         self.validate = validate
@@ -282,7 +268,22 @@ class PartitionedWriter:
         self._buffered_rows: dict[int, int] = {}
         self._parts: dict[int, int] = {}
         self._touched: set[int] = set()
-        if replace:
+        # Staged: all writes go to `.{name}.staging`; the old table is only
+        # replaced by _commit, so an interrupted build leaves it readable.
+        self.staged = staged
+        self.root = paths.curated_table(name)
+        if staged:
+            self._final = paths.assert_writable(self.root)
+            self._previous = paths.assert_writable(self.root.with_name(f".{name}.previous"))
+            self.root = paths.assert_writable(self.root.with_name(f".{name}.staging"))
+            if not self._final.exists() and self._previous.exists():
+                os.rename(self._previous, self._final)
+                _log(f"[staged] {name}: restored the previous table after an interrupted swap")
+            for leftover in (self.root, self._previous):
+                if leftover.exists():
+                    shutil.rmtree(leftover, ignore_errors=True)
+                    _log(f"[staged] {name}: removed leftover {leftover.name}")
+        elif replace:
             drop_table(name)
 
     @property
@@ -331,7 +332,7 @@ class PartitionedWriter:
             # table once every batch has been written.
             assert_schema(frame, self.name, check_keys=False)
         part = self._parts.get(year, 0)
-        write_partition(frame, self.name, year, part)
+        write_partition(frame, self.name, year, part, root=self.root)
         self._parts[year] = part + 1
         self._touched.add(year)
         self.rows_written += len(frame)
@@ -354,14 +355,9 @@ class PartitionedWriter:
         so which row survives is a function of the source set rather than of
         scheduling. Returns the number of rows removed.
 
-        Dedup runs through :func:`_dedupe_and_write`, which range-partitions
-        rows by primary key into ``bucket_count`` temp files, deduplicates
-        each bucket on its own, and streams the result straight into the
-        output file one bucket at a time -- when pyarrow is available. On
-        that path, the largest frame this ever builds, in either phase, is
-        one bucket's rows — never the whole raw year, and never the whole
-        deduplicated year either. Without pyarrow, :func:`_dedupe_and_write`
-        falls back to one plain concat of the whole year, same as before.
+        Dedup runs through :func:`_dedupe_and_write`: on the pyarrow path it works
+        in chunks of at most ``DEDUPE_CHUNK_ROWS`` raw rows (a lone larger key is
+        its own chunk); without pyarrow it concats the whole year.
 
         This also compacts the numbered part files a streamed write leaves
         behind, which makes later reads cheaper and the content hash stable
@@ -385,32 +381,65 @@ class PartitionedWriter:
             raise ValueError(f"bucket_count must be a positive int, got {bucket_count!r}")
         self.flush()
         removed = 0
-        for year in sorted(self._touched):
-            part_dir = paths.curated_partition(self.name, year)
-            parts = _partition_files(part_dir)
+        years = sorted(self._touched)
+        t0 = time.monotonic()
+        if dedupe:
+            _log(f"[dedupe] {self.name}: start, {len(years)} year(s), "
+                 f"{self.rows_written:,} raw rows")
+        for i, year in enumerate(years, 1):
+            parts = _partition_files(self.root / f"year={year}")
             if not parts:
                 continue
             key_cols = list(self.schema.primary_key)
             if dedupe and key_cols:
-                year_removed = _dedupe_and_write(parts, key_cols, bucket_count, self.name, year)
+                year_removed = _dedupe_and_write(
+                    parts, key_cols, bucket_count, self.name, year, self.root
+                )
             else:
                 frame = pd.concat([_read_part(p, None) for p in parts], ignore_index=True)
                 frame.sort_values(key_cols, kind="stable", inplace=True)
-                write_partition(frame, self.name, year, 0)
+                write_partition(frame, self.name, year, 0, root=self.root)
                 year_removed = 0
             removed += year_removed
             for stale in parts:
                 if stale.name != _part_name(0):
                     stale.unlink(missing_ok=True)
             self._parts[year] = 1
+            if dedupe:
+                elapsed = time.monotonic() - t0
+                eta = elapsed / i * (len(years) - i)
+                _log(f"[dedupe] {self.name}: year={year} done ({i}/{len(years)}), "
+                     f"removed {year_removed:,}, {elapsed:.0f}s elapsed, ETA {eta:.0f}s")
         self.rows_written -= removed
         return removed
 
     def __enter__(self) -> "PartitionedWriter":
         return self
 
-    def __exit__(self, *exc) -> None:
-        self.close()
+    def __exit__(self, exc_type, *exc) -> None:
+        if not self.staged:
+            self.close()
+            return
+        try:
+            if exc_type is None:
+                self.close()
+                self._commit()
+        finally:
+            shutil.rmtree(self.root, ignore_errors=True)  # no-op after a successful swap
+
+    def _commit(self) -> None:
+        """Swap the staged table in. The old table survives at ``previous`` until then."""
+        if self._final.exists():
+            os.rename(self._final, self._previous)
+        try:
+            if self.root.exists():
+                os.rename(self.root, self._final)
+        except BaseException:
+            if self._previous.exists():
+                os.rename(self._previous, self._final)
+            raise
+        shutil.rmtree(self._previous, ignore_errors=True)
+        _log(f"[staged] {self.name}: swapped in new table")
 
     @property
     def years(self) -> list[int]:
