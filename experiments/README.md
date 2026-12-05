@@ -1042,7 +1042,7 @@ Year values sum folds, so rows are row-and-fold pairs.
 ## Tier-4 build from a v2 snapshot
 
 `experiments.dist_tier4_inputs.build(repository, snapshot, log=...)` returns `(frame, binding)`: the tier-4 table built
-from `snapshot`, in memory. It is a library function with no CLI or production caller and publishes nothing. The legacy
+from `snapshot`, in memory. It publishes nothing; its one caller is the parity command below. The legacy
 `tier4.build_forecasts` runs its fits and monthly walk-forward folds unchanged. The implied-move, run-up and IV-crush
 producers get a stand-in `prepare` that reads the snapshot instead of the legacy store; the size producer's `prepare`
 reads only the panel and is unchanged. `earnings_events` is fed in the legacy writer's order (event year, then
@@ -1066,3 +1066,31 @@ errors and `tier4.Tier4Error` propagate. No partial result is returned.
 
 Progress goes to stderr through `stage`/`decision` and `log`; the legacy training modules also print `[train]` lines to
 stdout. One process, no `workers` option. Run time and memory on a full store are unmeasured.
+
+### Parity against the stored table
+
+`python3 -m experiments.dist_tier4_parity --store-root DIR --out NEW [--scope shadow]` is the real-data check of `build`,
+run by the supervisor only (a heavy job, under `bounded_run`) on the unfilled parent snapshot. It opens
+`DIR/catalog.sqlite` read-only, builds from the scope head and compares with that snapshot's stored `tier4_forecasts`.
+
+**Pass** (exit 0): the same (`ticker`, `event_date`) keys and null positions; equal `model_id`, `fold_start` and
+`resid_n`; point, p10, p90 and sd equal or within 1e-6 absolute; at least one built row. `tier3_snapshot` is not
+compared. A mismatch or an empty build is `fail` (exit 1), still published.
+
+**Refusals** (exit 2, a JSON line on stderr, nothing published), in order: `out_exists`, `out_parent_missing`,
+`catalog_missing`; catalog and scope errors; the stored table's `table_missing`, `column_missing`, `table_too_large`,
+`incomplete_read` and `duplicate_keys`; then the build's refusals above, with `tier4.Tier4Error` as `tier4_build`.
+Any other error propagates and publishes nothing; it also exits 1, so only a receipt is a verdict.
+
+**Artifacts** are written to a sibling staging directory, renamed once to `--out`:
+
+- `tier4_forecasts.parquet`: the built table.
+- `diffs.parquet`: `ticker, event_date, column, built, stored`; one row per mismatching cell, and `column` `__key__`
+  (`present`/`missing`) for a key on one side only.
+- `receipt.json` (also the only stdout): `schema_version` (`dist_tier4_parity.v1`), the keys of `binding` (with the
+  stored table added to `table_manifest_hashes`), `scope`, `tolerance`, `rows`, `built_forecasts`, `diff_rows` (per column), `stored_tier3_snapshot_rows`,
+  `built_sha256`, `diffs_sha256`, `verdict`.
+
+No `workers` option: producers could run in separate processes (`produces=`), but folds within one share residual pools,
+each process would hold its own panel and daily frames, and per-producer time and peak memory on a full store are
+unmeasured. A legacy full build was measured at about 21 minutes.

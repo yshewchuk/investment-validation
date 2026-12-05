@@ -210,7 +210,7 @@ def world(tmp_path_factory):
                       scope="shadow", receipt_id="r-shadow", attempt_id="att-shadow")
         _checkpoint(conn)
         yield SimpleNamespace(root=root, conn=conn, clock=clock, oracle=oracle,
-                              records=records, panel_sha=panel_sha)
+                              records=records, panel_sha=panel_sha, base=base)
     finally:
         tier4.clear_prepared_frames()
         patches.undo()
