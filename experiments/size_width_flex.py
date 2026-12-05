@@ -1,9 +1,15 @@
 """EXP-189 W6b: nearest-feasible fallback arm in both stages, and the T8/T9 markdown (design 12.3 to 12.4)."""
+import contextlib
+import functools
 import resource
 import sys
 import time
 
+import pandas as pd
+
 from engine.pnl_sim import DRAWS
+from engine.v2.ops.errors import fail
+from experiments import size_width_workers
 from experiments.size_pnl_report import md_table
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from experiments.size_width_band import PHIS, WINDOW, adopt, choose_phi
@@ -69,8 +75,24 @@ def admit(inner_summary, bands, frozen, outer_body=None, windows=REGISTERED):
         raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", "fallback summaries do not match the frozen receipts", {"reason": "tuning_receipt_changed"})
 
 
-def _run(factor_sets, months, total, out, inputs_hash, sessions, pricing, ladder, tag, store=None, window=WINDOW):
-    """{label: {phi: FallbackSweep}}; identical factor sets share their sweeps, and each month is simulated once for all of them."""
+def _scorers(specs, pricing):
+    """The scoring sweeps a worker builds from the parent's (factors, bands, phi) specs; picklable, and no receipt is read."""
+    return [FallbackSweep.scorer(*spec, pricing) for spec in specs]
+
+
+def _months_scored(months, sweeps, pool_for, parallel, tag):
+    """(chunk, events, output, None, ready) per month; the pool scores the triples when ``parallel`` asks for one, else they pass through."""
+    specs = tuple((s.factors, s.bands, s.phi) for s in sweeps)
+    with contextlib.closing(size_width_workers.scored(months, sweeps[0], pool_for, parallel, f"{tag} flex", scorers=functools.partial(_scorers, specs))) as ready:
+        for chunk, events, output, got in ready: yield chunk, events, output, None, got
+
+
+def _run(factor_sets, months, total, out, inputs_hash, sessions, pricing, ladder, tag, store=None, window=WINDOW, pool_for=None, parallel=None):
+    """{label: {phi: FallbackSweep}}; identical factor sets share their sweeps, and each month is simulated once for all of them.
+    With ``pool_for`` the months are (chunk, events, output) triples and the pool scores them; decisions, trials order and flushes stay serial."""
+    pooled = size_width_workers.admit(parallel)
+    if pooled and pool_for is None: raise fail("INVALID_EXPERIMENT_SPEC", "workers need pool_for", details={"reason": "workers_pool"})
+    if pooled: size_width_workers.admit_pricing(pricing)
     built, keys = {}, {label: tuple(float(factors[n]) for n in NAMES) for label, factors in factor_sets.items()}
     for label, factors in factor_sets.items():
         if keys[label] not in built:
@@ -79,24 +101,32 @@ def _run(factor_sets, months, total, out, inputs_hash, sessions, pricing, ladder
     for sweep in sweeps: sweep.store = store
     started = time.monotonic()
     print(f"[width_flex] {tag} start sets={len(factor_sets)} sweeps={len(sweeps)} months={total}", file=sys.stderr)
-    for done, (chunk, events, output, pool) in enumerate(months, start=1):
-        sims = pricing.simulate(chunk, events, pool, draws=DRAWS)
-        for sweep in sweeps:
-            sweep.add_month(chunk, events, pool, output=output, sessions=sessions, sims=sims)
-        if store is not None: store.flush(chunk)
-        elapsed = max(time.monotonic() - started, 1e-9)
-        print(f"[width_flex] {tag} month {done}/{total} rate={done / elapsed * 60:.2f}/min eta={(total - done) * elapsed / done:.0f}s "
-              f"rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}MB", file=sys.stderr)
+    stream = _months_scored(months, sweeps, pool_for, parallel, tag) if pool_for is not None else ((chunk, events, output, pool, {}) for chunk, events, output, pool in months)
+    with contextlib.closing(stream) as ready_months:
+        for done, (chunk, events, output, pool, ready) in enumerate(ready_months, start=1):
+            if ready:  # scored in a worker: the parent takes each sweep's trials in month order and makes the decisions
+                for sweep, (frames, trials) in zip(sweeps, ready["each"]):
+                    sweep.trials += trials
+                    sweep.add_month(chunk, events, None, output=output, sessions=sessions, sims=ready["sims"], frames=frames)
+            else:  # serial, or a month that failed in a worker (recomputed here)
+                if pool_for is not None: pool = pool_for(pd.to_datetime(events["event_date"]).dt.to_period("M").iloc[0].start_time)
+                sims = pricing.simulate(chunk, events, pool, draws=DRAWS)
+                for sweep in sweeps: sweep.add_month(chunk, events, pool, output=output, sessions=sessions, sims=sims)
+            if store is not None: store.flush(chunk)
+            elapsed = max(time.monotonic() - started, 1e-9)
+            print(f"[width_flex] {tag} month {done}/{total} rate={done / elapsed * 60:.2f}/min eta={(total - done) * elapsed / done:.0f}s "
+                  f"rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}MB", file=sys.stderr)
     print(f"[width_flex] {tag} end elapsed={time.monotonic() - started:.1f}s "
           f"rss={resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.0f}MB", file=sys.stderr)
     return {label: built[key] for label, key in keys.items()}
 
 
-def inner(factor_sets, months, total, base, out, inputs_hash, sessions, pricing, windows=REGISTERED):
-    """The inner stage per fixed-factor arm: per phi the recovery, accounts and T9, and the phi chosen from the inner window alone."""
+def inner(factor_sets, months, total, base, out, inputs_hash, sessions, pricing, windows=REGISTERED, *, pool_for=None, parallel=None):
+    """The inner stage per fixed-factor arm: per phi the recovery, accounts and T9, and the phi chosen from the inner window alone.
+    With pool_for the months are (chunk, events, output) triples, scored in the pool when ``parallel`` asks for one."""
     chosen, span, spans = {label: f for label, f in factor_sets.items() if label in LABELS}, inner_span(windows), period_spans(windows)
     result = {}
-    for label, by_phi in _run(chosen, months, total, out, inputs_hash, sessions, pricing, False, "inner", getattr(base, "store", None), window=tuning_label(windows)).items():
+    for label, by_phi in _run(chosen, months, total, out, inputs_hash, sessions, pricing, False, "inner", getattr(base, "store", None), window=tuning_label(windows), pool_for=pool_for, parallel=parallel).items():
         rec = {phi: recovery(fb, base, span) for phi, fb in by_phi.items()}
         result[label] = {"factors": {n: float(k) for n, k in chosen[label].items()}, "choice": choose_phi(rec),
                          "phis": {str(phi): {"recovery": rec[phi], "accounts": accounts(fb, base, {w: spans[w] for w in inner_names(windows)}),

@@ -94,7 +94,7 @@ def _run_unit(unit):
     try:
         records, targets = unit
         root, contract, query, max_object_bytes, pins, keep = shared._SETUP
-        repository = Repository(None, ArtifactStore(root))
+        repository = Repository(None, ArtifactStore(root), pin_snapshots=True)
         n = sum(r.row_count for r in records)
         scoped = replace(query, max_result_rows=n, max_batch_rows=min(query.max_batch_rows, n))
         batches = (r for b in repository._execute_scan(contract, records, scoped, max_object_bytes)

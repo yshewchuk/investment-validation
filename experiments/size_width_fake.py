@@ -24,6 +24,7 @@ from experiments import size_width_tuning as tuning
 from experiments.size_width_tuning import MIN_TRADES, choose, unit_score
 
 N_DRAWS, SEED_TAG = tuning.FAKE_DRAWS, tuning.FAKE_SEED_TAG
+ANCHOR = "anchor"  # the pool item of the perfect-forecast anchor, after the draws (#3524)
 
 
 def _say(msg):
@@ -142,15 +143,18 @@ def _write_tuning_c(out, body, inputs_hash, model, cal, n, sim_draws, window=tun
         "fake": {"N": n, "seed_tag": SEED_TAG, "model": model, "calibration": cal, "sim_draws": sim_draws}})
 
 
-def _unit(months, d, pricing, *, table, labels, model, sessions, draws, on_sweep, count, windows):
-    tally = []; tap = (lambda s: (on_sweep and on_sweep(s), tally.append(size_width_f_store.sweep_counts(s, windows)))) if count else on_sweep
+def _unit(months, d, pricing, *, table, labels, model, sessions, draws, on_sweep, count, count_anchor, windows):
+    """One pool task: fake draw ``d``, or the anchor (``ANCHOR``); ``(scores, tally)`` with the sweep's A1.4 counts when wanted."""
+    tally = []; tap = (lambda s: (on_sweep and on_sweep(s), tally.append(size_width_f_store.sweep_counts(s, windows)))) if (count_anchor if d == ANCHOR else count) else on_sweep
+    if d == ANCHOR: return run_anchor(months, table, labels, sessions, draws=draws, pricing=pricing, on_sweep=tap, windows=windows), tally
     return run_draw(months, table, labels, model, d, sessions, draws=draws, pricing=pricing, on_sweep=tap, windows=windows), tally
 
 
-def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DRAWS, draws=DRAWS, pricing=sv, on_sweep=None, windows=experiment_windows.REGISTERED, parallel=None, on_counts=None):
+def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DRAWS, draws=DRAWS, pricing=sv, on_sweep=None, windows=experiment_windows.REGISTERED, parallel=None, on_counts=None, anchor=False, on_anchor_counts=None):
     """Calibrate the fake, else run draws 0..n-1 and write the tuning_C receipt. Returns {"status": "ok", "body", "calibration", "pooled"}
     or {"status": "fake_not_calibrated", "calibration"} (no draws, no receipt).
-    ``parallel`` {"workers", "worker_memory_bytes", "memory_cap_bytes"}: workers > 1 runs whole draws in a pool; ``on_counts(frame)`` gets each draw's A1.4 counts in order; ``on_sweep`` needs workers <= 1."""
+    ``parallel`` {"workers", "worker_memory_bytes", "memory_cap_bytes"}: workers > 1 runs whole draws in a pool; ``on_counts(frame)`` gets each draw's A1.4 counts in order; ``on_sweep`` needs workers <= 1.
+    With workers > 1 and ``anchor``, the anchor is one more pool task after the draws: the result gets "anchor", and ``on_anchor_counts`` its counts after tuning_C; otherwise the caller runs run_anchor."""
     pooled = size_width_workers.admit(parallel)
     if pooled and on_sweep is not None: raise fail("INVALID_EXPERIMENT_SPEC", "on_sweep cannot run in workers", details={"reason": "workers_on_sweep"})
     n = tuning.admit_draws(n)
@@ -169,18 +173,26 @@ def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DR
     if not cal["ok"]:
         _say(f"stage end elapsed={time.time() - started:.1f}s status=fake_not_calibrated rss={_rss():.0f}MiB")
         return {"status": "fake_not_calibrated", "calibration": cal}
-    per_draw, run = [], functools.partial(_unit, table=table, labels=labels, model=model, sessions=sessions, draws=draws, on_sweep=on_sweep, count=on_counts is not None, windows=windows)
-    with contextlib.closing(size_width_workers.swept(months, run, range(n), pricing, parallel, "fake draws")) as results:
-        for d, (scores, tally) in enumerate(results):
+    pooled_anchor = pooled and anchor  # the anchor is a pool item only with a pool
+    per_draw, run = [], functools.partial(_unit, table=table, labels=labels, model=model, sessions=sessions, draws=draws, on_sweep=on_sweep, count=on_counts is not None, count_anchor=on_anchor_counts is not None, windows=windows)
+    with contextlib.closing(size_width_workers.swept(months, run, [*range(n), ANCHOR] if pooled_anchor else range(n), pricing, parallel, "fake draws")) as results:
+        for d in range(n):
+            scores, tally = next(results)
             per_draw.append(scores)
             for rows in tally: on_counts(rows)
             elapsed = time.time() - started
             _say(f"draw {d + 1}/{n} elapsed={elapsed:.1f}s eta={elapsed / (d + 1) * (n - d - 1):.1f}s "
                  f"rate={(d + 1) / max(elapsed, 1e-9) * 60:.1f}draws/min rss={_rss():.0f}MiB")
-    body = tune_c(per_draw)
-    _write_tuning_c(out, body, inputs_hash, model, cal, n, draws, window=tuning_label(windows))
+        body = tune_c(per_draw)
+        _write_tuning_c(out, body, inputs_hash, model, cal, n, draws, window=tuning_label(windows))
+        result = {"status": "ok", "body": body, "calibration": cal, "pooled": pool_draws(per_draw)}
+        if pooled_anchor:  # taken after tuning_C is written, so an anchor failure leaves it in place; its counts come after it too
+            anchor_scores, tally = next(results)
+            for rows in tally: on_anchor_counts(rows)
+            _say(f"anchor elapsed={time.time() - started:.1f}s rss={_rss():.0f}MiB")
+            result["anchor"] = anchor_scores
     _say(f"stage end elapsed={time.time() - started:.1f}s status=ok rss={_rss():.0f}MiB")
-    return {"status": "ok", "body": body, "calibration": cal, "pooled": pool_draws(per_draw)}
+    return result
 
 
 def t4_markdown(scores):
