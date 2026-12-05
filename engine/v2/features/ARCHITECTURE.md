@@ -92,8 +92,9 @@ anchor; `dist_fill_inputs` holds panel admission and `price_history_loader`.
 
 | Condition | Outcome |
 |---|---|
+| `max_object_bytes` (required) not a positive integer | The loader factory refuses `QUERY_NOT_BOUNDED` |
 | No `price_history` table | The loader factory refuses `CONTRACT_MISMATCH` |
-| Missing panel column, null ticker or date | Refuse `CONTRACT_MISMATCH` before any price read |
+| Missing panel column, null ticker, null or unparseable date | Refuse `CONTRACT_MISMATCH` before any price read |
 | Ticker absent / under 300 rows (the legacy length gate) | Stays NaN: `no_price_history` / `short_history` |
 | Non-finite or non-positive close on or before the row's anchor bar | That row stays NaN: `invalid_price`; later bars never matter |
 | Fewer than 253 bars before the event | Both stay NaN: `insufficient_bars` |

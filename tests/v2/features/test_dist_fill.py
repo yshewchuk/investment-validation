@@ -24,6 +24,7 @@ from tests.data_scan_support import (catalog_and_store, commit_tables, contract_
                                      contract_ref_for, publish_and_inspect)
 
 _IDX = (301, 311, 321)
+CAP = 10_000_000  # a generous per-object byte cap for every real price_history read
 _SEC = contract_for("securities")
 _SEC_REF = contract_ref_for(_SEC)
 
@@ -280,7 +281,8 @@ def test_real_price_history_read_matches_legacy_and_absent_ticker_has_no_history
     assert report["by_outcome"] == {"added": 1}
 
     repository = Repository(conn, store)
-    loader = price_history_loader(repository, repository.resolve(report["result_snapshot_id"]))
+    loader = price_history_loader(repository, repository.resolve(report["result_snapshot_id"]),
+                                  max_object_bytes=CAP)
     assert loader("ZZABSENT") is None
     dates = px.date.iloc[[301, 330]]
     empty = tmp_path / "empty"
@@ -301,7 +303,7 @@ def test_loader_refuses_a_snapshot_without_a_price_history_table(tmp_path):
     conn, _clock, store, base = _capture_setup(tmp_path)
     repository = Repository(conn, store)
     with pytest.raises(DataError) as raised:
-        price_history_loader(repository, repository.resolve(base.snapshot_id))
+        price_history_loader(repository, repository.resolve(base.snapshot_id), max_object_bytes=CAP)
     assert raised.value.code == "CONTRACT_MISMATCH"
 
 
@@ -351,7 +353,8 @@ def test_restated_history_is_read_whole_from_the_latest_capture(tmp_path):
     assert second["rows_added"] == len(restated)
 
     repository = Repository(conn, store)
-    loader = price_history_loader(repository, repository.resolve(second["result_snapshot_id"]))
+    loader = price_history_loader(repository, repository.resolve(second["result_snapshot_id"]),
+                                  max_object_bytes=CAP)
     second_dir = tmp_path / "second"
     _write_px(second_dir, "ZZRS", restated)
     pd.testing.assert_frame_equal(loader("ZZRS"), _read_px(second_dir / "px_ZZRS.csv")[["date", "close_adj"]],
@@ -363,3 +366,60 @@ def test_restated_history_is_read_whole_from_the_latest_capture(tmp_path):
     assert rows.status.tolist() == ["filled"] * 3
     np.testing.assert_array_equal(filled[list(FILL_COLUMNS)].to_numpy(),
                                   oracle[list(FILL_COLUMNS)].to_numpy())
+
+
+class _Untouchable:
+    """Stands in for a repository or snapshot; any attribute access means the factory read storage."""
+
+    def __getattr__(self, name):
+        raise AssertionError(f"repository touched: {name}")
+
+
+@pytest.mark.parametrize("bad", [None, 0, -1, True])
+def test_loader_refuses_an_unbounded_cap_before_touching_the_repository(bad):
+    with pytest.raises(DataError) as raised:
+        price_history_loader(_Untouchable(), _Untouchable(), max_object_bytes=bad)
+    assert raised.value.code == "QUERY_NOT_BOUNDED"
+
+
+def test_loader_requires_the_byte_cap_argument():
+    with pytest.raises(TypeError):
+        price_history_loader(_Untouchable(), _Untouchable())
+
+
+def test_oversized_fragment_is_refused_by_the_forwarded_cap(tmp_path):
+    conn, clock, store, _base = _capture_setup(tmp_path)
+    source = tmp_path / "legacy"
+    _write_px(source / "earnings_predictions" / "data" / "raw" / "yfinance", "ZZCAP", _prices())
+    report = capture(conn, store, source, root=tmp_path, scope="shadow", clock=clock)
+    repository = Repository(conn, store)
+    loader = price_history_loader(repository, repository.resolve(report["result_snapshot_id"]),
+                                  max_object_bytes=1)
+    with pytest.raises(DataError) as raised:
+        fill_missing_dist(_panel("ZZCAP", _prices().date.iloc[[301]]), loader, log=_quiet)
+    assert raised.value.code == "RESULT_LIMIT_EXCEEDED"
+
+
+def test_bad_close_on_the_anchor_bar_invalidates_its_event():
+    px = _prices()
+    changed = px.copy()
+    changed.loc[300, "close_adj"] = np.nan
+    filled, rows = fill_missing_dist(_panel("ZZANCH", px.date.iloc[[301]]), lambda _t: changed, log=_quiet)
+    assert rows.status.tolist() == ["invalid_price"]
+    assert np.isnan(filled[list(FILL_COLUMNS)].to_numpy()).all()
+    assert pd.isna(rows.price_asof.iloc[0])
+
+
+def test_unparseable_date_refuses_before_any_price_is_read():
+    panel = _panel("ZZDATE", _prices().date.iloc[[301]])
+    panel["date"] = ["not-a-date"]
+    calls: list[str] = []
+
+    def prices_for(ticker: str):
+        calls.append(ticker)
+        return _prices()
+
+    with pytest.raises(DataError) as raised:
+        fill_missing_dist(panel, prices_for, log=_quiet)
+    assert raised.value.code == "CONTRACT_MISMATCH"
+    assert calls == []

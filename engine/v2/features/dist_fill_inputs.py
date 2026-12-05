@@ -35,12 +35,14 @@ def validate_panel(panel: pd.DataFrame) -> np.ndarray:
     return dates.to_numpy(dtype="datetime64[ns]")
 
 
-def price_history_loader(repository, snapshot, *, max_object_bytes=None) -> Callable[[str], pd.DataFrame | None]:
+def price_history_loader(repository, snapshot, *, max_object_bytes: int) -> Callable[[str], pd.DataFrame | None]:
     """Per-ticker loader over the pinned snapshot; a missing table refuses CONTRACT_MISMATCH up front.
 
     Each call returns the FULL latest series, which is safe: the anchor precedes each event
     and EMA/rolling-max only look backward. Repository errors propagate unchanged.
     """
+    if not isinstance(max_object_bytes, int) or isinstance(max_object_bytes, bool) or max_object_bytes <= 0:
+        raise errors.fail("QUERY_NOT_BOUNDED", "dist_fill needs a positive max_object_bytes")
     available = frozenset(price_history_query.tickers_with_price_history(repository, snapshot))
 
     def prices_for(ticker: str) -> pd.DataFrame | None:
