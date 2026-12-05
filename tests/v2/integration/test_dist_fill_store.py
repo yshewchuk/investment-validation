@@ -66,18 +66,19 @@ def _row(contract, ticker: str, day, **overrides) -> dict:
     return row
 
 
-def _record(store, name: str, contract):
+def _record(store, name: str, contract, panel_events=PANEL_EVENTS):
     if name == "securities":
         rows, key = [SECURITIES], "2024"
     elif name == "feature_panel":
-        rows = [_row(contract, t, PX.date.iloc[i], **o) for t, i, o in PANEL_EVENTS]
+        rows = [_row(contract, t, PX.date.iloc[i], **o) for t, i, o in panel_events]
         key = "all"
     else:
         rows, key = [_row(contract, "ZZUNC", PX.date.iloc[301])], "all"
     return publish_and_inspect(store, contract, contract_ref_for(contract), rows, key)
 
 
-def _setup(tmp_path: Path, *, tables=("securities", "feature_panel", "tier4_forecasts"), captured=("ZZUNC",)):
+def _setup(tmp_path: Path, *, tables=("securities", "feature_panel", "tier4_forecasts"), captured=("ZZUNC",),
+           panel_events=PANEL_EVENTS):
     """A catalog under tmp_path/store: a shadow head holding ``tables`` plus a real capture of ``captured``."""
     root = tmp_path / "store"
     root.mkdir()
@@ -85,7 +86,7 @@ def _setup(tmp_path: Path, *, tables=("securities", "feature_panel", "tier4_fore
     conn = open_catalog(root / "catalog.sqlite", clock=clock)
     store = ArtifactStore(root)
     contracts = {name: contract_for(name) for name in tables}
-    records = {name: [_record(store, name, contracts[name])] for name in tables}
+    records = {name: [_record(store, name, contracts[name], panel_events)] for name in tables}
     commit_tables(conn, clock, records, contracts, scope="shadow", receipt_id="base-r1")
     ref = ReferenceInput(kind="calendar", legacy_path="calendar.csv", object_id="art_cal",
                          content_hash="sha256:" + "cd" * 32, byte_size=5)
@@ -369,6 +370,35 @@ def test_a_panel_larger_than_the_byte_cap_is_refused(tmp_path, monkeypatch, caps
     monkeypatch.setattr(tool, "MAX_OBJECT_BYTES", 1)
     assert _run(root, out) == 2
     assert "panel_too_large" in capsys.readouterr().err
+    assert not out.exists()
+    assert _state(root) == before
+
+
+def test_a_panel_small_on_disk_but_large_when_expanded_is_refused_before_decode(tmp_path, monkeypatch, capsys):
+    # 20000 distinct (ticker, date) rows with constant values compress far below their expanded size.
+    events = [(f"ZZU{j:03d}", 100 + i, {}) for j in range(100) for i in range(200)]
+    conn, store, root = _setup(tmp_path, panel_events=events)
+    repository = Repository(conn, store)
+    source = repository.resolve_pinned("shadow")
+    (record,) = repository.fragment_records(source, "feature_panel")
+    meta = pq.ParquetFile(objects.verify_object_path(store, record.object_ref)).metadata
+    on_disk = record.object_ref.byte_size
+    expanded = sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups))
+    assert on_disk < expanded
+    cap = (on_disk + expanded) // 2
+    assert on_disk < cap < expanded
+    before = _state(root)
+    out = tmp_path / "out"
+    monkeypatch.setattr(tool, "MAX_OBJECT_BYTES", cap)
+
+    def no_decode(*_args, **_kwargs):
+        raise AssertionError("feature_panel was decoded")
+
+    monkeypatch.setattr(tool.pq, "read_table", no_decode)
+    assert _run(root, out) == 2
+    captured = capsys.readouterr()
+    assert "RESULT_LIMIT_EXCEEDED" in captured.err and "panel_too_large" in captured.err
+    assert captured.out == ""
     assert not out.exists()
     assert _state(root) == before
 

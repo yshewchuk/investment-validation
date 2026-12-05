@@ -42,18 +42,20 @@ def _refuse(code: str, message: str, reason: str):
 
 
 def _sealed_check(conn, root: Path) -> None:
-    refs = [r[0] for r in conn.execute(SEAL_REFS)] if conn.execute(SEAL_TABLE).fetchone() else []
-    for ref_json in refs:
-        try:
-            key = json.loads(ref_json)["storage_key"]
-            safe_relative_path(key)
-            present = (root / key).exists()
-        except (ArtifactError, KeyError, TypeError, ValueError):
-            present = True
-        if present:
-            raise _refuse("SNAPSHOT_CONFLICT", "store holds a sealed search artifact", "store_sealed")
-    if refs:
-        decision("dist_fill_store", f"ignored {len(refs)} seal record(s) whose artifact is absent")
+    ignored = 0
+    if conn.execute(SEAL_TABLE).fetchone():
+        for (ref_json,) in conn.execute(SEAL_REFS):
+            try:
+                key = json.loads(ref_json)["storage_key"]
+                safe_relative_path(key)
+                present = (root / key).exists()
+            except (ArtifactError, KeyError, TypeError, ValueError):
+                present = True
+            if present:
+                raise _refuse("SNAPSHOT_CONFLICT", "store holds a sealed search artifact", "store_sealed")
+            ignored += 1
+    if ignored:
+        decision("dist_fill_store", f"ignored {ignored} seal record(s) whose artifact is absent")
 
 
 def _load(repository, store, parent):
@@ -67,6 +69,9 @@ def _load(repository, store, parent):
     if record.object_ref.byte_size > MAX_OBJECT_BYTES:
         raise _refuse("RESULT_LIMIT_EXCEEDED", "feature_panel exceeds the byte cap", "panel_too_large")
     path = objects.verify_object_path(store, record.object_ref)
+    meta = pq.ParquetFile(path).metadata
+    if sum(meta.row_group(i).total_byte_size for i in range(meta.num_row_groups)) > MAX_OBJECT_BYTES:
+        raise _refuse("RESULT_LIMIT_EXCEEDED", "feature_panel exceeds the byte cap", "panel_too_large")
     table = pq.read_table(path)
     needed = ["ticker", "date", *dist_fill_inputs.LEGACY_PRICE_COLUMNS]
     if not set(needed) <= set(table.column_names):
@@ -85,7 +90,7 @@ def _load(repository, store, parent):
         cells[column] = int(mask.sum())
     if not any(cells.values()):
         raise _refuse("CONTRACT_MISMATCH", "dist_fill filled no cell", "empty_fill")
-    return record, table, rows, cells, pq.ParquetFile(path).metadata.row_group(0).num_rows
+    return record, table, rows, cells, meta.row_group(0).num_rows
 
 
 def _report(out: Path, scope: str, parent, loaded) -> str:
