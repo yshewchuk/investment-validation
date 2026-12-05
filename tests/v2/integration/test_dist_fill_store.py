@@ -466,6 +466,11 @@ def test_a_failure_while_reporting_propagates_and_leaves_nothing(tmp_path, monke
     assert _state(root) == before
 
 
+def _refusal(err: str) -> dict:
+    """The refusal JSON the tool prints last on stderr."""
+    return json.loads(err.strip().splitlines()[-1])
+
+
 def test_publish_writes_a_child_snapshot_with_the_filled_panel(tmp_path, capsys):
     conn, store, root = _setup(tmp_path)
     repository = Repository(conn, store)
@@ -503,6 +508,10 @@ def test_publish_writes_a_child_snapshot_with_the_filled_panel(tmp_path, capsys)
             parent.table_manifests[name].dataset_version_ref.dataset_version_id, name
     assert child.table_manifests["feature_panel"].dataset_version_ref.dataset_version_id != \
         parent.table_manifests["feature_panel"].dataset_version_ref.dataset_version_id
+    source_panel = parent.table_manifests["feature_panel"].dataset_version_ref.dataset_version_id
+    assert child.snapshot.parent_snapshot_id == parent.snapshot.snapshot_id
+    assert child.table_manifests["feature_panel"].parent_dataset_version_id == source_panel
+    assert child.table_manifests["feature_panel"].knowledge_mode == "reconstructed"
 
     new_record = _panel_record(child)
     assert new_record.object_ref.content_hash == "sha256:" + receipt["feature_panel_sha256"]
@@ -599,7 +608,8 @@ def test_a_publish_scope_holding_another_head_is_refused(tmp_path, capsys):
     out = tmp_path / "out"
     assert _run(root, out, "--publish-scope", "dist-fill") == 2
     err = capsys.readouterr().err
-    assert "SNAPSHOT_CONFLICT" in err
+    assert _refusal(err)["refused"] == "SNAPSHOT_CONFLICT"
+    assert _refusal(err)["message"] == "expected head does not match the current catalog state"
     assert not out.exists()
     assert _heads_by_scope(root) == squatted
     assert _partials(tmp_path) == []
@@ -616,7 +626,10 @@ def test_a_publish_refuses_when_any_slot_holds_an_existing_artifact(tmp_path, ca
     out = tmp_path / "out"
     assert _run(root, out, "--publish-scope", "dist-fill") == 2
     captured = capsys.readouterr()
-    assert "SNAPSHOT_CONFLICT" in captured.err and "store_sealed" in captured.err
+    refused = _refusal(captured.err)
+    assert refused["refused"] == "SNAPSHOT_CONFLICT"
+    assert refused["message"] == "store holds a sealed search artifact"
+    assert refused["details"]["reason"] == "store_sealed"
     assert captured.out == ""
     assert not out.exists()
     assert _state(root) == before
@@ -630,7 +643,10 @@ def test_a_publish_scope_equal_to_the_source_or_empty_is_refused(tmp_path, capsy
     out = tmp_path / "out"
     assert _run(root, out, "--publish-scope", name) == 2
     err = capsys.readouterr().err
-    assert "CONTRACT_MISMATCH" in err and "publish_scope_invalid" in err
+    refused = _refusal(err)
+    assert refused["refused"] == "CONTRACT_MISMATCH"
+    assert refused["message"] == "publish scope must be new and non-empty"
+    assert refused["details"]["reason"] == "publish_scope_invalid"
     assert not out.exists()
     assert _state(root) == before
 
@@ -649,9 +665,36 @@ def test_a_seal_appearing_before_the_commit_refuses_the_publish(tmp_path, monkey
     out = tmp_path / "out"
     assert _run(root, out, "--publish-scope", "dist-fill") == 2
     captured = capsys.readouterr()
-    assert "SNAPSHOT_CONFLICT" in captured.err and "store_sealed" in captured.err
+    refused = _refusal(captured.err)
+    assert refused["refused"] == "SNAPSHOT_CONFLICT"
+    assert refused["message"] == "store holds a sealed search artifact"
+    assert refused["details"]["reason"] == "store_sealed"
     assert captured.out == ""
     assert not out.exists()
     assert _partials(tmp_path) == []
     assert "dist-fill" not in _heads_by_scope(root)
     assert _heads(root) == heads_before
+
+
+def test_a_publish_whose_source_has_no_import_receipt_is_refused(tmp_path, monkeypatch, capsys):
+    _conn, _store, root = _setup(tmp_path)
+    heads_before = _heads(root)
+    objects_before = _object_files(root)
+    out = tmp_path / "out"
+    monkeypatch.setattr(tool.reference_catalog, "committed_receipt_for_snapshot", lambda *_args, **_kwargs: None)
+
+    def never_read(*_args, **_kwargs):
+        raise AssertionError("feature_panel was read")
+
+    monkeypatch.setattr(tool, "_load", never_read)
+    assert _run(root, out, "--publish-scope", "dist-fill") == 2
+    captured = capsys.readouterr()
+    refused = _refusal(captured.err)
+    assert refused["refused"] == "SNAPSHOT_NOT_READY"
+    assert refused["message"] == "source snapshot has no import receipt"
+    assert refused["details"]["reason"] == "parent_receipt_missing"
+    assert captured.out == ""
+    assert not out.exists()
+    assert _partials(tmp_path) == []
+    assert _heads(root) == heads_before
+    assert _object_files(root) == objects_before

@@ -101,7 +101,7 @@ Authored-source import/size policies consume the uninstrumented work snapshot se
 | Order | Condition | Outcome |
 |---|---|---|
 | 1 | `--out` exists or its parent is missing; no `catalog.sqlite`; `--publish-scope` empty or equal to `--scope` | Refused before the catalog is opened; nothing created |
-| 2 | Any search `seal` or `driver-seal` record whose artifact file exists under `--store-root` (a copy of a snapshot closure holds none), or one with an unreadable reference. When publishing, every search record counts, so a store holding experiment evidence (as the ones EXP-189 and EXP-190 bind do) is never a target | `SNAPSHOT_CONFLICT`, reason `store_sealed` |
+| 2 | Any search `seal` or `driver-seal` record whose artifact file exists under `--store-root` (a copy of a snapshot closure holds none), or one with an unreadable reference. When publishing, every search record counts, so a store holding experiment evidence is never a target | `SNAPSHOT_CONFLICT`, reason `store_sealed` |
 | 3 | Incompatible catalog, no scope head, missing `feature_panel` or `price_history`, `feature_panel` not exactly one fragment, over the fixed 512 MiB object cap or missing a required column. When publishing, a head without a committed import receipt refuses before the panel is read (`SNAPSHOT_NOT_READY`, `parent_receipt_missing`) | The data or ops layer's refusal |
 | 4 | No cell filled | `CONTRACT_MISMATCH`, reason `empty_fill` |
 | 5 | Publish scope already holds another head, or a search record appears before the commit | `SNAPSHOT_CONFLICT`; no head moves, no `--out` |
