@@ -320,10 +320,10 @@ def test_log1p_diagnostics_wrong_values_refused():
 def test_panel_closure_is_unchanged():
     closure = source_closure(Path(__file__).resolve().parents[3],
                              ["experiments/size_panel.py"])
-    assert len(closure) == 152
-    # #3305: panel worker pool (closure edits approved).
+    assert len(closure) == 153
+    # #3500: bounded chains dedupe edits engine/data/store.py, which adds engine/memprobe.py.
     assert content_hash(closure) == (
-        "sha256:80133574c2f62803a6899c09907af3ad61c896a51497a56702daeed8724d0f1a")
+        "sha256:10e7b0508cadfdc12187c02b37919cd8354700022e6fbb69e57766d824e17b8a")
     edited = {
         "engine/v2/models/magnitude_elasticnet_recipe.py",
         "engine/v2/models/magnitude_elasticnet_spline_recipe.py",
