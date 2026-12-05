@@ -52,7 +52,7 @@ def _refuse(code: str, message: str, reason: str):
     return errors.fail(code, message, details={"reason": reason})
 
 
-def _sealed_check(conn, root: Path, *, every_slot: bool = False) -> None:
+def sealed_check(conn, root: Path, *, every_slot: bool = False) -> None:
     ignored = 0
     if conn.execute(SEAL_TABLE).fetchone():
         for (ref_json,) in conn.execute(SEAL_REFS if every_slot else SEAL_REFS + SEAL_SLOTS):
@@ -142,7 +142,7 @@ def _publish(store, root: Path, parent, record, panel: Path, publish_scope: str,
             objects=object_refs, records=records, manifests=tuple(tables.values()),
             snapshot=snapshot, expected_head_snapshot_id=None, expected_head_generation=0,
             receipt_id=receipt_id, attempt_id=attempt_id, fence=1,
-            fence_check=lambda c: _sealed_check(c, root, every_slot=True),
+            fence_check=lambda c: sealed_check(c, root, every_slot=True),
             clock=SystemClock(), store=store,
             record_references=lambda c, rid: reference_catalog.insert_reference_inputs(
                 c, rid, pins),
@@ -212,7 +212,7 @@ def main(argv: list[str] | None = None) -> int:
         with closing(sqlite3.connect((args.store_root / "catalog.sqlite").resolve().as_uri() + "?mode=ro",
                                      uri=True, isolation_level=None)) as conn:
             conn.row_factory = sqlite3.Row
-            _sealed_check(conn, args.store_root, every_slot=publishing)
+            sealed_check(conn, args.store_root, every_slot=publishing)
             require_compatible_catalog(conn)
             repository = Repository(conn, store)
             parent = repository.resolve_full_pinned(args.scope)

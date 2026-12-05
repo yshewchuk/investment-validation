@@ -1094,3 +1094,27 @@ Any other error propagates and publishes nothing; it also exits 1, so only a rec
 No `workers` option: producers could run in separate processes (`produces=`), but folds within one share residual pools,
 each process would hold its own panel and daily frames, and per-producer time and peak memory on a full store are
 unmeasured. A legacy full build was measured at about 21 minutes.
+
+### Publishing the rebuilt tier-4 table
+
+`experiments.dist_tier4_child` is the library half of the publish step; nothing calls it yet (the command that builds
+and calls it is the next slice). It writes only into a private, unsealed store copy where `v2_dist_fill_store.py`
+has published the filled panel: P is that run's source snapshot (head of the target scope, `shadow`), C1 its child.
+
+`lineage(conn, repository, store_root, scope, fill)` takes the parsed `dist_fill_publish.v1` receipt (shape checked by
+the caller) and refuses with `DataError` and `details.reason`, in this order: `store_sealed` (any sealed search
+artifact); `fill_child_mismatch` (C1 is not the publish scope's head, its `feature_panel` manifest hash or import receipt
+differ, or it still has `tier4_forecasts`); `fill_parent_mismatch`; `scope_missing`; `head_moved`; `table_missing`
+(P has no tier-4); `tier4_fragments`; then C1's receipt must pin reference inputs (`SNAPSHOT_NOT_READY`).
+
+`commit(store_root, scope, found, frame, staging)` refuses `empty_build` (a producer with no forecast) before writing.
+It commits C2, a child of C1 with every C1 table plus the new `tier4_forecasts`, carries C1's reference-input pins, and
+moves the scope from P to C2 in one compare-and-swap transaction, re-checking the seal inside it. A failure up to and
+including that transaction leaves the head at P and only unreferenced objects; one after it leaves the head at C2.
+Calling `lineage` and `commit` again with the same frame returns the same result. `staging` receives
+`tier4_forecasts.parquet`; the caller owns and removes it.
+
+It returns `child_snapshot_id`, `production_hash` (C2's `tier4_forecasts` manifest hash, the value EXP-192 pins),
+`parent_tier4_manifest_hash`, `tier4_parquet_sha256` and `import_receipt_id` (C1's). EXP-192's sealed binding is not
+filled here: it names the snapshot the capture chain publishes from C2. Walk-forward causality is the unchanged legacy
+build's; the W0b check (`experiments.tier4_oos_check`) must run again on the published table. No `spec.yaml` changes.
