@@ -11,7 +11,7 @@ import sys
 import tempfile
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
-from contextlib import redirect_stdout
+from contextlib import closing, redirect_stdout
 from multiprocessing import get_context
 from pathlib import Path
 
@@ -440,11 +440,12 @@ def replay_pool(store, registration, request, plan_ref, pending, wanted, selecti
                           request, plan_ref, limits["memory_bytes"], False, True), check=_verified_payload,
                           crash_message="search worker process exited unexpectedly")
     outcomes = []
-    for outcome, captured in results:
-        if captured is not None:
-            input_callback(*captured)
-            captured = None
-        outcomes.append(outcome)
+    with closing(results):
+        for outcome, captured in results:
+            if captured is not None:
+                input_callback(*captured)
+                captured = None
+            outcomes.append(outcome)
     return outcomes
 
 

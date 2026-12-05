@@ -142,3 +142,26 @@ def test_replay_pool_raises_the_earliest_failing_unit_and_calls_back_only_before
     assert caught.value.problem == fail("EXPERIMENT_IDENTITY_CONFLICT", "first").problem
     assert seen == ["a"]
     assert len(pool) == 1 and pool[0] is _FakeExecutor.instances[-1]
+
+
+def test_replay_pool_tears_down_its_pool_when_the_callback_raises(monkeypatch, pool):
+    monkeypatch.setattr(run, "release_parent_caches", lambda *args: None)
+
+    def task(item):
+        pair = item[0]
+        return ("ok", (f"outcome-{pair[1]}", ({"year": pair[0]}, pair[1])))
+    monkeypatch.setattr(run, "_parallel_replay_task", task)
+
+    class CallbackBoom(Exception):
+        pass
+
+    def callback(fold, inputs):
+        raise CallbackBoom(inputs)
+    pending = [({"year": year}, LIMITS, unit) for year, unit in (("2024", "a"), ("2024", "b"))]
+    with pytest.raises(CallbackBoom) as caught:
+        run.replay_pool(SimpleNamespace(root="root"), Mock(run_id="run"), {"limits": {"parent": {"memory_bytes": 8}}},
+                        None, pending, [True] * 2, "sel", ([0, 1], "db", LIMITS), callback, 2)
+    # Torn down while the exception and its traceback (which references replay_pool's frame) are still alive.
+    assert caught.value.args == ("a",)
+    assert len(pool) == 1 and pool[0] is _FakeExecutor.instances[-1]
+    assert pool[0].shut
