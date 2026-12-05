@@ -99,11 +99,13 @@ def _report(out: Path, scope: str, parent, loaded) -> str:
         years = {str(y): {"panel_rows": int((panel_years == y).sum()),
                           **{s: int(((seen == y) & (statuses == s)).sum()) for s in dist_fill.STATUSES}}
                  for y in sorted({int(y) for y in panel_years})}
+        with panel.open("rb") as handle:
+            digest = hashlib.file_digest(handle, "sha256").hexdigest()
         receipt = {"schema_version": SCHEMA, "source_scope": scope, "filled_cells": cells,
                    "source_snapshot_id": parent.snapshot.snapshot_id, "years": years,
                    "source_feature_panel_content_hash": record.object_ref.content_hash,
                    "price_history_manifest_hash": parent.snapshot.table_versions[PRICES].manifest_hash,
-                   "feature_panel_sha256": hashlib.sha256(panel.read_bytes()).hexdigest()}
+                   "feature_panel_sha256": digest}
         text = json.dumps(receipt, sort_keys=True) + "\n"
         (staging / "receipt.json").write_text(text)
         os.rename(staging, out)
