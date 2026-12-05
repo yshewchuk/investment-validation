@@ -482,7 +482,7 @@ def build_chains_table(sample: int | None = None, cache=None) -> dict:
     kinds: dict[str, int] = {}
     unreadable: list[str] = []
 
-    with store.PartitionedWriter("option_chains") as writer:
+    with store.PartitionedWriter("option_chains", staged=True) as writer:
         for i, (label, (kind, handle)) in enumerate(sources, 1):
             result, ok = _chain_source_result(label, kind, handle, cache, writer)
             if not ok:
