@@ -103,7 +103,8 @@ def test_the_f_inner_stage_runs_arm_c_in_the_workers_and_writes_the_serial_bytes
     assert receipts.load_receipt(pooled / "receipts" / "inner_summary.json")["c_status"] == "ok"
     counts = pd.read_parquet(pooled / "report_inputs" / "inner" / "anchor_c_nontrades.parquet")
     assert (counts["arm"] == "C").any()
-    assert "fake draws" in err and "recomputing in the parent" not in err
+    assert (counts["arm"] == "anchor").any()  # the pooled anchor's A1.4 counts reach the same table as the serial ones
+    assert "fake draws" in err and "inner flex" in err and "recomputing in the parent" not in err
 
 
 def test_a_draw_that_fails_in_the_worker_is_recomputed_in_the_parent(tmp_path, monkeypatch, capsys):
