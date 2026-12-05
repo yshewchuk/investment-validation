@@ -1038,3 +1038,27 @@ the dates in the snapshot's `daily_market`, any ticker: a ticker's own missing c
 late row. `_min` and `_max` differ only through unknown sessions (no AMC or BMO row; both are tried):
 `_min` is late whichever applies, `_max` is the upper bound. `events_no_entry_close` events are left out of both.
 Year values sum folds, so rows are row-and-fold pairs.
+
+## Tier-4 build from a v2 snapshot (#3553, slice 2c part 1)
+
+`experiments.dist_tier4_inputs.build(repository, snapshot, log=...)` returns `(frame, binding)`: the tier-4 table built
+from `snapshot`, in memory. Part 1 is a library function with no CLI or production caller; it writes nothing. The
+legacy `tier4.build_forecasts` runs its fits and monthly walk-forward folds unchanged; only each producer's `prepare`
+is replaced, so it reads the snapshot instead of the legacy store. `earnings_events` is fed in the legacy writer's order
+(event year, then `event_id`), because the implied-move and run-up fits depend on row order. It reads only
+`feature_panel`, `earnings_events` and `daily_market`.
+
+**One input is outside the snapshot.** The trading calendar is the legacy `data/raw/polygon/gspc_daily.csv`
+(`paths.GSPC_DAILY`), reloaded for each build and bound by hash.
+
+**Refusals** are `DataError` `CONTRACT_MISMATCH` with `details.reason`, in this order: for each table in turn
+`table_missing`, `column_missing`, `table_too_large`, `panel_fragments` (all before any table read); then
+`calendar_missing`; after reads `incomplete_read` and `duplicate_keys`; after the build `calendar_changed`. Other data
+errors and `tier4.Tier4Error` propagate. No partial result is returned.
+
+`binding` holds `snapshot_id`, `table_manifest_hashes` (the three tables), `panel_object_sha256` (also each row's
+`tier3_snapshot`), `registry_sha256`, `calendar_sha256` and `models` (producer to model id).
+
+Progress goes to stderr through `stage`/`decision` and `log`; the legacy training modules also print `[train]` lines to
+stdout. One process, no `workers` option. Run time and memory on a full store are unmeasured; comparing with the stored
+table and publishing are later parts of #3553.
