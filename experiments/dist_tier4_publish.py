@@ -3,6 +3,7 @@
 ``python3 -m experiments.dist_tier4_publish --store-root DIR --fill-report DIR2``
 ``--out NEW [--scope shadow]``
 Exit 0 published, 2 refused. stdout carries only the receipt; refusals go to stderr.
+The out dir also holds forecast_rows.parquet; the receipt's forecast_years has per-year counts.
 A failure after the commit leaves the scope at the new child; rerun with a new --out.
 """
 
@@ -39,6 +40,35 @@ FILL_KEYS = (
     "child_feature_panel_manifest_hash",
     "import_receipt_id",
 )
+KEYS = ["ticker", "event_date"]
+
+
+def forecast_counts(stored, built):
+    """``(rows, years)``: one raw row per key in either table, and the per-year counts."""
+    sides = []
+    for frame, flag, suffix in ((stored, "in_parent", "before"), (built, "in_child", "after")):
+        part = frame[KEYS].assign(**{flag: True})
+        sides.append(part.assign(**{f"{p}_{suffix}": frame[p].notna() for p in tier4.PRODUCES}))
+    rows = sides[0].merge(sides[1], on=KEYS, how="outer", validate="one_to_one")
+    flags = [c for c in rows.columns if c not in KEYS]
+    rows[flags] = rows[flags].eq(True)
+    rows = rows.sort_values(KEYS).reset_index(drop=True)
+    years = {}
+    for year, group in rows.groupby(rows["event_date"].dt.year):
+        entry = {
+            "rows_before": int(group["in_parent"].sum()),
+            "rows_after": int(group["in_child"].sum()),
+        }
+        for p in tier4.PRODUCES:
+            before, after = group[f"{p}_before"], group[f"{p}_after"]
+            entry[p] = {
+                "before": int(before.sum()),
+                "after": int(after.sum()),
+                "new": int((after & ~before).sum()),
+                "lost": int((before & ~after).sum()),
+            }
+        years[str(int(year))] = entry
+    return rows, years
 
 
 def run(store_root, fill_report, out, scope):
@@ -69,6 +99,7 @@ def run(store_root, fill_report, out, scope):
         require_compatible_catalog(conn)
         repository = Repository(conn, ArtifactStore(store_root), pin_snapshots=True)
         found = child.lineage(conn, repository, store_root, scope, fill)
+        stored = inputs.read_stored(repository, found.parent.snapshot)
         # The legacy training modules print to stdout, which carries only the receipt.
         with contextlib.redirect_stdout(sys.stderr):
             built, binding = inputs.build(
@@ -76,6 +107,16 @@ def run(store_root, fill_report, out, scope):
             )
         staging = Path(tempfile.mkdtemp(prefix=out.name + ".partial-", dir=out.parent))
         try:
+            rows, years = forecast_counts(stored, built)
+            path = staging / "forecast_rows.parquet"
+            rows.to_parquet(path, index=False)
+            rows_sha = hashlib.sha256(path.read_bytes()).hexdigest()
+            new = sum(e[p]["new"] for e in years.values() for p in tier4.PRODUCES)
+            lost = sum(e[p]["lost"] for e in years.values() for p in tier4.PRODUCES)
+            decision(
+                "tier4",
+                f"forecast rows: {len(rows)} keys, {new} new and {lost} lost forecasts",
+            )
             published = child.commit(store_root, scope, found, built, staging)
             head = conn.execute(HEAD, (scope,)).fetchone()
             if head is None or head["snapshot_id"] != published["child_snapshot_id"]:
@@ -92,6 +133,8 @@ def run(store_root, fill_report, out, scope):
                 "publish_scope": fill["publish_scope"],
                 "source_snapshot_id": fill["source_snapshot_id"],
                 "fill_receipt_sha256": hashlib.sha256(raw).hexdigest(),
+                "forecast_rows_sha256": rows_sha,
+                "forecast_years": years,
             }
             text = json.dumps(receipt, sort_keys=True) + "\n"
             (staging / "receipt.json").write_text(text)

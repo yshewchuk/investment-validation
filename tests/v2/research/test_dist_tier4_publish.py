@@ -182,6 +182,42 @@ def _commit_with_securities(world, frame, name):
     return name
 
 
+def _expected_rows(parent, oracle):
+    """Plain Python: key -> (in_parent, in_child, before flags, after flags), sorted by key."""
+    def sides(frame):
+        return {
+            (row["ticker"], pd.Timestamp(row["event_date"])): [
+                bool(pd.notna(row[p])) for p in PRODUCERS
+            ]
+            for row in frame.to_dict("records")
+        }
+
+    before, after = sides(parent), sides(oracle)
+    empty = [False] * len(PRODUCERS)
+    expected = {}
+    for key in sorted(set(before) | set(after)):
+        expected[key] = (
+            key in before, key in after, before.get(key, empty), after.get(key, empty)
+        )
+    return expected
+
+
+def _expected_years(expected):
+    """Plain Python: the per-year counts of ``_expected_rows``."""
+    years = {}
+    for (_ticker, date), (in_p, in_c, before, after) in expected.items():
+        entry = years.setdefault(str(date.year), {"rows_before": 0, "rows_after": 0})
+        entry["rows_before"] += int(in_p)
+        entry["rows_after"] += int(in_c)
+        for i, p in enumerate(PRODUCERS):
+            stats = entry.setdefault(p, {"before": 0, "after": 0, "new": 0, "lost": 0})
+            stats["before"] += int(before[i])
+            stats["after"] += int(after[i])
+            stats["new"] += int(after[i] and not before[i])
+            stats["lost"] += int(before[i] and not after[i])
+    return years
+
+
 def test_the_real_build_publishes_the_oracle_and_the_receipt(
     interval_world,  # noqa: F811
     tmp_path,
@@ -199,7 +235,8 @@ def test_the_real_build_publishes_the_oracle_and_the_receipt(
     text = (out / "receipt.json").read_text()
     assert capsys.readouterr().out == text
     receipt = json.loads(text)
-    assert sorted(p.name for p in out.iterdir()) == ["receipt.json", "tier4_forecasts.parquet"]
+    names = ["forecast_rows.parquet", "receipt.json", "tier4_forecasts.parquet"]
+    assert sorted(p.name for p in out.iterdir()) == names
 
     repo = _repository(interval_world)
     child_id = receipt["child_snapshot_id"]
@@ -229,6 +266,25 @@ def test_the_real_build_publishes_the_oracle_and_the_receipt(
     assert receipt["panel_object_sha256"] == panel.object_ref.content_hash.removeprefix("sha256:")
     assert not list(tmp_path.glob("*.partial-*"))
 
+    expected = _expected_rows(parent, oracle)
+    years = _expected_years(expected)
+    assert receipt["forecast_years"] == years
+    assert receipt["forecast_rows_sha256"] == _sha(out / "forecast_rows.parquet")
+    rows_file = pd.read_parquet(out / "forecast_rows.parquet")
+    flags = [f"{p}_{side}" for side in ("before", "after") for p in PRODUCERS]
+    assert set(rows_file.columns) == {"ticker", "event_date", "in_parent", "in_child", *flags}
+    assert all(rows_file[c].dtype == bool for c in ["in_parent", "in_child", *flags])
+    records = rows_file.to_dict("records")
+    assert [(r["ticker"], pd.Timestamp(r["event_date"])) for r in records] == list(expected)
+    for rec, (in_p, in_c, before, after) in zip(records, expected.values()):
+        assert (rec["in_parent"], rec["in_child"]) == (in_p, in_c)
+        assert [rec[f"{p}_before"] for p in PRODUCERS] == before
+        assert [rec[f"{p}_after"] for p in PRODUCERS] == after
+    assert sum(y[PRODUCER]["new"] for y in years.values()) >= 3
+    assert sum(y[LOST]["lost"] for y in years.values()) >= 1
+    moved = sum(y["rows_after"] - y["rows_before"] for y in years.values())
+    assert moved != 0 or any(not v[0] for v in expected.values())
+
     again = tmp_path / "again"
     assert tool.main(_argv(interval_world.root, report, again, "--scope", scope)) == 0
     assert capsys.readouterr().out == text
@@ -249,7 +305,8 @@ def test_the_fake_build_publishes_a_child_on_the_shadow_head(
     captured = capsys.readouterr()
     assert captured.out == text
     assert "[fake] fitting" in captured.err
-    assert sorted(p.name for p in out.iterdir()) == ["receipt.json", "tier4_forecasts.parquet"]
+    names = ["forecast_rows.parquet", "receipt.json", "tier4_forecasts.parquet"]
+    assert sorted(p.name for p in out.iterdir()) == names
     receipt = json.loads(text)
     child_id, generation = _heads_by_scope(chain.root)["shadow"]
     assert receipt["child_snapshot_id"] == child_id
@@ -262,6 +319,10 @@ def test_the_fake_build_publishes_a_child_on_the_shadow_head(
     assert receipt["snapshot_id"] == "fake"
     assert receipt["fill_receipt_sha256"] == _sha(chain.report / "receipt.json")
     assert receipt["tier4_parquet_sha256"] == _sha(out / "tier4_forecasts.parquet")
+    assert receipt["forecast_rows_sha256"] == _sha(out / "forecast_rows.parquet")
+    years = receipt["forecast_years"]
+    assert years
+    assert sum(entry["rows_after"] for entry in years.values()) == 2
     assert not _partials(chain.tmp)
 
 
@@ -512,3 +573,100 @@ def test_a_head_that_is_not_the_published_child_is_refused(
     assert not out.exists()
     assert not _partials(tmp_path)
     assert _heads_by_scope(chain.root)["shadow"][0] != chain.heads["shadow"][0]
+
+
+ZERO_COUNTS = {"before": 0, "after": 0, "new": 0, "lost": 0}
+
+
+def _forecasts(rows):
+    """A frame of ``(ticker, date, {producer: value})`` rows with every producer column."""
+    records = [
+        {"ticker": t, "event_date": pd.Timestamp(d), **{p: np.nan for p in PRODUCERS}, **vals}
+        for t, d, vals in rows
+    ]
+    return pd.DataFrame(records).astype({"event_date": "datetime64[us]"})
+
+
+def test_forecast_counts_compares_two_tables_by_key_and_year():
+    stored = _forecasts([
+        ("AAA", "2024-01-05", {PRODUCER: 1.0}),
+        ("AAA", "2024-02-05", {}),
+        ("BBB", "2025-03-05", {LOST: 0.5}),
+        ("BBB", "2025-04-05", {PRODUCER: 3.0}),
+    ])
+    built = _forecasts([
+        ("AAA", "2024-01-05", {PRODUCER: 1.0}),
+        ("AAA", "2024-02-05", {PRODUCER: 2.0}),
+        ("BBB", "2025-03-05", {}),
+        ("CCC", "2025-06-05", {PRODUCER: 4.0}),
+    ])
+    rows, years = tool.forecast_counts(stored, built)
+    assert years == {
+        "2024": {
+            "rows_before": 2,
+            "rows_after": 2,
+            PRODUCER: {"before": 1, "after": 2, "new": 1, "lost": 0},
+            LOST: ZERO_COUNTS,
+            **{p: ZERO_COUNTS for p in PRODUCERS[2:]},
+        },
+        "2025": {
+            "rows_before": 2,
+            "rows_after": 2,
+            PRODUCER: {"before": 1, "after": 1, "new": 1, "lost": 1},
+            LOST: {"before": 1, "after": 0, "new": 0, "lost": 1},
+            **{p: ZERO_COUNTS for p in PRODUCERS[2:]},
+        },
+    }
+    assert rows["ticker"].tolist() == ["AAA", "AAA", "BBB", "BBB", "CCC"]
+    dates = ["2024-01-05", "2024-02-05", "2025-03-05", "2025-04-05", "2025-06-05"]
+    assert list(rows["event_date"]) == [pd.Timestamp(d) for d in dates]
+    assert rows["in_parent"].tolist() == [True, True, True, True, False]
+    assert rows["in_child"].tolist() == [True, True, True, False, True]
+    assert rows[f"{PRODUCER}_before"].tolist() == [True, False, False, True, False]
+    assert rows[f"{PRODUCER}_after"].tolist() == [True, True, False, False, True]
+    assert rows[f"{LOST}_before"].tolist() == [False, False, True, False, False]
+    assert rows[f"{LOST}_after"].tolist() == [False, False, False, False, False]
+    for p in PRODUCERS[2:]:
+        assert not rows[f"{p}_before"].any() and not rows[f"{p}_after"].any()
+
+
+def test_a_failed_counts_write_leaves_the_head_untouched(
+    chain,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+):
+    _stub(monkeypatch)
+    real_to_parquet = pd.DataFrame.to_parquet
+
+    def fail_counts(self, path, *args, **kwargs):
+        if Path(path).name == "forecast_rows.parquet":
+            raise OSError("injected counts failure")
+        return real_to_parquet(self, path, *args, **kwargs)
+
+    monkeypatch.setattr(pd.DataFrame, "to_parquet", fail_counts)
+    out = tmp_path / "out"
+    with pytest.raises(OSError, match="injected counts failure"):
+        tool.main(_argv(chain.root, chain.report, out))
+    assert not out.exists()
+    _untouched(chain, tmp_path)
+
+
+def test_a_refused_parent_read_is_refused_before_the_build(
+    chain,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    _no_build(monkeypatch)
+    seen = []
+
+    def refuse_read(_repository, snapshot):
+        seen.append(snapshot.snapshot_id)
+        raise tool.inputs._refuse("duplicate_keys", "forced")
+
+    monkeypatch.setattr(tool.inputs, "read_stored", refuse_read)
+    out = tmp_path / "out"
+    _refused(capsys, _argv(chain.root, chain.report, out), "CONTRACT_MISMATCH", "duplicate_keys")
+    assert seen == [_fill(chain)["source_snapshot_id"]]
+    assert not out.exists()
+    _untouched(chain, tmp_path)
