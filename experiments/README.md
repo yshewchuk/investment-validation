@@ -1042,7 +1042,7 @@ Year values sum folds, so rows are row-and-fold pairs.
 ## Tier-4 build from a v2 snapshot
 
 `experiments.dist_tier4_inputs.build(repository, snapshot, log=...)` returns `(frame, binding)`: the tier-4 table built
-from `snapshot`, in memory. It publishes nothing; its one caller is the parity command below. The legacy
+from `snapshot`, in memory. It publishes nothing; the parity and publish commands below call it. The legacy
 `tier4.build_forecasts` runs its fits and monthly walk-forward folds unchanged. The implied-move, run-up and IV-crush
 producers get a stand-in `prepare` that reads the snapshot instead of the legacy store; the size producer's `prepare`
 reads only the panel and is unchanged. `earnings_events` is fed in the legacy writer's order (event year, then
@@ -1129,9 +1129,10 @@ build's; the W0b check (`experiments.tier4_oos_check`) must run again on the pub
 `source_scope` is not `--scope`, or its publish scope is); catalog compatibility; `lineage`; the build's refusals, with
 `tier4.Tier4Error` as `tier4_build`; `commit`'s; then `head_moved` if the scope is not at the returned child.
 
-A failure before the commit transaction leaves the head and no `--out`. A failure after it leaves the head at C2 and no
-`--out`: rerun with a new `--out`, which rebuilds and returns the same child if the build repeats exactly, and otherwise
-refuses `SNAPSHOT_CONFLICT`. Other errors propagate and exit 1, so only a receipt shows success.
+A failure before the commit transaction leaves the head unchanged. A failure after it leaves the scope moved to C2,
+unless another writer has moved it again (`head_moved`). Neither creates `--out`. A rerun with a new `--out` rebuilds and
+returns the same child only if the scope is still at C2 and the build repeats exactly; otherwise it refuses. Other errors
+propagate and exit 1, so only a receipt shows success.
 
 **Artifacts** (sibling staging directory, one rename): `tier4_forecasts.parquet` (the published table) and `receipt.json`
 (also the only stdout): `schema_version` (`dist_tier4_publish.v1`), the keys of `binding` (`snapshot_id` is C1), the

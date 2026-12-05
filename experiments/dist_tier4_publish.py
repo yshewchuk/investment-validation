@@ -42,7 +42,7 @@ FILL_KEYS = (
 
 
 def run(store_root, fill_report, out, scope):
-    """Publish ``out`` and return the receipt text. Refusals happen before anything is written."""
+    """Publish ``out`` and return the receipt text; a refusal never creates ``out``."""
     if os.path.lexists(out):
         raise inputs._refuse("out_exists", f"{out} already exists")
     if not out.parent.is_dir():

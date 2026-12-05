@@ -14,8 +14,11 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from engine import paths
 from engine.data.features import tier4
+from engine.models import registry
 from engine.v2.foundation import ArtifactStore
+from engine.v2.ops import schema as ops_schema
 from experiments import dist_tier4_inputs as inputs
 from experiments import dist_tier4_publish as tool
 from tests.data_scan_support import (
@@ -214,6 +217,16 @@ def test_the_real_build_publishes_the_oracle_and_the_receipt(
     assert receipt["fill_receipt_sha256"] == _sha(report / "receipt.json")
     assert receipt["scope"] == scope and receipt["source_snapshot_id"] == parent_id
     assert receipt["publish_scope"] == fill["publish_scope"]
+    assert receipt["schema_version"] == "dist_tier4_publish.v1"
+    assert receipt["snapshot_id"] == fill["child_snapshot_id"]
+    assert receipt["table_manifest_hashes"] == {
+        name: fill_child.table_versions[name].manifest_hash
+        for name in ("feature_panel", "earnings_events", "daily_market")
+    }
+    assert receipt["registry_sha256"] == _sha(Path(registry.REGISTRY_PATH))
+    assert receipt["calendar_sha256"] == _sha(Path(paths.GSPC_DAILY))
+    (panel,) = interval_world.records["feature_panel"]
+    assert receipt["panel_object_sha256"] == panel.object_ref.content_hash.removeprefix("sha256:")
     assert not list(tmp_path.glob("*.partial-*"))
 
     again = tmp_path / "again"
@@ -353,6 +366,49 @@ def test_a_sealed_store_is_refused_before_the_build(
     _checkpoint(chain.conn)
     out = tmp_path / "out"
     _refused(capsys, _argv(chain.root, chain.report, out), "SNAPSHOT_CONFLICT", "store_sealed")
+    assert not out.exists()
+    _untouched(chain, tmp_path)
+
+
+def test_a_sealed_store_in_another_slot_is_refused_before_the_build(
+    chain,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    _no_build(monkeypatch)
+    _write_seal_file(chain.root, "trial-1/sealed.json")
+    _insert_seal(chain.conn, "trial-1", json.dumps({"storage_key": "trial-1/sealed.json"}))
+    _checkpoint(chain.conn)
+    out = tmp_path / "out"
+    _refused(capsys, _argv(chain.root, chain.report, out), "SNAPSHOT_CONFLICT", "store_sealed")
+    assert not out.exists()
+    _untouched(chain, tmp_path)
+
+
+def test_an_incompatible_catalog_is_refused_before_the_build(
+    chain,  # noqa: F811
+    tmp_path,
+    monkeypatch,
+    capsys,
+):
+    _no_build(monkeypatch)
+    # Edit the recorded checksum of an applied ops migration: require_current refuses it.
+    chain.conn.execute(
+        "UPDATE schema_versions SET checksum = 'edited' WHERE owner = ? AND version = 1",
+        (ops_schema.OWNER,),
+    )
+    _checkpoint(chain.conn)
+    out = tmp_path / "out"
+    assert tool.main(_argv(chain.root, chain.report, out)) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    payload = json.loads(captured.err.splitlines()[-1])
+    assert payload == {
+        "refused": "INTEGRITY_FAILED",
+        "message": f"{ops_schema.OWNER} migration differs from the one applied",
+        "details": {"reason": "checksum_mismatch", "owner": ops_schema.OWNER, "version": 1},
+    }
     assert not out.exists()
     _untouched(chain, tmp_path)
 

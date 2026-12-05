@@ -983,7 +983,7 @@ EXP-190 (`guides/size_quantile_move_design.md`): `size_quantile_prereg` never wr
 `size_quantile_y0.y0_report`: `y0_{inputs_invalid,none}`, `fold_parity_mismatch`, `sealed_malformed`, `RESOURCE_LIMIT_EXCEEDED`; chain cap 768 MiB → `RESOURCE_LIMIT_EXCEEDED`; bad caps → `QUERY_NOT_BOUNDED`.
 `widen_coverage` (manual W0a CLI): [contract](README.md#widening-coverage-report-w0a).
 `dist_tier4_parity` (CLI; legacy `tier4`, `data` Repository/errors, `foundation`, `ops.{bootstrap,errors}`, `research.progress`, `dist_tier4_inputs`, `tier4_oos_refit`): [contract](README.md#parity-against-the-stored-table).
-`dist_tier4_publish` (CLI over `dist_tier4_child`; imports as parity, `tools.v2_dist_fill_store`): refusals before commit keep head; [contract](README.md#publishing-the-rebuilt-tier-4-table).
+`dist_tier4_publish` (CLI; parity imports, `tools.v2_dist_fill_store`, `dist_tier4_child` library): failure after commit leaves head moved; [contract](README.md#publishing-the-rebuilt-tier-4-table).
 `size_quantile_baselines.{pool,band,implied}_quantiles`: unscored `forecast_missing`/`refused_draw`/`non_finite_output`/`pool_too_small`/`implied_move_invalid`; bad input `ValueError`.
 `size_quantile_b3`: unbound year→`not_testable`; `b3_{plan_mismatch,series_unbound}`, `duplicate_event_id`. Pre-selection: B3 `selection_absent`.
 `size_quantile_pool`: bad pool→`INVALID_EXPERIMENT_SPEC`; dead-worker→`RESOURCE_UNAVAILABLE`; over-bound→`RESOURCE_LIMIT_EXCEEDED`/`RESOURCE_UNAVAILABLE`.
