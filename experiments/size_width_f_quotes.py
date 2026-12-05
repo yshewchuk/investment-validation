@@ -107,6 +107,7 @@ class FQuotes:
         self.counts, self.table_hashes, self._chunk, self._key, self._tables = Counter(), {}, None, None, {}
         self._spool, self._built = size_width_spool.Spool(), {}  # _built: (chunk key, side) -> spool token
         self.coverage = []
+        self.counted = set()  # chunk keys whose exit coverage a restored month already holds (size_width_f_store)
 
     def table(self, chunk, *, exit=False):
         """Built once per (quarter chunk key, side) for the run (A1.7 R2). Only the current key's frames stay in memory: a built table is
@@ -128,8 +129,16 @@ class FQuotes:
         return self._tables[side]
 
     def has_exit(self):
-        """Whether the exit table of the chunk last passed to table() is already built."""
-        return (self._key, "exit") in self._built
+        """Whether the exit table of the chunk last passed to table() is already built, or its coverage is held by a restored month."""
+        return (self._key, "exit") in self._built or self._key in self.counted
+
+    def mark(self): return len(self.coverage), len(self._built)
+
+    def since(self, mark):
+        """The coverage appended, and the chunk keys whose exit table was built, since ``mark``."""
+        return {"coverage": self.coverage[mark[0]:], "exits": [key for key, side in list(self._built)[mark[1]:] if side == "exit"]}
+
+    def replay(self, state): self.coverage.extend(state["coverage"]); self.counted.update(state["exits"])
 
     def _build(self, chunk, side):
         started, events = time.monotonic(), chunk["event_id"]
@@ -157,7 +166,7 @@ class FQuotes:
         self.table_hashes.update(tables.hashes)
         inputs = rows.join(fvi.lookup_inputs(rows, tables.rates))
         priced = _price(inputs, tables.vols, side, *(() if self._model is None else (self._model.leg_fills,)))
-        self.coverage.append(ri.leg_counts(priced, inputs, point=side))  # each priced row once: a table is built once per (chunk key, side)
+        if not (side == "exit" and self._key in self.counted): self.coverage.append(ri.leg_counts(priced, inputs, point=side))  # each priced row once: a table is built once per (chunk key, side); a restored month holds its exit coverage
         priced[RAW_COLS], priced["smvVol"] = inputs[RAW_COLS], fvi.attach_vol(rows, tables.vols)
         priced["bid"], priced["ask"] = (pd.to_numeric(rows[c], errors="coerce") for c in ("bid", "ask"))
         priced.index = pd.MultiIndex.from_arrays([priced[c].to_numpy() for c in _KEY])

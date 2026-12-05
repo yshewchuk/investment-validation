@@ -117,6 +117,12 @@ class _InMemoryRecords(list):
     def __init__(self, spool):
         super().__init__()
 
+    def spooled(self):
+        return len(self)  # the mark rows_from takes: a plain list's rows are all in memory, so the mark is the row count
+
+    def rows_from(self, mark):
+        return self[mark:]
+
 
 def _reference_run(monkeypatch, src, out, pins, frames, calls):
     with monkeypatch.context() as m:
@@ -128,8 +134,9 @@ def _reference_run(monkeypatch, src, out, pins, frames, calls):
 
 
 def _tree(out):
-    """Every file under ``out``, by relative path, with its bytes."""
-    return {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    """Every file under ``out`` outside ``resume/``, by relative path, with its bytes: checkpoint files are internal state, not outputs."""
+    return {p.relative_to(out).as_posix(): p.read_bytes() for p in out.rglob("*")
+            if p.is_file() and p.relative_to(out).parts[0] != "resume"}
 
 
 def test_the_spooled_run_writes_the_same_bytes_and_reads_the_same_requests_as_the_in_memory_reference(tmp_path, monkeypatch, m0, stubbed):
