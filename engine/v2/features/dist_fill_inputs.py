@@ -15,6 +15,7 @@ _FAR_FUTURE = "9999-12-31"
 
 def uncovered_tickers(panel: pd.DataFrame) -> tuple[str, ...]:
     """Sorted tickers whose every row is NaN in all five legacy price columns."""
+    validate_panel(panel)
     all_nan = panel[list(LEGACY_PRICE_COLUMNS)].isna().to_numpy().all(axis=1)
     flags = pd.Series(all_nan).groupby(panel["ticker"].to_numpy()).all()
     return tuple(sorted(flags.index[flags.to_numpy()]))
@@ -38,10 +39,9 @@ def validate_panel(panel: pd.DataFrame) -> np.ndarray:
 def price_history_loader(repository, snapshot, *, max_object_bytes: int) -> Callable[[str], pd.DataFrame | None]:
     """Per-ticker loader over the pinned snapshot; a missing table refuses CONTRACT_MISMATCH up front.
 
-    Each call returns the FULL latest series on ONE adjustment basis: price_history.diff_retrieval refuses
-    a retrieval that omits any live date or starts later than stored history, and versions every date that differs;
-    so an unversioned date equals the latest value (close_adj within CLOSE_ADJ_RTOL). Safe: the anchor
-    precedes each event and EMA/rolling-max only look backward. Repository errors propagate unchanged."""
+    Returns the FULL latest series on ONE basis: price_history.diff_retrieval refuses retrievals that omit a live date
+    or start after stored history, and versions changed dates; so an unversioned date equals the latest value (within
+    CLOSE_ADJ_RTOL). Anchors precede events; EMA/rolling-max look backward. Repository errors propagate unchanged."""
     if not isinstance(max_object_bytes, int) or isinstance(max_object_bytes, bool) or max_object_bytes <= 0:
         raise errors.fail("QUERY_NOT_BOUNDED", "dist_fill needs a positive max_object_bytes")
     available = frozenset(price_history_query.tickers_with_price_history(repository, snapshot))

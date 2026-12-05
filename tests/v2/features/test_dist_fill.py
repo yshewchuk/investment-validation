@@ -324,6 +324,30 @@ def test_null_ticker_or_date_refuses_before_any_price_is_read(column, value):
     assert calls == []
 
 
+def _uncovered_entry(panel: pd.DataFrame):
+    return uncovered_tickers(panel)
+
+
+def _fill_entry(panel: pd.DataFrame):
+    def prices_for(_ticker: str):
+        raise AssertionError("prices read before the panel was validated")
+
+    return fill_missing_dist(panel, prices_for, log=_quiet)
+
+
+@pytest.mark.parametrize("entry", [_uncovered_entry, _fill_entry], ids=["uncovered_tickers", "fill_missing_dist"])
+@pytest.mark.parametrize("breakage", ["missing_ret10", "null_ticker"])
+def test_both_public_paths_refuse_a_malformed_panel(entry, breakage):
+    panel = _panel("ZZADM", _prices().date.iloc[[301, 311]])
+    if breakage == "missing_ret10":
+        panel = panel.drop(columns="ret10")
+    else:
+        panel.loc[0, "ticker"] = None
+    with pytest.raises(DataError) as raised:
+        entry(panel)
+    assert raised.value.code == "CONTRACT_MISMATCH"
+
+
 def test_prices_for_exception_propagates():
     panel = _panel("ZZRAISE", _prices().date.iloc[[301]])
 
