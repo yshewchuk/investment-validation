@@ -1075,7 +1075,7 @@ run by the supervisor only (a heavy job, under `bounded_run`) on the unfilled pa
 
 **Pass** (exit 0): the same (`ticker`, `event_date`) keys and null positions; equal `model_id`, `fold_start` and
 `resid_n`; point, p10, p90 and sd equal or within 1e-6 absolute; at least one built row. `tier3_snapshot` is not
-compared. Anything else is `fail` (exit 1), still published.
+compared. A mismatch or an empty build is `fail` (exit 1), still published.
 
 **Refusals** (exit 2, a JSON line on stderr, nothing published), in order: `out_exists`, `out_parent_missing`,
 `catalog_missing`; catalog and scope errors; the stored table's `table_missing`, `column_missing`, `table_too_large`,
