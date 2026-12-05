@@ -839,9 +839,12 @@ def test_inner_then_outer_smoke_writes_t8_the_fallback_stage_and_the_report(tmp_
 # ---- arm E choices change no other receipt or month --------------------------------
 
 def _kept(root):
-    """Every file under ``root`` except the arm E choice files (``e_choices/`` and ``receipts/e_choices_*``)."""
+    """Every file under ``root`` except the arm E choice files (``e_choices/`` and ``receipts/e_choices_*``)
+    and everything under the pricing pass's ``resume/`` directory, which holds the resume state
+    (including the arm E choices) and so legitimately differs between runs."""
     return sorted(p.relative_to(root) for p in root.rglob("*")
-                  if p.is_file() and "e_choices" not in p.parts and not p.name.startswith("e_choices"))
+                  if p.is_file() and "e_choices" not in p.parts and "resume" not in p.parts
+                  and not p.name.startswith("e_choices"))
 
 
 def test_arm_e_choices_leave_every_other_receipt_and_month_byte_identical(tmp_path, m0, taking, monkeypatch):

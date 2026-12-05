@@ -60,5 +60,9 @@ class RecordLog:
     def __len__(self):
         return self._count
 
+    def spooled(self): return len(self._items)  # the mark rows_from takes (one item per non-empty extend)
+
+    def rows_from(self, mark): return [row for token in self._items[mark:] for row in self._spool.get(token)]
+
     def __eq__(self, other):
         return list(self) == other
