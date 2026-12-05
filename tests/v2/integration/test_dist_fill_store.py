@@ -553,13 +553,9 @@ def test_a_replayed_publish_writes_an_identical_receipt(tmp_path):
         ORIGINAL_PIN,)
 
 
-def test_a_publish_refuses_when_the_source_gets_a_newer_receipt_with_other_pins(tmp_path, capsys):
-    conn, store, root = _setup(tmp_path)
-    assert _run(root, tmp_path / "first", "--publish-scope", "dist-fill") == 0
-    child_head = _heads_by_scope(root)["dist-fill"]
+def _commit_newer_shadow_receipt(conn, store, root, pin) -> str:
+    """Commit a second receipt on the shadow head's snapshot carrying ``pin``; returns that snapshot's id."""
     source_id, source_generation = _heads_by_scope(root)["shadow"]
-    newer_pin = ReferenceInput(kind="calendar", legacy_path="calendar.csv", object_id="art_cal_v2",
-                               content_hash="sha256:" + "ef" * 32, byte_size=6)
     source = Repository(conn, store).resolve_full(source_id)
     object_refs = tuple({r.object_ref.object_id: r.object_ref for r in source.records}.values())
     catalog.commit_snapshot(
@@ -569,8 +565,31 @@ def test_a_publish_refuses_when_the_source_gets_a_newer_receipt_with_other_pins(
         expected_head_generation=source_generation, receipt_id="shadow-r2", attempt_id="shadow-att-2",
         fence=1, fence_check=lambda _c: None, clock=FakeClock(), store=store,
         record_references=lambda c, rid: reference_catalog.insert_reference_inputs(
-            c, rid, [newer_pin]),
+            c, rid, [pin]),
         audit_partitions=False)
+    return source_id
+
+
+def test_a_publish_carries_the_pins_of_the_newest_source_receipt(tmp_path):
+    conn, store, root = _setup(tmp_path)
+    newer_pin = ReferenceInput(kind="calendar", legacy_path="calendar.csv", object_id="art_cal_v2",
+                               content_hash="sha256:" + "ef" * 32, byte_size=6)
+    _commit_newer_shadow_receipt(conn, store, root, newer_pin)
+
+    assert _run(root, tmp_path / "out", "--publish-scope", "dist-fill") == 0
+
+    child_id = _heads_by_scope(root)["dist-fill"][0]
+    assert reference_catalog.reference_inputs_for_snapshot(conn, scope="dist-fill", snapshot_id=child_id) == (
+        newer_pin,)
+
+
+def test_a_publish_refuses_when_the_source_gets_a_newer_receipt_with_other_pins(tmp_path, capsys):
+    conn, store, root = _setup(tmp_path)
+    assert _run(root, tmp_path / "first", "--publish-scope", "dist-fill") == 0
+    child_head = _heads_by_scope(root)["dist-fill"]
+    newer_pin = ReferenceInput(kind="calendar", legacy_path="calendar.csv", object_id="art_cal_v2",
+                               content_hash="sha256:" + "ef" * 32, byte_size=6)
+    source_id = _commit_newer_shadow_receipt(conn, store, root, newer_pin)
     assert _heads_by_scope(root)["shadow"][0] == source_id
     assert reference_catalog.reference_inputs_for_snapshot(conn, scope="shadow", snapshot_id=source_id) == (
         newer_pin,)
