@@ -98,9 +98,12 @@ anchor; `dist_fill_inputs` holds panel admission and `price_history_loader`.
 | Ticker absent / under 300 rows (the legacy length gate) | Stays NaN: `no_price_history` / `short_history` |
 | Non-finite or non-positive close on or before the row's anchor bar | That row stays NaN: `invalid_price`; later bars never matter |
 | Fewer than 253 bars before the event | Both stay NaN: `insufficient_bars` |
+| Fragment over the byte cap | `RESULT_LIMIT_EXCEEDED` propagates |
 | Repository error | Propagates; nothing is returned |
 
-Nothing is written, and the nightly does not call it.
+Nothing is written, and the nightly does not call it. The latest series is one
+adjustment basis: capture refuses omitted live dates and versions every changed
+date, so unversioned dates equal the latest retrieval (within `CLOSE_ADJ_RTOL`).
 
 ## Inputs
 

@@ -368,6 +368,46 @@ def test_restated_history_is_read_whole_from_the_latest_capture(tmp_path):
                                   oracle[list(FILL_COLUMNS)].to_numpy())
 
 
+def test_partial_restatement_still_reads_one_basis(tmp_path):
+    conn, clock, store, _base = _capture_setup(tmp_path)
+    source = tmp_path / "legacy"
+    px_dir = source / "earnings_predictions" / "data" / "raw" / "yfinance"
+    px = _prices()
+    _write_px(px_dir, "ZZPR", px)
+    os.utime(px_dir / "px_ZZPR.csv", (_EARLY_RETRIEVAL, _EARLY_RETRIEVAL))
+    first = capture(conn, store, source, root=tmp_path, scope="shadow", clock=clock)
+    assert first["by_outcome"] == {"added": 1}
+
+    # A later retrieval: bars before position 200 rescaled by 0.99 (a dividend-style restatement),
+    # the later bars unchanged, and five new bars.
+    extension = pd.DataFrame({"date": pd.date_range(px.date.iloc[-1] + pd.Timedelta(days=1), periods=5),
+                              "close_adj": 50.0 + np.arange(5.0)})
+    partial = px.copy()
+    partial.loc[partial.index < 200, "close_adj"] *= 0.99
+    partial = pd.concat([partial, extension], ignore_index=True)
+    partial["close_adj"] = partial["close_adj"].round(4)
+    _write_tier1(source, "ZZPR", partial, key="k1", fetched_at="2024-06-01T00:00:00+00:00")
+    second = capture(conn, store, source, root=tmp_path, scope="shadow", clock=clock)
+    assert second["failed_tickers"] == 0
+    # Versioned rows: the 200 restated dates (close and raw columns both move) plus the 5 new dates.
+    assert second["rows_added"] == 200 + 5
+
+    repository = Repository(conn, store)
+    loader = price_history_loader(repository, repository.resolve(second["result_snapshot_id"]),
+                                  max_object_bytes=CAP)
+    second_dir = tmp_path / "second"
+    _write_px(second_dir, "ZZPR", partial)
+    pd.testing.assert_frame_equal(loader("ZZPR"), _read_px(second_dir / "px_ZZPR.csv")[["date", "close_adj"]],
+                                  check_exact=True)
+
+    dates = partial["date"].iloc[[301, 330, 404]]
+    filled, rows = fill_missing_dist(_panel("ZZPR", dates), loader, log=_quiet)
+    oracle = _oracle(second_dir, "ZZPR", partial, dates)
+    assert rows.status.tolist() == ["filled"] * 3
+    np.testing.assert_array_equal(filled[list(FILL_COLUMNS)].to_numpy(),
+                                  oracle[list(FILL_COLUMNS)].to_numpy())
+
+
 class _Untouchable:
     """Stands in for a repository or snapshot; any attribute access means the factory read storage."""
 
