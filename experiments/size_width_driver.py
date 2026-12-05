@@ -177,6 +177,7 @@ def _inner(src, out, loaded):
     checkpoint = None if sweep.store is not None else size_width_resume.Checkpoint(out, sweep, loaded["inputs"], base._scope(ids))
     if checkpoint is None: _log("resume: not available for an F run (#3572); computing every month")
     done_months, persisted = checkpoint.restore(months) if checkpoint is not None else (0, [])
+    started = time.monotonic()
     with contextlib.closing(size_width_workers.scored(itertools.islice(months, done_months, None), sweep, functools.partial(_pool, table, labels, windows=windows), loaded.get("parallel"), "inner pricing")) as ready_months:
         for done, (chunk, events, output, ready) in enumerate(ready_months, start=done_months + 1):
             sweep.add_month(chunk, events, None if ready else _pool(table, labels, _period(events).start_time, windows), output=output, sessions=sessions, **ready)

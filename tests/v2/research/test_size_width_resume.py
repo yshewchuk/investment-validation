@@ -326,3 +326,43 @@ def test_a_resume_path_that_is_a_regular_file_refuses_resume_state_unwritable(tm
     assert caught.value.code == "RESOURCE_UNAVAILABLE"
     assert caught.value.problem.details["reason"] == "resume_state_unwritable"
     assert not (out / "receipts" / "inner_summary.json").exists()
+
+
+# ---- code_hash: bounded, regular, no-follow sources ----------------------------------------------
+
+def _root(tmp_path, monkeypatch):
+    root = tmp_path / "root"
+    (root / "experiments").mkdir(parents=True)
+    (root / "engine").mkdir()
+    monkeypatch.setattr(resume, "ROOT", root)
+    return root
+
+
+def test_code_hash_hashes_a_small_tree_and_changes_with_the_bytes(tmp_path, monkeypatch):
+    root = _root(tmp_path, monkeypatch)
+    (root / "experiments" / "a.py").write_text("x = 1\n")
+    (root / "engine" / "b.py").write_text("y = 2\n")
+    before = resume.code_hash()
+    assert before
+    (root / "engine" / "b.py").write_text("y = 3\n")
+    assert resume.code_hash() != before
+
+
+def test_code_hash_refuses_a_source_over_the_cap(tmp_path, monkeypatch):
+    root = _root(tmp_path, monkeypatch)
+    monkeypatch.setattr(resume, "MAX_SOURCE_BYTES", 8)
+    (root / "experiments" / "a.py").write_bytes(b"x" * 8)
+    assert resume.code_hash()  # exactly the cap is admitted
+    (root / "experiments" / "a.py").write_bytes(b"x" * 9)
+    with pytest.raises(Refusal) as caught: resume.code_hash()
+    assert caught.value.code == CONFLICT and caught.value.details["reason"] == "resume_source_invalid"
+
+
+def test_code_hash_refuses_a_symlinked_source(tmp_path, monkeypatch):
+    root = _root(tmp_path, monkeypatch)
+    target = tmp_path / "target.py"
+    target.write_text("x = 1\n")
+    (root / "engine" / "link.py").symlink_to(target)
+    with pytest.raises(Refusal) as caught: resume.code_hash()
+    assert caught.value.code == CONFLICT and caught.value.details["reason"] == "resume_source_invalid"
+    assert isinstance(caught.value.__cause__, OSError)

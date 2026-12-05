@@ -20,19 +20,26 @@ from experiments.size_pnl_ladder import _rss_mib
 from experiments.size_pnl_shortvol import Refusal
 
 _CONFLICT = "EXPERIMENT_IDENTITY_CONFLICT"
-MAX_STATE_BYTES = 1 << 30
+MAX_STATE_BYTES, MAX_SOURCE_BYTES = 1 << 30, 4 << 20
 PROGRESS_SECONDS = 30
 LOGS = ("scored", "taken", "declined_frames")
 ROOT = Path(__file__).resolve().parents[1]
 def _log(message): print(f"[width_resume] {message}", file=sys.stderr)
 def _refuse(reason, message): return Refusal(_CONFLICT, message, {"reason": reason})
+def _read_regular(path, cap):
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
+        if not stat.S_ISREG((st := os.fstat(handle.fileno())).st_mode) or st.st_size > cap or len(data := handle.read(cap + 1)) > cap: raise ValueError(str(path))
+        return data
 
 
 def code_hash():
     """Content hash of the experiments and engine sources under the repo root, with the numpy and pandas versions."""
     files = sorted([*(ROOT / "experiments").glob("*.py"), *(ROOT / "engine").glob("**/*.py")])
-    return content_hash({"files": {p.relative_to(ROOT).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in files},
-                         "numpy": np.__version__, "pandas": pd.__version__})
+    hashes = {}
+    try:
+        for p in files: hashes[p.relative_to(ROOT).as_posix()] = hashlib.sha256(_read_regular(p, MAX_SOURCE_BYTES)).hexdigest()
+    except (OSError, ValueError) as exc: raise _refuse("resume_source_invalid", f"resume source {p} cannot be read within bounds") from exc
+    return content_hash({"files": hashes, "numpy": np.__version__, "pandas": pd.__version__})
 
 
 def _period(events): return events["event_date"].dt.to_period("M").iloc[0]
@@ -42,10 +49,8 @@ def _month_key(events, output): return {"period": str(_period(events)), "output"
 def _state_bytes(path, receipt):
     """The state file's bytes, read through one no-follow, non-blocking descriptor; its size and sha256 must match the receipt before any unpickling."""
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as handle:
-            st = os.fstat(handle.fileno())
-            if not stat.S_ISREG(st.st_mode) or st.st_size != receipt["bytes"] or st.st_size > MAX_STATE_BYTES: raise ValueError(str(path))
-            data = handle.read(MAX_STATE_BYTES)
+        data = _read_regular(path, min(receipt["bytes"], MAX_STATE_BYTES))
+        if len(data) != receipt["bytes"]: raise ValueError(str(path))
     except (OSError, ValueError) as exc:
         raise _refuse("resume_state_invalid", f"resume state {path} is missing, not a regular file, or not the size its receipt binds") from exc
     if hashlib.sha256(data).hexdigest() != receipt["sha256"]: raise _refuse("resume_state_invalid", f"resume state {path} does not match its receipt")
