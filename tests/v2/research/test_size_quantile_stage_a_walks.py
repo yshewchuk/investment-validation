@@ -156,10 +156,10 @@ def test_arm_s_fits_before_any_evaluation_label_read_or_b0_label_fetch(monkeypat
     _install(monkeypatch, world, read=logged_read)
     real = stage_a.fit_arm_s
 
-    def logged_fit(*args):
+    def logged_fit(*args, **kwargs):
         order.append("arm_s")
         marks.append(len(fetched))
-        return real(*args)
+        return real(*args, **kwargs)
     monkeypatch.setattr(stage_a, "fit_arm_s", logged_fit)
     _run(world, out, guard, calls=fetched)
     assert order.index("arm_s") < order.index("evaluation_labels")

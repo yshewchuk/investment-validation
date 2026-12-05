@@ -1,6 +1,6 @@
 """EXP-190 Stage A worker pool, for workers > 1. Callers: size_quantile_fits, size_quantile_calibration,
-size_quantile_walk, size_quantile_stage_a and size_quantile_run; workers=1 keeps their serial code. Workers compute
-only: the parent writes every artifact. Results are in submission order."""
+size_quantile_walk, size_quantile_arm_s, size_quantile_stage_a and size_quantile_run; workers=1 keeps their serial
+code. Workers compute only: the parent writes every artifact. Results are in submission order."""
 from collections import namedtuple
 from multiprocessing.util import Finalize
 

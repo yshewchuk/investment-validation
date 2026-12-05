@@ -230,7 +230,7 @@ def run_stage_a(sealed, years, admitted, fetch, out_dir, *, production_hash, tab
             scoring = all(receipt["status"] == "ok" for receipt in walk.values())
             decision("quantile stage A", "branch=scoring" if scoring else "branch=fit_failed: no arm scored")
             if scoring:
-                s_results = fit_arm_s(sealed, spec, walk, Path(out_dir) / "fits")  # before any outcome read
+                s_results = fit_arm_s(sealed, spec, walk, Path(out_dir) / "fits", pool=pool)  # before any outcome read
                 out = _score(sealed, walk, production, fetch, admitted, s_results, implied, b3, windows, pool)
             else:
                 s_results, out = {}, NOT_SCORED

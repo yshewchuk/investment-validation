@@ -159,7 +159,7 @@ def _install(monkeypatch, out, labels=LABEL, fit=None, real=False, avail=None):
 
 def _fixed_fit(monkeypatch, median, scale):
     """Replace each year's model fit with fixed per-event values; the z_q arithmetic is what is under test."""
-    def fake(spec, sealed, config, ids, x, y, eval_x, targets, available):
+    def fake(spec, sealed, config, ids, x, y, eval_x, targets, available, pool=None):
         names = _ids(eval_x)
         return np.array([median.get(e, 0.0) for e in names]), np.array([scale.get(e, 1.0) for e in names])
 

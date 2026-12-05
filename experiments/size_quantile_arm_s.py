@@ -1,6 +1,9 @@
 """EXP-190 Q3c, arm S (reported only, cannot pass). Caller: size_quantile_stage_a; a caller fitting real
 data must first pass `size_quantile_prereg.require_preregistration`. Rules: user decisions of 2026-11-26 on issue #2879
-(separate design PR); the 0.5 floor is provisional. Monthly outputs are returned, not persisted."""
+(separate design PR); the 0.5 floor is provisional. Monthly outputs are returned, not persisted.
+With `pool.workers > 1` each year's inner-fold and median fits run in `size_quantile_pool`; the scale fit, years,
+months and receipts stay in the parent; receipts and outputs are identical for any N."""
+from contextlib import closing
 from pathlib import Path
 
 import numpy as np
@@ -16,6 +19,7 @@ from experiments.label_availability import label_cutoff_reason, printed_before
 from experiments.size_quantile_binding import bind_grid
 from experiments.size_quantile_fits import _label_array, _matrix, arm_id, fit_fold, q_raw
 from experiments.size_quantile_folds import annual_folds
+from experiments.size_quantile_pool import SERIAL, admit, fit_map
 from experiments.size_quantile_sources import training_labels
 from experiments.size_quantile_walk import _labels, _load, _publish
 
@@ -37,7 +41,7 @@ def _admit(sealed, spec, raw_receipts):
     return folds
 
 
-def _fit(spec, sealed, config, ids, x, y, eval_x, targets, available):
+def _fit(spec, sealed, config, ids, x, y, eval_x, targets, available, pool=SERIAL):
     fixed, cols = spec["grid"]["fixed"], sealed["model_columns"]
     recipe = regression_recipe(target_domain="signed", model="history_hgb", loss="absolute_error", columns=cols,
                                feature_dictionary_hash=sealed["dictionary_hash"], max_leaf_nodes=config[0],
@@ -47,24 +51,39 @@ def _fit(spec, sealed, config, ids, x, y, eval_x, targets, available):
     def predict(tx, ty, rows):
         return np.asarray(fit_regression_predictions(recipe, tx, ty, rows, columns=cols)["predictions"], float)
 
+    def local(job):  # one job as the pool's fit_task runs it, in this process
+        _, rows, held = job
+        train_x, train_y = (x, y) if rows is None else (x[rows], y[rows])
+        return predict(train_x, train_y, eval_x if held is None else x[held])
+
     years = sorted({targets[e]["event_date"][:4] for e in ids})
-    progress, held_rows, oof = Progress("arm S inner folds", len(years)), [], []
+    folds = []
     for year in years:
         held = [i for i, e in enumerate(ids) if targets[e]["event_date"][:4] == year]
         inner = [i for i, e in enumerate(ids) if targets[e]["event_date"][:4] < year
                  and label_cutoff_reason(targets[e]["label_end"], f"{year}-01-01") is None
                  and printed_before(available[e], f"{year}-01-01")]
-        progress.tick()
         if inner:
-            held_rows += held
-            oof += predict(x[inner], y[inner], x[held]).tolist()
+            folds.append((held, inner))
         else:
             decision("arm S", f"skipped inner year {year}: no label available before {year}-01-01")
-    if not held_rows:
+    if not folds:
         raise ValueError("no out-of-fold residual")
-    decision("arm S", f"out-of-fold rows={len(held_rows)}")
-    scale = predict(x[held_rows], np.abs(y[held_rows] - np.asarray(oof)), eval_x)
-    return predict(x, y, eval_x), scale
+    jobs = [(recipe, inner, held) for held, inner in folds] + [(recipe, None, None)]  # last: the median fit
+    if pool.workers == 1:
+        fits = (local(job) for job in jobs)  # lazy: each fit runs when its result is taken, in serial order
+    else:
+        fits = fit_map(jobs, pool, "arm S fit pool", (x, y, eval_x, cols))
+    progress, held_rows, oof = Progress("arm S inner folds", len(folds)), [], []
+    with closing(fits):
+        for held, _ in folds:
+            oof += next(fits).tolist()
+            held_rows += held
+            progress.tick()
+        decision("arm S", f"out-of-fold rows={len(held_rows)}")
+        scale = predict(x[held_rows], np.abs(y[held_rows] - np.asarray(oof)), eval_x)  # in the parent, as before
+        median = next(fits)  # a median error surfaces only after the scale fit succeeded (as in serial order)
+    return median, scale
 
 
 def _months(sealed, spec, evaluation, first, state):
@@ -118,7 +137,8 @@ def _year(sealed, spec, raw_receipts, fold, year, first, state):
         decision("arm S", f"year={year} replay, no refit")
     else:
         try:
-            median, scale = _fit(spec, sealed, config, ids, x, y, eval_x, state["targets"], available)
+            median, scale = _fit(spec, sealed, config, ids, x, y, eval_x, state["targets"], available,
+                                 pool=state["pool"])
             status, failure, raw = "ok", None, {SOURCE: np.column_stack([median, scale]).tolist()}
         except ValueError as exc:
             status, failure, raw = "fit_failed", str(exc)[:200], {}
@@ -137,13 +157,16 @@ def _year(sealed, spec, raw_receipts, fold, year, first, state):
             "unscored": unscored, "floor": floor}
 
 
-def fit_arm_s(sealed, spec, raw_receipts, out_dir):
+def fit_arm_s(sealed, spec, raw_receipts, out_dir, pool=SERIAL):
     """Return {year: outcome} for arm S; each year's fit receipt is replayed or written as arm_s_fit_<year>.json."""
+    admit(pool)
     try:
         folds, years = _admit(sealed, spec, raw_receipts), list(raw_receipts)
         state = {"directory": Path(out_dir), "predicted": {}, "by_id": {r["event_id"]: r for r in sealed["rows"]},
-                 "targets": {e["event_id"]: e for e in sealed["context"]["target_events"]}}
+                 "targets": {e["event_id"]: e for e in sealed["context"]["target_events"]}, "pool": pool}
         results, progress = {}, Progress("arm S years", len(years))
+        # Years stay serial: year Y+1's training labels include year Y's evaluation events, so Y's receipt must be
+        # on disk before those labels are read.
         for year in years:
             with stage(f"arm S {year}"):
                 results[year] = _year(sealed, spec, raw_receipts, folds[year], year, year == years[0], state)
