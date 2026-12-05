@@ -18,9 +18,11 @@ from engine.models.training import implied_t1, iv_crush, runup_move, size_model
 from engine.v2.data import errors
 from engine.v2.research._scan import _scan_interval, read_table
 from engine.v2.research.progress import decision, stage
+from experiments.tier4_oos_check import ALL_TIME
 from experiments.tier4_oos_refit import MAX_OBJECT_BYTES, WINDOW
 
 TABLES = ("feature_panel", "earnings_events", "daily_market")
+STORED = "tier4_forecasts"
 MAX_FILE_BYTES = 16 << 20
 #: Preflight must require every panel column the producers read; derived names read their source.
 _SOURCE = {**features.ABSOLUTE_FEATURES, **features.QUOTE_INDICATORS}
@@ -31,7 +33,9 @@ SPEC = {
     "feature_panel": (2_000_000, ["ticker", "date", *_PANEL_READS]),
     "earnings_events": (2_000_000, ["event_id", "ticker", "event_date", "session"]),
     "daily_market": (40_000_000, ["ticker", "date", "src_iv", *features.DAILY_STATE_FIELDS]),
+    STORED: (2_000_000, list(tier4.COLUMNS)),
 }
+_WINDOWS = {"feature_panel": WINDOW, STORED: ALL_TIME}
 #: What ``registry_from_text`` raises for text that is not a registry document.
 _REGISTRY_ERRORS = (
     UnicodeDecodeError,
@@ -139,13 +143,26 @@ def _check(repository, snapshot, name):
 
 
 def _read(repository, snapshot, name, cols):
-    if name != "feature_panel":
+    window = _WINDOWS.get(name)
+    if window is None:
         return read_table(repository, snapshot, name, cols, max_object_bytes=MAX_OBJECT_BYTES)
     contract = repository.table_contract(snapshot, name)
     parts = _scan_interval(
-        repository, snapshot, name, contract, cols, (), WINDOW, max_object_bytes=MAX_OBJECT_BYTES
+        repository, snapshot, name, contract, cols, (), window, max_object_bytes=MAX_OBJECT_BYTES
     )
     return pd.concat(parts or [pd.DataFrame(columns=cols)], ignore_index=True)
+
+
+def read_stored(repository, snapshot):
+    """The snapshot's stored ``tier4_forecasts``, normalized, under build()'s refusal rules."""
+    rows, cols, _ = _check(repository, snapshot, STORED)
+    frame = _read(repository, snapshot, STORED, cols)
+    if len(frame) != rows:
+        raise _refuse("incomplete_read", f"{STORED}: read {len(frame)} of {rows}")
+    frame = tier4.normalize(frame)
+    if frame.duplicated(["ticker", "event_date"]).any():
+        raise _refuse("duplicate_keys", f"{STORED} key repeats")
+    return frame
 
 
 def build(repository, snapshot, *, log):
