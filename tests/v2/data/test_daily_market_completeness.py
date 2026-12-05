@@ -233,7 +233,11 @@ def test_fetch_index_is_compact_and_keeps_row_content_and_fetch_order(
         assert isinstance(summaries._columns["stockPrice"], tuple)
         assert summaries._columns["impliedMove"][:2] == (summaries._MISSING,) * 2
         assert not isinstance(summaries, list)
-        assert list(summaries) == older_rows + newer_rows
+        assert list(summaries) == [
+            {"tradeDate": "2024-01-02", "stockPrice": 20.0, "rVol30": 0.2},
+            {"tradeDate": "2024-01-03", "stockPrice": 21.0},
+            {"tradeDate": "2024-01-02", "stockPrice": 10.0, "impliedMove": 0.1},
+        ]
     finally:
         n_daily.fetch_daily_index.cache_clear()
 
@@ -282,8 +286,15 @@ def test_compact_index_preserves_daily_normalization_and_count_behavior(
         compact = index["AAA"]["summaries"]
         assert isinstance(compact._columns["stockPrice"], tuple)
         assert compact._columns["rVol30"][:3] == (compact._MISSING,) * 3
-        assert list(compact) == summaries
-        assert list(index["AAA"]["cores"]) == cores
+        assert list(compact) == [
+            {"tradeDate": "2024-03-01", "stockPrice": 10.0},
+            {"tradeDate": "2024-03-01", "stockPrice": 20.0},
+            {"tradeDate": "2024-03-02", "stockPrice": 0.0},
+            {"tradeDate": "2024-03-03", "stockPrice": 30.0, "rVol30": 0.25},
+        ]
+        assert list(index["AAA"]["cores"]) == [
+            {"tradeDate": "2024-03-05", "mktCap": 1000.0},
+        ]
         frame, _ = n_daily.normalize_ticker(
             "AAA", summaries_dir=absent, cores_dir=absent
         )
