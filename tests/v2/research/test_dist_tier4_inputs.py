@@ -413,9 +413,12 @@ def test_a_registry_changed_after_the_read_is_not_used(world, monkeypatch, tmp_p
         tier4.clear_prepared_frames()
 
 
-def test_a_registry_that_is_not_json_is_refused_before_any_read(world, monkeypatch, tmp_path):
+@pytest.mark.parametrize("text", ["{not json", "[]", "1", '"x"'])
+def test_a_registry_that_is_not_a_registry_object_is_refused_before_any_read(
+    world, monkeypatch, tmp_path, text
+):
     bad = tmp_path / "registry.json"
-    bad.write_text("{not json")
+    bad.write_text(text)
     monkeypatch.setattr(registry, "REGISTRY_PATH", bad)
     _no_reads(monkeypatch)
     with pytest.raises(errors.DataError) as err:
@@ -528,8 +531,26 @@ def test_duplicate_panel_keys_are_refused(world, monkeypatch):
 
 
 @pytest.mark.parametrize("column", [
-    "n_prior", "abs_move", "dist_high", "dist_ema", "or_implied", "ema12r_abs", "spy_vol20",
-    "mean_prior_or_implied", "pre_iv30", "ret5",
+    "n_prior",
+    "abs_move",
+    "dist_high",
+    "dist_ema",
+    "or_implied",
+    "ema12r_abs",
+    "spy_vol20",
+    "mean_prior_or_implied",
+    "pre_iv30",
+    "ret5",
+    "ticker",
+    "date",
+    "signed_streak",
+    "or_rvol30",
+    "mcap_log",
+    "spy_dd252",
+    "or_skewing",
+    "or_fwd90_30",
+    "pre_exern_iv10",
+    "ema2_prior_abs_move",
 ])
 def test_a_panel_column_a_producer_reads_is_required(world, monkeypatch, column):
     real = Repository.table_contract
@@ -537,6 +558,42 @@ def test_a_panel_column_a_producer_reads_is_required(world, monkeypatch, column)
     def without(self, snapshot, name):
         contract = real(self, snapshot, name)
         if name != "feature_panel":
+            return contract
+        return SimpleNamespace(columns=[c for c in contract.columns if c.name != column])
+
+    monkeypatch.setattr(Repository, "table_contract", without)
+    _no_reads(monkeypatch)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "column_missing"
+
+
+#: Hand-written, not read from ``tool.SPEC``: the columns the build needs from each table.
+EVENT_COLUMNS = ["event_id", "ticker", "event_date", "session"]
+DAILY_COLUMNS = [
+    "ticker",
+    "date",
+    "src_iv",
+    "iv10",
+    "iv30",
+    "exern_iv10",
+    "exern_iv30",
+    "implied_move",
+    "spot",
+]
+COLUMN_CASES = [
+    *(("earnings_events", column) for column in EVENT_COLUMNS),
+    *(("daily_market", column) for column in DAILY_COLUMNS),
+]
+
+
+@pytest.mark.parametrize(("name", "column"), COLUMN_CASES)
+def test_a_table_column_the_build_needs_is_required(world, monkeypatch, name, column):
+    real = Repository.table_contract
+
+    def without(self, snapshot, table):
+        contract = real(self, snapshot, table)
+        if table != name:
             return contract
         return SimpleNamespace(columns=[c for c in contract.columns if c.name != column])
 

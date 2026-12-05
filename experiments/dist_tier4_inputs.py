@@ -32,6 +32,15 @@ SPEC = {
     "earnings_events": (2_000_000, ["event_id", "ticker", "event_date", "session"]),
     "daily_market": (40_000_000, ["ticker", "date", "src_iv", *features.DAILY_STATE_FIELDS]),
 }
+#: What ``registry_from_text`` raises for text that is not a registry document.
+_REGISTRY_ERRORS = (
+    UnicodeDecodeError,
+    ValueError,
+    KeyError,
+    TypeError,
+    AttributeError,
+    registry.RegistryError,
+)
 
 
 def _refuse(reason, message):
@@ -148,7 +157,7 @@ def build(repository, snapshot, *, log):
     registry_bytes = _read_outside(registry.REGISTRY_PATH, "registry")
     try:
         champions = registry.registry_from_text(registry_bytes.decode())
-    except (UnicodeDecodeError, ValueError, KeyError, TypeError, registry.RegistryError) as exc:
+    except _REGISTRY_ERRORS as exc:
         raise _refuse("registry_unreadable", f"{registry.REGISTRY_PATH}: {exc}") from None
     frames = {}
     with stage("read"):
