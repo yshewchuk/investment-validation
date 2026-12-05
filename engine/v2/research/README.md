@@ -328,6 +328,7 @@ and `eligibility_policy.eligibility_policy` for source-free dictionary/policy de
 
 `experiments/widen_coverage.py` consumes `_pricing` (sessions and the trading calendar) and bounded progress logging.
 `experiments/tier4_oos_{late,refit}.py` consume `_pricing` (sessions, `TradingCalendar`); `tier4_oos_{check,refit}.py` consume `_scan` reads.
+`experiments/dist_tier4_inputs.py` consumes `_scan` reads and bounded progress logging.
 
 Which packages import this one, and for what. Checked against the import graph:
 a claimed consumer that does not import, or an omitted one that does, is a
