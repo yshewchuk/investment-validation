@@ -121,7 +121,7 @@ def publish(out, stage, name, frame):
     return {"sha256": _publish(directory, name, frame), "rows": len(frame), "bytes": (directory / f"{name}.parquet").stat().st_size}
 
 
-def _carried_matches(path, part):
+def carried_matches(path, part):
     """True only if ``path`` is a regular file whose sha256 and bytes match ``part`` before any parquet parsing, and whose footer row count completes ``part`` exactly.
     One no-follow, non-blocking, size-capped descriptor serves both the hash and the footer: the path is opened once, so the bytes
     hashed are the bytes parsed. A missing path, a symlink or a FIFO returns False."""
@@ -154,7 +154,7 @@ def write(out, stage, inputs_hash, scope, tables, parts=None):
     started, out = time.monotonic(), Path(out)
     for name, part in (parts or {}).items():  # a carried part is bound only if its published file holds exactly this metadata
         f = Path(out) / "report_inputs" / stage / f"{name}.parquet"
-        if not _carried_matches(f, part):
+        if not carried_matches(f, part):
             raise Refusal("EXPERIMENT_IDENTITY_CONFLICT", f"report input {name} differs", {"reason": "report_input_changed"})
     entries = {**(parts or {}), **{n: publish(out, stage, n, tables[n]) for n in sorted(tables)}}
     body = {"stage": stage, "inputs_hash": inputs_hash, "scope": scope, "tables": entries,

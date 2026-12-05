@@ -143,4 +143,4 @@ class Store:
 
     def altered(self, state):
         """The names of a state's parts whose published file is missing or does not match its metadata (the check ``ri.write`` applies at close)."""
-        return [name for name, part in state["parts"].items() if not ri._carried_matches(Path(self.out) / "report_inputs" / self.stage / f"{name}.parquet", part)]
+        return [name for name, part in state["parts"].items() if not ri.carried_matches(Path(self.out) / "report_inputs" / self.stage / f"{name}.parquet", part)]

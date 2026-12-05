@@ -1,6 +1,6 @@
 """EXP-189 inner stage resume (#3473, slice 1): the inner pricing pass commits each month under ``<out>/resume/inner_pricing/``, so a rerun in the same out-dir skips the committed months.
 Per month: a pickled state (the sweep's new scored, taken and declined frames, deviation rows, declined counts, priced, unavailable and arm E choices) and a receipt, written last, binding its sha256, inputs, scope, code and month.
-F runs (a store from size_width_f_store) are checkpointed too: the state adds the month's report-input part metadata, exit-flag counts, part number and exit coverage. A restored month whose published part is missing or altered refuses resume_state_invalid before any month is computed. Slices 3 and 4 of #3572 (fake draws and anchor, width_flex) still recompute.
+F runs (a store from size_width_f_store) are checkpointed too: the state adds the month's report-input part metadata, exit-flag counts, part number and exit coverage. A restored month whose published part is missing or altered refuses resume_state_invalid before any month is computed. The fake draws, the anchor and width_flex still recompute.
 Failures: a changed binding or month refuses resume_binding_changed; a gap, truncated, altered or symlinked state refuses resume_state_invalid before any unpickling; an unwritable state refuses resume_state_unwritable."""
 import hashlib
 import itertools
