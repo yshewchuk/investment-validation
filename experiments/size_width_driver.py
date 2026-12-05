@@ -5,6 +5,7 @@ memory: it writes them once to scratch (size_width_spool), and every pass (prici
 contract: the fake and the anchor re-use the months). The outer stage freezes each outer month before its labels are read (R6)."""
 import contextlib
 import functools
+import itertools
 import math
 import os
 import sys
@@ -28,6 +29,7 @@ from experiments import size_width_fake as fake
 from experiments import size_width_flex as flex
 from experiments import size_width_f_quotes, size_width_f_select, size_width_f_store, size_width_prereg, size_width_spool, size_width_workers, worker_pool
 from experiments import size_width_tuning as tuning
+from experiments import size_width_resume
 from experiments.size_pnl_pool import build_pool
 from experiments.size_pnl_shortvol import NAMES, Refusal
 from experiments.size_width_pricing import PRICING
@@ -172,14 +174,17 @@ def _inner(src, out, loaded):
     sweep, started, total = deviation.DeviationSweep(ladder=True, pricing=loaded.get("pricing", PRICING), choices=True), time.monotonic(), _total(plan)
     sweep.store = size_width_f_store.open_store(out, "inner", sweep.pricing, windows)
     if sweep.store: sweep.store.print_entry_coverage((c for c, _e, _o in months), loaded.get("needed", ()))  # before any exit quote or outcome is priced (A1.7)
-    persisted = []
-    with contextlib.closing(size_width_workers.scored(months, sweep, functools.partial(_pool, table, labels, windows=windows), loaded.get("parallel"), "inner pricing")) as ready_months:
-        for done, (chunk, events, output, ready) in enumerate(ready_months, start=1):
+    checkpoint = None if sweep.store is not None else size_width_resume.Checkpoint(out, sweep, loaded["inputs"], base._scope(ids))
+    if checkpoint is None: _log("resume: not available for an F run (#3572); computing every month")
+    done_months, persisted = checkpoint.restore(months) if checkpoint is not None else (0, [])
+    with contextlib.closing(size_width_workers.scored(itertools.islice(months, done_months, None), sweep, functools.partial(_pool, table, labels, windows=windows), loaded.get("parallel"), "inner pricing")) as ready_months:
+        for done, (chunk, events, output, ready) in enumerate(ready_months, start=done_months + 1):
             sweep.add_month(chunk, events, None if ready else _pool(table, labels, _period(events).start_time, windows), output=output, sessions=sessions, **ready)
             if sweep.store: sweep.store.flush(chunk)
             if output:
                 persisted.append(choices.write_month(out, _period(events), sweep.fresh_choices))
-            _progress("inner", done, total, started, _files(sweep, loaded))
+            if checkpoint is not None: checkpoint.save(events, output)
+            _progress("inner", done - done_months, total - done_months, started, _files(sweep, loaded))
     _require_priced(sweep, ids, "inner")
     choices.write_receipt(out, "inner", inputs_hash, base._scope(ids), persisted)
     fit_rows = table[pd.to_datetime(table["event_date"]) < pd.Timestamp(windows.inner_end)]
@@ -283,7 +288,7 @@ def _outer(src, out, loaded):
 
 def run(src, stage, out_dir, *, event_ids=None, prereg=size_width_prereg.require_preregistration, f_inputs=None, workers=1, worker_memory_bytes=None, memory_cap_bytes=None):
     """Run one stage and write its receipts under ``out_dir``; returns a JSON-safe summary. ``event_ids`` is an optional smoke set; ``f_inputs`` (``size_width_f_select.FInputs``: pins, quote reader, snapshot id) is required iff the spec selects F.
-    ``workers`` > 1 (inner stage only) scores the inner pricing and width_flex months in a process pool and runs the fake draws and the anchor in it; the memory settings are admitted before anything is written."""
+    ``workers`` > 1 (inner stage only) scores the inner pricing and width_flex months in a process pool and runs the fake draws and the anchor in it; the memory settings are admitted before anything is written. The inner pricing pass resumes from the months committed under ``resume/`` in the same out-dir (size_width_resume; current pricing only)."""
     started = time.monotonic()
     _log(f"stage={stage} start rss={base._rss_mb():.0f}MB")
     receipt = prereg()
