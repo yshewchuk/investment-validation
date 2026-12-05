@@ -1066,7 +1066,7 @@ errors and `tier4.Tier4Error` propagate. No partial result is returned.
 `tier3_snapshot`), `registry_sha256`, `calendar_sha256` and `models` (producer to model id).
 
 Progress goes to stderr through `stage`/`decision` and `log`; the legacy training modules also print `[train]` lines to
-stdout. One process, no `workers` option. Run time and memory on a full store are unmeasured.
+stdout. One process, no `workers` option.
 
 ### Parity against the stored table
 
@@ -1092,9 +1092,10 @@ Any other error propagates and publishes nothing; it also exits 1, so only a rec
   stored table added to `table_manifest_hashes`), `scope`, `tolerance`, `rows`, `built_forecasts`, `diff_rows` (per column), `stored_tier3_snapshot_rows`,
   `built_sha256`, `diffs_sha256`, `verdict`.
 
+The real-data run on the unfilled parent passed: 227,300 rows, no diffs, 129 minutes, 7.3 GB peak.
+
 No `workers` option: producers could run in separate processes (`produces=`), but folds within one share residual pools,
-each process would hold its own panel and daily frames, and per-producer time and peak memory on a full store are
-unmeasured. A legacy full build was measured at about 21 minutes.
+each process would hold its own panel and daily frames, and per-producer time and memory are unmeasured.
 
 ### Publishing the rebuilt tier-4 table
 
@@ -1123,21 +1124,29 @@ build's; the W0b check (`experiments.tier4_oos_check`) must run again on the pub
 #### The publish command
 
 `python3 -m experiments.dist_tier4_publish --store-root DIR --fill-report DIR2 --out NEW [--scope shadow]` (under
-`bounded_run`; `DIR2` is the fill run's `--out`) checks the lineage, runs `build` on C1, commits C2 and publishes `--out`.
+`bounded_run`; `DIR2` is the fill run's `--out`) checks the lineage, reads P's stored `tier4_forecasts`, runs `build` on
+C1, writes the forecast counts, commits C2 and publishes `--out`.
 
 **Refusals** (exit 2, a JSON line on stderr), in order: `out_exists`, `out_parent_missing`, `catalog_missing`,
 `fill_receipt_unreadable`, `fill_receipt_invalid` (not a `dist_fill_publish.v1` receipt with its six string keys, its
-`source_scope` is not `--scope`, or its publish scope is); catalog compatibility; `lineage`; the build's refusals, with
-`tier4.Tier4Error` as `tier4_build`; `commit`'s; then `head_moved` if the scope is not at the returned child.
+`source_scope` is not `--scope`, or its publish scope is); catalog compatibility; `lineage`; P's stored table's
+`column_missing`, `table_too_large`, a read over the byte cap (`RESULT_LIMIT_EXCEEDED`), `incomplete_read` and
+`duplicate_keys`; the build's refusals, with `tier4.Tier4Error` as `tier4_build`; `commit`'s; then `head_moved` if the
+scope is not at the returned child.
 
-A failure before the commit transaction leaves the head unchanged. A failure after it leaves the scope moved to C2,
-unless another writer has moved it again (`head_moved`). Neither creates `--out`. A rerun with a new `--out` rebuilds and
+A failure before the commit transaction, including in the counts, leaves the head unchanged. A failure after it leaves
+the scope moved to C2, unless another writer has moved it again (`head_moved`). Neither creates `--out`. A rerun with a new `--out` rebuilds and
 returns the same child only if the scope is still at C2 and the build repeats exactly; otherwise it refuses. Other errors
 propagate and exit 1, so only a receipt shows success.
 
-**Artifacts** (sibling staging directory, one rename): `tier4_forecasts.parquet` (the published table) and `receipt.json`
-(also the only stdout): `schema_version` (`dist_tier4_publish.v1`), the keys of `binding` (`snapshot_id` is C1), the
-fields `commit` returns, `scope`, `publish_scope`, `source_snapshot_id` (P) and `fill_receipt_sha256`.
-Per-year forecast counts are not produced yet ([#3562](https://github.com/yshewchuk/investment-validation/issues/3562)).
+**Artifacts** (sibling staging directory, one rename): `tier4_forecasts.parquet` (the published table),
+`forecast_rows.parquet` and `receipt.json` (also the only stdout): `schema_version` (`dist_tier4_publish.v1`), the keys
+of `binding` (`snapshot_id` is C1), the fields `commit` returns, `scope`, `publish_scope`, `source_snapshot_id` (P),
+`fill_receipt_sha256`, `forecast_rows_sha256` and `forecast_years`.
+
+`forecast_rows.parquet` compares P's stored table with the built one: one row per (`ticker`, `event_date`) in either,
+with `in_parent`, `in_child` and, per producer, `<producer>_before` and `<producer>_after` (forecast non-null).
+`forecast_years` gives, per event year, `rows_before`, `rows_after` and per producer `before`, `after`, `new` and
+`lost`. The B0-scorable share is not computed here; these raw rows are kept so a later report can derive it.
 
 No `workers` option, for the same reasons as the parity command: this is the same build, followed by one serial commit.
