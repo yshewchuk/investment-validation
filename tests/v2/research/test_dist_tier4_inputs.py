@@ -298,22 +298,45 @@ def test_build_ignores_a_calendar_cached_from_another_file(world, monkeypatch, t
         tier4.clear_prepared_frames()
 
 
-def test_a_calendar_changed_during_the_build_is_refused(world, monkeypatch, tmp_path):
-    copy = tmp_path / "gspc_daily.csv"
-    copy.write_bytes(Path(paths.GSPC_DAILY).read_bytes())
-    monkeypatch.setattr(paths, "GSPC_DAILY", copy)
+def test_a_calendar_changed_after_the_read_is_not_used(world, monkeypatch, tmp_path):
+    source = tmp_path / "gspc_daily.csv"
+    source.write_bytes(Path(paths.GSPC_DAILY).read_bytes())
+    original = source.read_bytes()
+    monkeypatch.setattr(paths, "GSPC_DAILY", source)
+    real = tier4.build_forecasts
 
-    def append_then_return_oracle(*_args, **_kwargs):
-        with copy.open("a") as handle:
-            handle.write("2019-07-01,100.0,100.0,100.0,100.0,1\n")
-        return world.oracle
+    def truncate_source_then_build(*args, **kwargs):
+        lines = original.decode().splitlines()
+        rows = [line for line in lines[3:] if line[:10] <= "2017-06-30"]
+        source.write_text("\n".join(lines[:3] + rows) + "\n")
+        return real(*args, **kwargs)
 
-    monkeypatch.setattr(tier4, "build_forecasts", append_then_return_oracle)
+    monkeypatch.setattr(tier4, "build_forecasts", truncate_source_then_build)
     tier4.clear_prepared_frames()
     try:
-        with pytest.raises(errors.DataError) as err:
+        frame, binding = _build(world)
+        pd.testing.assert_frame_equal(tier4.normalize(frame), world.oracle)
+        assert binding["calendar_sha256"] == hashlib.sha256(original).hexdigest()
+        assert paths.GSPC_DAILY == source
+    finally:
+        calendar.trading_calendar.cache_clear()
+        tier4.clear_prepared_frames()
+
+
+def test_the_calendar_path_is_restored_when_the_build_raises(world, monkeypatch, tmp_path):
+    source = tmp_path / "gspc_daily.csv"
+    source.write_bytes(Path(paths.GSPC_DAILY).read_bytes())
+    monkeypatch.setattr(paths, "GSPC_DAILY", source)
+
+    def fail(*_args, **_kwargs):
+        raise tier4.Tier4Error("forced failure")
+
+    monkeypatch.setattr(tier4, "build_forecasts", fail)
+    tier4.clear_prepared_frames()
+    try:
+        with pytest.raises(tier4.Tier4Error):
             _build(world)
-        assert _reason(err) == "calendar_changed"
+        assert paths.GSPC_DAILY == source
     finally:
         calendar.trading_calendar.cache_clear()
         tier4.clear_prepared_frames()
@@ -366,25 +389,38 @@ def test_a_symlinked_registry_is_refused_before_any_read(world, monkeypatch, tmp
     assert _reason(err) == "registry_unreadable"
 
 
-def test_a_registry_changed_during_the_build_is_refused(world, monkeypatch, tmp_path):
+def test_a_registry_changed_after_the_read_is_not_used(world, monkeypatch, tmp_path):
+    original = Path(registry.REGISTRY_PATH).read_bytes()
     copy = tmp_path / "registry.json"
-    copy.write_bytes(Path(registry.REGISTRY_PATH).read_bytes())
+    copy.write_bytes(original)
     monkeypatch.setattr(registry, "REGISTRY_PATH", copy)
+    real = tool._read_outside
 
-    def append_then_return_oracle(*_args, **_kwargs):
-        with copy.open("a") as handle:
-            handle.write("\n")
-        return world.oracle
+    def garble_after_registry_read(path, name):
+        data = real(path, name)
+        if name == "registry":
+            copy.write_bytes(b"garbage")
+        return data
 
-    monkeypatch.setattr(tier4, "build_forecasts", append_then_return_oracle)
+    monkeypatch.setattr(tool, "_read_outside", garble_after_registry_read)
     tier4.clear_prepared_frames()
     try:
-        with pytest.raises(errors.DataError) as err:
-            _build(world)
-        assert _reason(err) == "registry_changed"
+        frame, binding = _build(world)
+        pd.testing.assert_frame_equal(tier4.normalize(frame), world.oracle)
+        assert binding["registry_sha256"] == hashlib.sha256(original).hexdigest()
     finally:
         calendar.trading_calendar.cache_clear()
         tier4.clear_prepared_frames()
+
+
+def test_a_registry_that_is_not_json_is_refused_before_any_read(world, monkeypatch, tmp_path):
+    bad = tmp_path / "registry.json"
+    bad.write_text("{not json")
+    monkeypatch.setattr(registry, "REGISTRY_PATH", bad)
+    _no_reads(monkeypatch)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "registry_unreadable"
 
 
 def test_a_snapshot_without_feature_panel_is_refused_before_any_read(world, monkeypatch):
@@ -412,6 +448,50 @@ def test_a_table_over_its_row_cap_is_refused_before_any_read(world, monkeypatch,
     with pytest.raises(errors.DataError) as err:
         _build(world)
     assert _reason(err) == "table_too_large"
+
+
+def _panel_rows(world):
+    repo = _repository(world)
+    snap = repo.resolve_pinned("shadow")
+    return sum(f.row_count for f in repo.fragment_records(snap, "feature_panel"))
+
+
+def test_a_panel_at_exactly_its_row_cap_passes_the_preflight(world, monkeypatch):
+    class Sentinel(Exception):
+        pass
+
+    def reached_read(*_args, **_kwargs):
+        raise Sentinel
+
+    cols = tool.SPEC["feature_panel"][1]
+    monkeypatch.setitem(tool.SPEC, "feature_panel", (_panel_rows(world), cols))
+    monkeypatch.setattr(tool, "_read_outside", reached_read)
+    with pytest.raises(Sentinel):
+        _build(world)
+
+
+def test_a_panel_one_row_over_its_cap_is_refused_before_any_read(world, monkeypatch):
+    cols = tool.SPEC["feature_panel"][1]
+    monkeypatch.setitem(tool.SPEC, "feature_panel", (_panel_rows(world) - 1, cols))
+    _no_reads(monkeypatch)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "table_too_large"
+
+
+def test_a_panel_scan_returning_fewer_rows_than_the_manifest_is_refused(world, monkeypatch):
+    real = tool._scan_interval
+
+    def drop_last(repo, snap, name, contract, cols, parts, window, **kwargs):
+        frames = real(repo, snap, name, contract, cols, parts, window, **kwargs)
+        if name != "feature_panel":
+            return frames
+        return [pd.concat(frames, ignore_index=True).iloc[:-1]]
+
+    monkeypatch.setattr(tool, "_scan_interval", drop_last)
+    with pytest.raises(errors.DataError) as err:
+        _build(world)
+    assert _reason(err) == "incomplete_read"
 
 
 def test_a_panel_split_over_two_fragments_is_refused_before_any_read(world, monkeypatch):

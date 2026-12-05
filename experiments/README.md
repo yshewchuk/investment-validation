@@ -1039,28 +1039,30 @@ late row. `_min` and `_max` differ only through unknown sessions (no AMC or BMO 
 `_min` is late whichever applies, `_max` is the upper bound. `events_no_entry_close` events are left out of both.
 Year values sum folds, so rows are row-and-fold pairs.
 
-## Tier-4 build from a v2 snapshot (#3553, slice 2c part 1)
+## Tier-4 build from a v2 snapshot
 
 `experiments.dist_tier4_inputs.build(repository, snapshot, log=...)` returns `(frame, binding)`: the tier-4 table built
-from `snapshot`, in memory. Part 1 is a library function with no CLI or production caller; it writes nothing. The
-legacy `tier4.build_forecasts` runs its fits and monthly walk-forward folds unchanged; only each producer's `prepare`
-is replaced, so it reads the snapshot instead of the legacy store. `earnings_events` is fed in the legacy writer's order
-(event year, then `event_id`), because the implied-move and run-up fits depend on row order. It reads only
+from `snapshot`, in memory. It is a library function with no CLI or production caller and publishes nothing. The legacy
+`tier4.build_forecasts` runs its fits and monthly walk-forward folds unchanged. The implied-move, run-up and IV-crush
+producers get a stand-in `prepare` that reads the snapshot instead of the legacy store; the size producer's `prepare`
+reads only the panel and is unchanged. `earnings_events` is fed in the legacy writer's order (event year, then
+`event_id`), because the implied-move and run-up fits depend on row order. The only snapshot tables read are
 `feature_panel`, `earnings_events` and `daily_market`.
 
 **Two files are read from outside the snapshot** (besides the installed code): the legacy trading calendar
 (`paths.GSPC_DAILY`) and the model registry (`registry.REGISTRY_PATH`). Each must be a regular, non-symlink file of at
-most 16 MiB; each is hashed before use, bound in `binding` and re-hashed after the build.
+most 16 MiB. Each is read once; `binding` hashes those bytes and the build consumes the same bytes. The registry is
+parsed from them. The calendar is served to the legacy loader from a temporary copy, with `paths.GSPC_DAILY` repointed
+and restored around the build, so `build` is not thread-safe.
 
 **Refusals** are `DataError` `CONTRACT_MISMATCH` with `details.reason`, in this order: for each table in turn
 `table_missing`, `column_missing` (`feature_panel` needs every column a producer reads), `table_too_large`,
 `panel_fragments`; then `calendar_unreadable` and `registry_unreadable` (all before any table read); after reads
-`incomplete_read` and `duplicate_keys`; after the build `calendar_changed` or `registry_changed`. Other data errors and
-`tier4.Tier4Error` propagate. No partial result is returned.
+`incomplete_read` and `duplicate_keys`. `registry_unreadable` also covers a registry that does not parse. Other data
+errors and `tier4.Tier4Error` propagate. No partial result is returned.
 
 `binding` holds `snapshot_id`, `table_manifest_hashes` (the three tables), `panel_object_sha256` (also each row's
 `tier3_snapshot`), `registry_sha256`, `calendar_sha256` and `models` (producer to model id).
 
 Progress goes to stderr through `stage`/`decision` and `log`; the legacy training modules also print `[train]` lines to
-stdout. One process, no `workers` option. Run time and memory on a full store are unmeasured; comparing with the stored
-table and publishing are later parts of #3553.
+stdout. One process, no `workers` option. Run time and memory on a full store are unmeasured.
