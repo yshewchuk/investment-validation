@@ -86,7 +86,7 @@ def run(src, out_dir, *, model, f_inputs, prereg=size_mw_prereg.require_preregis
             got = readers.read_labels(src.fetch, src.admitted, start=period.start_time, end=(period + 1).start_time, event_ids=None)
             fresh_labels.append(got); labels = pd.concat([labels, got]); read_to = (period + 1).start_time
             record[str(period)]["labels_sha256"] = inner._write_labels(mdir, period, events, got)
-        print(f"[size_mw] outer {period} C={cutoff.date().isoformat()} pool_rows={len(donors)} simulated={len(simulated)} of {len(events)} output={output}", file=sys.stderr)
+        print(f"[size_mw] outer {period} C={cutoff.date().isoformat()} pool_rows={len(donors)} simulated={len(simulated)} of {len(events)} output={output} model={model}", file=sys.stderr)
         driver._progress("size_mw outer", done, total, started)
     sweep.store.close(inputs_hash, None)  # report inputs are bound before the summary
     choice_receipt = choices.write_receipt(mdir, "outer", inputs_hash, None, persisted)
