@@ -166,6 +166,25 @@ def test_units_round_trip_restores_the_values_in_unit_order(tmp_path):
     assert _units_at(tmp_path).restore() == [{"a": 1}, ("b", [2]), "anchor value"]
 
 
+def test_a_unit_stopped_before_its_receipt_is_not_committed_and_is_replaced(tmp_path, monkeypatch):
+    units = _units_at(tmp_path)
+    units.restore()
+    units.save("v0")
+
+    def boom(*args, **kwargs):
+        raise RuntimeError("receipt write failed")
+    with monkeypatch.context() as m:
+        m.setattr(resume.receipts, "write_receipt", boom)
+        with pytest.raises(RuntimeError): units.save("lost")
+    assert (_unit_dir(tmp_path) / "draw_0001.pkl").exists()
+    assert not (_unit_dir(tmp_path) / "draw_0001.json").exists()
+
+    again = _units_at(tmp_path)
+    assert again.restore() == ["v0"]  # the orphan state is not committed, and it is no refusal
+    again.save("v1-new")
+    assert _units_at(tmp_path).restore() == ["v0", "v1-new"]
+
+
 def test_save_stores_the_quotes_since_the_mark_and_restore_replays_them_in_order(tmp_path):
     quotes = _Quotes()
     units = _units_at(tmp_path, quotes=quotes)
