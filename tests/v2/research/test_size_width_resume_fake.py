@@ -19,6 +19,7 @@ from experiments import size_width_resume as resume
 from experiments import size_width_tuning as tuning
 from experiments import size_width_workers as workers_mod
 from experiments.size_pnl_shortvol import Refusal
+from experiments.size_width_f_quotes import FQuotes
 from tests.v2.research import test_size_width_fake as fk
 from tests.v2.research.test_size_width_draw_workers import (  # noqa: F401 (m0, stubbed, bounded and registered_windows are fixtures)
     PARALLEL, _f_init, _inner, _stubbed_worker_init, _world, bounded, m0, registered_windows, stubbed)
@@ -90,6 +91,7 @@ def test_f_driver_stop_and_resume_steps_write_the_oracle_tree(tmp_path, monkeypa
     pooled, bitten = tmp_path / "pooled", tmp_path / "bitten"
     _inner(src, oracle, pins, frames, [])
     oracle_tree = _tree(oracle)
+    assert "report_inputs/inner/coverage.parquet" in oracle_tree, "the oracle has no coverage output"
     _stopped(monkeypatch, 1, lambda: _inner(src, out, pins, frames, []))
     shutil.copytree(out, pooled)
     shutil.copytree(out, bitten)
@@ -97,11 +99,20 @@ def test_f_driver_stop_and_resume_steps_write_the_oracle_tree(tmp_path, monkeypa
     # step 1: serial resume of the stopped run computes only the remaining draws and the anchor
     with monkeypatch.context() as m:
         drawn, anchored = _spy_draws(m), _spy_anchor(m)
+        builds, real_build = [], FQuotes._build
+
+        def build(self, chunk, side):
+            builds.append((self._key, side))
+            return real_build(self, chunk, side)
+        m.setattr(FQuotes, "_build", build)
         capsys.readouterr()
         _inner(src, out, pins, frames, [])
         err = capsys.readouterr().err
         assert f"restored 1/{UNITS} units pass=inner_fake" in err, "step 1: unit 1 was not restored"
         assert drawn == [1, 2] and anchored == [True], f"step 1: computed draws {drawn} and anchors {anchored}"
+        assert any(side == "entry" for _key, side in builds), "step 1: no entry table was built"
+        entry_builds = [pair for pair in builds if pair[1] == "entry"]
+        assert len(entry_builds) == len(set(entry_builds)), f"step 1: an entry table was built twice: {entry_builds}"
         assert _tree(out) == oracle_tree, "step 1: serial resume tree differs from the oracle"
 
     # step 2: rerunning the completed run restores all units and computes no draw and no anchor
@@ -167,6 +178,24 @@ def test_units_round_trip_restores_the_values_in_unit_order(tmp_path):
     assert again.restore() == [{"a": 1}, ("b", [2])]
     again.save("anchor value")
     assert _units_at(tmp_path).restore() == [{"a": 1}, ("b", [2]), "anchor value"]
+
+
+def test_a_saved_unit_refuses_resume_binding_changed_for_other_inputs_scope_or_code(tmp_path, monkeypatch):
+    units = _units_at(tmp_path)
+    units.restore()
+    units.save("v0")
+    unit_list = [("draw_0000", {"draw": 0}), ("draw_0001", {"draw": 1}), ("anchor", {"anchor": True})]
+
+    def assert_refused(changed):
+        with pytest.raises(Refusal) as caught:
+            changed.restore()
+        assert caught.value.code == CONFLICT and caught.value.details["reason"] == "resume_binding_changed"
+        assert "bound to other inputs" in str(caught.value)
+    assert_refused(resume.Units(tmp_path, "inner_fake", unit_list, {"stage": "other"}, "scope-1"))
+    assert_refused(resume.Units(tmp_path, "inner_fake", unit_list, {"stage": "inputs"}, "scope-2"))
+    with monkeypatch.context() as m:
+        m.setattr(resume, "code_hash", lambda: "other-code-hash")
+        assert_refused(_units_at(tmp_path))
 
 
 def test_a_unit_stopped_before_its_receipt_is_not_committed_and_is_replaced(tmp_path, monkeypatch):

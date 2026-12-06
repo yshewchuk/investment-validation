@@ -25,7 +25,7 @@ from experiments import size_width_tuning as tuning
 from experiments.size_width_tuning import MIN_TRADES, choose, unit_score
 
 N_DRAWS, SEED_TAG = tuning.FAKE_DRAWS, tuning.FAKE_SEED_TAG
-ANCHOR = "anchor"  # the pool item of the perfect-forecast anchor, after the draws (#3524)
+ANCHOR = "anchor"  # the item of the perfect-forecast anchor, after the draws (#3524)
 
 
 def _say(msg):
@@ -145,7 +145,7 @@ def _write_tuning_c(out, body, inputs_hash, model, cal, n, sim_draws, window=tun
 
 
 def _unit(months, d, pricing, *, table, labels, model, sessions, draws, on_sweep, count, count_anchor, windows):
-    """One pool task: fake draw ``d``, or the anchor (``ANCHOR``); ``(scores, tally)`` with the sweep's A1.4 counts when wanted."""
+    """One item: fake draw ``d``, or the anchor (``ANCHOR``); ``(scores, tally)`` with the sweep's A1.4 counts when wanted."""
     tally = []; tap = (lambda s: (on_sweep and on_sweep(s), tally.append(size_width_f_store.sweep_counts(s, windows)))) if (count_anchor if d == ANCHOR else count) else on_sweep
     if d == ANCHOR: return run_anchor(months, table, labels, sessions, draws=draws, pricing=pricing, on_sweep=tap, windows=windows), tally
     return run_draw(months, table, labels, model, d, sessions, draws=draws, pricing=pricing, on_sweep=tap, windows=windows), tally
