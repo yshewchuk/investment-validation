@@ -1,6 +1,9 @@
 """EXP-189 inner stage resume (#3473, slice 1): the inner pricing pass commits each month under ``<out>/resume/inner_pricing/``, so a rerun in the same out-dir skips the committed months.
 Per month: a pickled state (the sweep's new scored, taken and declined frames, deviation rows, declined counts, priced, unavailable and arm E choices) and a receipt, written last, binding its sha256, inputs, scope, code and month.
-F runs (a store from size_width_f_store) are checkpointed too: the state adds the month's report-input part metadata, exit-flag counts, part number and exit coverage. A restored month whose published part is missing or altered refuses resume_state_invalid before any month is computed. The fake draws, the anchor and width_flex still recompute.
+F runs (a store from size_width_f_store) are checkpointed too: the state adds the month's report-input part metadata, exit-flag counts, part number and exit coverage. A restored month whose published part is missing or altered refuses resume_state_invalid before any month is computed.
+The fake draws and the anchor are units under resume/inner_fake/ (draw_NNNN, anchor) when the fake is calibrated.
+Each unit holds its scores, A1.4 count frames and the F exit coverage first counted in it;
+without a calibrated fake the anchor is recomputed, as is width_flex.
 Failures: a changed binding or month refuses resume_binding_changed; a gap, truncated, altered or symlinked state refuses resume_state_invalid before any unpickling; an unwritable state refuses resume_state_unwritable."""
 import hashlib
 import itertools
@@ -58,6 +61,35 @@ def _state_bytes(path, receipt):
     return data
 
 
+def _commit(out, directory, name, state, bound):
+    """Commit a state: the fsynced state file, then its receipt (``bound`` plus sha256 and size)."""
+    out = Path(out)
+    try:
+        directory.mkdir(parents=True, exist_ok=True)
+        for path in (out, out / "resume", directory): receipts._fsync_dir(path)
+        data = pickle.dumps(state, protocol=pickle.HIGHEST_PROTOCOL)
+        tmp = decisions._unique_tmp(directory)
+        try:
+            with open(tmp, "wb") as handle: handle.write(data); handle.flush(); os.fsync(handle.fileno())
+            os.replace(tmp, directory / f"{name}.pkl")
+        finally: tmp.unlink(missing_ok=True)
+        receipts._fsync_dir(directory)
+        receipt = {**bound, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
+        receipts.write_receipt(directory / f"{name}.json", receipt)
+    except OSError as exc:
+        raise fail("RESOURCE_UNAVAILABLE", "the resume state cannot be written",
+                   details={"reason": "resume_state_unwritable"}) from exc
+
+
+def _load(directory, name, bound, label):
+    """A committed state, read only after its receipt binds ``bound`` and its bytes hash-check."""
+    receipt = receipts.load_receipt(directory / f"{name}.json")
+    if any(receipt.get(f) != v for f, v in bound.items()):
+        message = f"resume {label} is bound to other inputs, scope, code or its key"
+        raise _refuse("resume_binding_changed", message)
+    return pickle.loads(_state_bytes(directory / f"{name}.pkl", receipt))
+
+
 class Checkpoint:
     """The inner pricing pass's committed months: ``restore`` before the pass, ``save`` after each month (see the module docstring)."""
     def __init__(self, out, sweep, inputs, scope):
@@ -91,21 +123,8 @@ class Checkpoint:
 
     def save(self, events, output):
         """Commit the month just added to the sweep (and its e_choices file): state file (fsync, replace), directory fsync, then the receipt."""
-        name = f"month_{self._next:04d}"
-        try:
-            self._dir.mkdir(parents=True, exist_ok=True)
-            for path in (self._out, self._out / "resume", self._dir): receipts._fsync_dir(path)
-            data = pickle.dumps(self._state(), protocol=pickle.HIGHEST_PROTOCOL)
-            tmp = decisions._unique_tmp(self._dir)
-            try:
-                with open(tmp, "wb") as handle: handle.write(data); handle.flush(); os.fsync(handle.fileno())
-                os.replace(tmp, self._dir / f"{name}.pkl")
-            finally: tmp.unlink(missing_ok=True)
-            receipts._fsync_dir(self._dir)
-            receipts.write_receipt(self._dir / f"{name}.json", {**self._binding, "month": _month_key(events, output),
-                                                                 "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)})
-        except OSError as exc:
-            raise fail("RESOURCE_UNAVAILABLE", "the resume state cannot be written", details={"reason": "resume_state_unwritable"}) from exc
+        bound = {**self._binding, "month": _month_key(events, output)}
+        _commit(self._out, self._dir, f"month_{self._next:04d}", self._state(), bound)
         self._next, self._marks = self._next + 1, self._snapshot()
 
     def restore(self, months):
@@ -119,11 +138,8 @@ class Checkpoint:
         started = last = time.monotonic()
         persisted = []
         for i, (_chunk, events, output) in enumerate(itertools.islice(months, k)):
-            name = f"month_{i:04d}"
-            receipt = receipts.load_receipt(self._dir / f"{name}.json")
-            if any(receipt.get(f) != v for f, v in {**self._binding, "month": _month_key(events, output)}.items()):
-                raise _refuse("resume_binding_changed", f"resume month {i} is bound to other inputs, scope, code or month")
-            state = pickle.loads(_state_bytes(self._dir / f"{name}.pkl", receipt))
+            bound = {**self._binding, "month": _month_key(events, output)}
+            state = _load(self._dir, f"month_{i:04d}", bound, f"month {i}")
             self._apply(state)
             if output: persisted.append(choices.write_month(self._out, _period(events), state["choices"]))
             now = time.monotonic()
@@ -131,3 +147,42 @@ class Checkpoint:
         self._next = k
         _log(f"restored {k}/{total} months elapsed={time.monotonic() - started:.1f}s rss={_rss_mib():.0f}MB")
         return k, persisted
+
+
+class Units:
+    """A later pass's committed units under ``<out>/resume/<name>/``: ``restore`` before the pass
+    returns their values in unit order (replaying their quotes); ``save`` commits the next unit."""
+    def __init__(self, out, name, units, inputs, scope, quotes=None):
+        self._out, self._dir, self._name = Path(out), Path(out) / "resume" / name, name
+        self._units, self._quotes = list(units), quotes
+        self._binding = {"inputs": content_hash(inputs), "scope": scope, "code": code_hash()}
+        self._next, self._mark = 0, None
+
+    def restore(self):
+        """The committed units' values, in unit order. The layout (the first k units, nothing else)
+        is checked before any state is read."""
+        committed = sorted(p.name for p in self._dir.glob("*.json")) if self._dir.is_dir() else []
+        k = len(committed)
+        expected = {f"{unit}.json" for unit, _key in self._units[:k]}
+        if k > len(self._units) or set(committed) != expected:
+            message = "the committed units are not the first units of this pass"
+            raise _refuse("resume_state_invalid", message)
+        started, values = time.monotonic(), []
+        for unit, key in self._units[:k]:
+            state = _load(self._dir, unit, {**self._binding, "unit": key}, f"unit {unit}")
+            if self._quotes is not None: self._quotes.replay(state["quotes"])
+            values.append(state["value"])
+        self._next, self._mark = k, (None if self._quotes is None else self._quotes.mark())
+        if k == 0: _log(f"no committed units pass={self._name}")
+        else: _log(f"restored {k}/{len(self._units)} units pass={self._name} "
+                   f"elapsed={time.monotonic() - started:.1f}s rss={_rss_mib():.0f}MB")
+        return values
+
+    def save(self, value):
+        """Commit the next unit: its value and the quotes read since the last mark; then re-mark."""
+        unit, key = self._units[self._next]
+        quotes = None if self._quotes is None else self._quotes.since(self._mark)
+        state, bound = {"value": value, "quotes": quotes}, {**self._binding, "unit": key}
+        _commit(self._out, self._dir, unit, state, bound)
+        self._next = self._next + 1
+        self._mark = None if self._quotes is None else self._quotes.mark()

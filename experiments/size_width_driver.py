@@ -196,9 +196,20 @@ def _inner(src, out, loaded):
             raise
         model, c = None, {"status": "smoke_no_fake", "calibration": None}
     else:
-        c = fake.run_fake(months, table, printed, model, sessions, out, inputs_hash, pricing=loaded.get("pricing", PRICING), on_counts=None if sweep.store is None else functools.partial(sweep.store.add_counts, "C"), parallel=loaded.get("parallel"), windows=windows, anchor=True, on_anchor_counts=None if sweep.store is None else functools.partial(sweep.store.add_counts, "anchor"))
+        on_c = None if sweep.store is None else functools.partial(sweep.store.add_counts, "C")
+        on_anchor = None if sweep.store is None else functools.partial(
+            sweep.store.add_counts, "anchor")
+        quotes = None if sweep.store is None else sweep.store.quotes
+        units = functools.partial(size_width_resume.Units, out, "inner_fake",
+                                  inputs=loaded["inputs"], scope=base._scope(ids), quotes=quotes)
+        c = fake.run_fake(months, table, printed, model, sessions, out, inputs_hash,
+                          pricing=loaded.get("pricing", PRICING), on_counts=on_c,
+                          parallel=loaded.get("parallel"), windows=windows,
+                          anchor=True, on_anchor_counts=on_anchor, checkpoint=units)
     _log(f"c_status={c['status']}")
-    anchor_rows = c["anchor"] if "anchor" in c else fake.run_anchor(months, table, printed, sessions, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "anchor"), windows=windows)  # the pool scored it in run_fake when it ran
+    # run_fake returns the anchor whenever it ran the draws (status ok); fake_not_calibrated
+    # and smoke_no_fake have none, so the anchor is recomputed here.
+    anchor_rows = c["anchor"] if "anchor" in c else fake.run_anchor(months, table, printed, sessions, pricing=loaded.get("pricing", PRICING), on_sweep=_tap(sweep.store, "anchor"), windows=windows)
     anchor = {name: {str(k): v for k, v in row.items()} for name, row in anchor_rows.items()}
     res = tuning.run_inner(sweep, out, inputs_hash, windows)
     results, spans, names = res["results"], period_spans(windows), inner_names(windows)
@@ -288,7 +299,8 @@ def _outer(src, out, loaded):
 
 def run(src, stage, out_dir, *, event_ids=None, prereg=size_width_prereg.require_preregistration, f_inputs=None, workers=1, worker_memory_bytes=None, memory_cap_bytes=None):
     """Run one stage and write its receipts under ``out_dir``; returns a JSON-safe summary. ``event_ids`` is an optional smoke set; ``f_inputs`` (``size_width_f_select.FInputs``: pins, quote reader, snapshot id) is required iff the spec selects F.
-    ``workers`` > 1 (inner stage only) scores the inner pricing and width_flex months in a process pool and runs the fake draws and the anchor in it; the memory settings are admitted before anything is written. The inner pricing pass resumes from the months committed under ``resume/`` in the same out-dir (size_width_resume)."""
+    ``workers`` > 1 (inner stage only) scores the inner pricing and width_flex months in a process pool and runs the fake draws and the anchor in it; the memory settings are admitted before anything is written. The inner pricing pass resumes from the months committed under ``resume/`` in the same out-dir (size_width_resume).
+    The fake draws and the anchor resume from the units under ``resume/inner_fake`` (size_width_resume)."""
     started = time.monotonic()
     _log(f"stage={stage} start rss={base._rss_mb():.0f}MB")
     receipt = prereg()

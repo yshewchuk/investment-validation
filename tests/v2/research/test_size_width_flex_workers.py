@@ -182,8 +182,10 @@ def test_run_fake_anchor_in_the_pool_gives_the_serial_anchor_and_tuning_c(tmp_pa
     months, sessions = fk._months()
     serial = fake.run_fake(months, table, labels, model, sessions, tmp_path / "serial", "hash-1", n=2, draws=fk.DRAW)
     plain = fake.run_fake(months, table, labels, model, sessions, tmp_path / "plain", "hash-1", n=2, draws=fk.DRAW, anchor=True)
-    assert "anchor" not in serial and "anchor" not in plain  # serial: the caller runs run_anchor itself
     anchor = fake.run_anchor(months, table, labels, sessions, draws=fk.DRAW)
+    # run_fake(anchor=True) returns the anchor even in serial mode; anchor=False returns none
+    assert "anchor" not in serial
+    assert plain["anchor"] == anchor
     capsys.readouterr()
     scratch = tmp_path / "scratch"
     scratch.mkdir()
