@@ -6,8 +6,10 @@ from the same state. Each spy or patch lives in its own ``monkeypatch.context()`
 import functools
 import pickle
 import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
+import pandas as pd
 import pytest
 
 from engine.v2.foundation import content_hash
@@ -263,6 +265,52 @@ def test_run_fake_with_anchor_returns_the_direct_anchor_with_no_pool(tmp_path, m
     months, sessions = fk._months()
     res = fake.run_fake(months, table, labels, model, sessions, tmp_path, "hash-1", n=2, draws=fk.DRAW, anchor=True)
     assert res["anchor"] == fake.run_anchor(months, table, labels, sessions, draws=fk.DRAW)
+
+
+def test_a_stop_between_the_anchor_state_and_its_receipt_reruns_over_the_written_tuning_c(tmp_path, monkeypatch, capsys):
+    """The anchor's state file is committed but its receipt is not: the rerun restores the two draws, computes only the anchor,
+    and gives the oracle's result, tuning_C bytes and anchor counts."""
+    _small_window(monkeypatch)
+    monkeypatch.setattr(tuning, "FAKE_DRAWS", 2)
+    monkeypatch.setattr(tuning, "FAKE_SIM_DRAWS", fk.DRAW)
+    table, labels, model = fk._world()
+    months, sessions = fk._months()
+
+    def run(out, counts):
+        checkpoint = functools.partial(resume.Units, out, "inner_fake", inputs={"stage": "inputs"}, scope="s")
+        return fake.run_fake(months, table, labels, model, sessions, out, "hash-1", n=2, draws=fk.DRAW, anchor=True,
+                             checkpoint=checkpoint, on_anchor_counts=counts.append)
+    a, b = tmp_path / "a", tmp_path / "b"
+    oracle_counts = []
+    oracle = run(a, oracle_counts)
+    oracle_tuning = (a / "receipts" / "tuning_C.json").read_bytes()
+
+    real_write = resume.receipts.write_receipt
+
+    def write_receipt(path, *args, **kwargs):
+        if Path(path).name == "anchor.json": raise RuntimeError("anchor receipt write failed")
+        return real_write(path, *args, **kwargs)
+
+    # step 2: the stop lands after the anchor's state file and before its receipt
+    with monkeypatch.context() as m:
+        m.setattr(resume.receipts, "write_receipt", write_receipt)
+        with pytest.raises(RuntimeError): run(b, [])
+    assert (b / "receipts" / "tuning_C.json").read_bytes() == oracle_tuning
+    assert (b / "resume" / "inner_fake" / "anchor.pkl").exists()
+    assert not (b / "resume" / "inner_fake" / "anchor.json").exists()
+
+    # step 3: the rerun, unpatched, restores 2 of 3 units and finishes as the oracle did
+    rerun_counts = []
+    capsys.readouterr()
+    result = run(b, rerun_counts)
+    err = capsys.readouterr().err
+    assert "restored 2/3 units pass=inner_fake" in err, "the rerun did not restore the two draws"
+    assert result == oracle, "the rerun result differs from the oracle"
+    assert (b / "receipts" / "tuning_C.json").read_bytes() == oracle_tuning, "the rerun changed tuning_C"
+    assert len(rerun_counts) == len(oracle_counts), "the rerun has a different number of anchor count frames"
+    for got, want in zip(rerun_counts, oracle_counts):
+        pd.testing.assert_frame_equal(got, want)
+    assert (b / "resume" / "inner_fake" / "anchor.json").exists()
 
 
 class _Stop(Exception):
