@@ -10,6 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from engine.v2.foundation import content_hash
 from experiments import size_width_errmodel as errmodel
 from experiments import size_width_fake as fake
 from experiments import size_width_resume as resume
@@ -206,6 +207,7 @@ def test_a_changed_unit_key_refuses_resume_binding_changed(tmp_path):
     with pytest.raises(Refusal) as caught:
         changed.restore()
     assert caught.value.code == CONFLICT and caught.value.details["reason"] == "resume_binding_changed"
+    assert "bound to other inputs" in str(caught.value)
 
 
 def test_a_gap_in_the_units_refuses_resume_state_invalid(tmp_path):
@@ -217,6 +219,7 @@ def test_a_gap_in_the_units_refuses_resume_state_invalid(tmp_path):
     with pytest.raises(Refusal) as caught:
         _units_at(tmp_path).restore()
     assert caught.value.code == CONFLICT and caught.value.details["reason"] == "resume_state_invalid"
+    assert "not the first units" in str(caught.value)
 
 
 def test_altered_state_bytes_refuse_resume_state_invalid_before_unpickling(tmp_path, monkeypatch):
@@ -236,6 +239,7 @@ def test_altered_state_bytes_refuse_resume_state_invalid_before_unpickling(tmp_p
     with pytest.raises(Refusal) as caught:
         _units_at(tmp_path).restore()
     assert caught.value.code == CONFLICT and caught.value.details["reason"] == "resume_state_invalid"
+    assert "does not match its receipt" in str(caught.value)
 
 
 def test_an_unknown_json_in_the_unit_dir_refuses_resume_state_invalid(tmp_path):
@@ -246,6 +250,7 @@ def test_an_unknown_json_in_the_unit_dir_refuses_resume_state_invalid(tmp_path):
     with pytest.raises(Refusal) as caught:
         _units_at(tmp_path).restore()
     assert caught.value.code == CONFLICT and caught.value.details["reason"] == "resume_state_invalid"
+    assert "not the first units" in str(caught.value)
 
 
 # ---- run_fake with the anchor as an item -----------------------------------------------------------
@@ -258,3 +263,49 @@ def test_run_fake_with_anchor_returns_the_direct_anchor_with_no_pool(tmp_path, m
     months, sessions = fk._months()
     res = fake.run_fake(months, table, labels, model, sessions, tmp_path, "hash-1", n=2, draws=fk.DRAW, anchor=True)
     assert res["anchor"] == fake.run_anchor(months, table, labels, sessions, draws=fk.DRAW)
+
+
+class _Stop(Exception):
+    """The sentinel a stand-in checkpoint's restore raises, so run_fake stops before any unit is computed."""
+
+
+def _stop():
+    raise _Stop()
+
+
+def test_run_fake_builds_the_unit_keys_and_computes_no_draw(tmp_path, monkeypatch):
+    _small_window(monkeypatch)
+    monkeypatch.setattr(tuning, "FAKE_DRAWS", 2)
+    monkeypatch.setattr(tuning, "FAKE_SIM_DRAWS", fk.DRAW)
+    monkeypatch.setattr(fake, "calibration", lambda *a, **k: {"ok": True})
+    monkeypatch.setattr(fake, "run_draw", lambda *a, **k: pytest.fail("no draw before restore"))
+    monkeypatch.setattr(fake, "run_anchor", lambda *a, **k: pytest.fail("no anchor before restore"))
+    table, labels, model = fk._world()
+    months, sessions = fk._months()
+
+    def units_of(model_dict, **kwargs):
+        recorded = []
+
+        def checkpoint(units):
+            recorded.append(list(units))
+            return SimpleNamespace(restore=_stop)
+        with pytest.raises(_Stop):
+            fake.run_fake(months, table, labels, model_dict, sessions, tmp_path, "hash-1", n=2, draws=fk.DRAW,
+                          anchor=True, checkpoint=checkpoint, **kwargs)
+        assert len(recorded) == 1
+        return recorded[0]
+
+    units = units_of(model)
+    assert [name for name, _key in units] == ["draw_0000", "draw_0001", "anchor"]
+    assert units[0][1] == {"draw": 0, "model": content_hash(model), "sim_draws": fk.DRAW, "counts": False}
+    assert units[1][1] == {"draw": 1, "model": content_hash(model), "sim_draws": fk.DRAW, "counts": False}
+    assert units[2][1] == {"anchor": True, "sim_draws": fk.DRAW, "counts": False}
+
+    counted = units_of(model, on_counts=[])
+    assert counted[0][1]["counts"] is True and counted[1][1]["counts"] is True
+    assert counted[2][1]["counts"] is False
+
+    changed_model = {**model, "s": model["s"] + 0.1}
+    changed = units_of(changed_model)
+    assert changed[0][1]["model"] == content_hash(changed_model)
+    assert changed[0][1]["model"] != units[0][1]["model"]

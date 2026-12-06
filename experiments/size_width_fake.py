@@ -154,8 +154,8 @@ def _unit(months, d, pricing, *, table, labels, model, sessions, draws, on_sweep
 def run_fake(months, table, labels, model, sessions, out, inputs_hash, *, n=N_DRAWS, draws=DRAWS,
              pricing=sv, on_sweep=None, windows=experiment_windows.REGISTERED, parallel=None,
              on_counts=None, anchor=False, on_anchor_counts=None, checkpoint=None):
-    """Calibrate the fake, else run the items (draws 0..n-1, then the anchor with ``anchor``), then
-    write the tuning_C receipt. Returns {"status": "ok", "body", "calibration", "pooled"}, plus
+    """Calibrate, else run draws 0..n-1, write the tuning_C receipt, then with ``anchor`` take it
+    (a failure keeps the receipt). Returns {"status": "ok", "body", "calibration", "pooled"}, plus
     "anchor" with ``anchor``; or {"status": "fake_not_calibrated", "calibration"} (no items,
     no receipt).
     ``parallel`` {"workers", "worker_memory_bytes", "memory_cap_bytes"}: workers > 1 runs whole
