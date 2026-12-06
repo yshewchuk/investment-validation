@@ -81,6 +81,8 @@ def _spy_anchor(monkeypatch):
 
 # ---- F driver: a stop after the first unit, then a rerun, writes the oracle's bytes ----------------
 
+# six real F inner runs (oracle, stopped, serial resume, completed rerun, pooled, tally-dropped): over the 600s default on CI
+@pytest.mark.test_timeout(1800)
 def test_f_driver_stop_and_resume_steps_write_the_oracle_tree(tmp_path, monkeypatch, m0, stubbed, capsys):
     """One oracle run and one run stopped after unit 1, copied for the pooled and bitten steps. Steps:
     1. resume ``out`` serially; 2. rerun the completed ``out``; 3. resume ``pooled`` with workers; 4. resume ``bitten`` with the
